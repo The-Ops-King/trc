@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { bookingRows, bookingsWithoutRecord, cashMismatches, classify, isProspect, numbers, packageFromProducts, packageKey, salesCallRow, trackerPayments, zoomWithoutRecord, type Appt, type Person, type ZoomSeen } from "./sales-tracker.ts";
+import { bookingRows, bookingsWithoutRecord, cashMismatches, classify, isProspect, isShopPay, numbers, packageFromProducts, packageKey, salesCallRow, trackerPayments, zoomWithoutRecord, type Appt, type Person, type ZoomSeen } from "./sales-tracker.ts";
 import { SALES_TRACKER } from "./config.ts";
 
 // The live TRC Sales Call records on 2026-11-20 (names, notes and links taken out), Nick's and one of Tiffany's.
@@ -143,4 +143,34 @@ test("sales tracker: bookings with no Sales Call count only with the toggle; a c
   const jon = classify([...rows, ...extra], appts, none, { now: NOW, closers: ["nick"], calendars: CAL, basis: "evidence", shows: "salescall" }).find((c) => c.appointment_id === "qNj9d3Q3DPcPlQZQaCGG")!;
   assert.equal(jon.status, "cancelled");
   assert.ok(jon.flags.includes("no_sales_call"));
+});
+
+test("sales tracker: Nick and Tiffany are both on the tracker; the toggle narrows it to one", () => {
+  assert.deepEqual([...SALES_TRACKER.closers], ["nick", "tiffany"]);
+  const base = rows.find((r: { closer: string | null; slot_at: Date | null }) => r.closer === "nick" && r.slot_at)!;
+  const tiff = { ...base, id: "t1", appointment_id: "t1", contact_id: "tc1", closer: "tiffany", outcome: "showed", disposition: "closed_won",
+    cash_collected: 9997, contract_value: 9997, payment_terms: "Shop Pay, paid in full" };
+  const both = classify([...rows, tiff], appts, none, { now: NOW, closers: ["nick", "tiffany"], calendars: CAL, basis: "evidence", shows: "salescall" });
+  const nick = classify([...rows, tiff], appts, none, { now: NOW, closers: ["nick"], calendars: CAL, basis: "evidence", shows: "salescall" });
+  const tiffOnly = classify([...rows, tiff], appts, none, { now: NOW, closers: ["tiffany"], calendars: CAL, basis: "evidence", shows: "salescall" });
+  assert.equal(both.length, nick.length + tiffOnly.length);
+  assert.ok(tiffOnly.every((c) => c.closer === "tiffany") && nick.every((c) => c.closer === "nick"));
+  // her Shop Pay cash is Sales Call cash, counted on its own, and never a Whop mismatch
+  const t1 = tiffOnly.filter((c) => c.id === "t1");
+  assert.equal(t1.length, 1);
+  const n = numbers(t1, new Date(0), new Date(8.64e15));
+  assert.equal(n.closes, 1);
+  assert.equal(n.cashSalesCall, 9997);
+  assert.equal(n.cashShopPay, 9997);
+  assert.deepEqual(cashMismatches(t1, []), []);
+  // a Whop close with the same cash and no Whop payment is still listed
+  assert.equal(cashMismatches([{ ...t1[0]!, payment_terms: "PIF" }], []).length, 1);
+});
+
+test("sales tracker: Shop Pay is read from Payment Terms, as the database's rule reads it", () => {
+  for (const t of ["Shop Pay", "shop pay", "Shop Pay, paid in full", "ShopPay installments"]) assert.equal(isShopPay(t), true, t);
+  for (const t of [null, "", "PIF", "Whop", "Sezzle"]) assert.equal(isShopPay(t), false, String(t));
+  // db/migrations/009_shop_pay_sales.sql must use the same pattern
+  const sql = readFileSync(new URL("../../db/migrations/009_shop_pay_sales.sql", import.meta.url), "utf8");
+  assert.match(sql, /payment_terms ~\* 'shop\\s\*pay'/);
 });

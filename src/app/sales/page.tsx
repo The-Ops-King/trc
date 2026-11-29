@@ -3,7 +3,7 @@ import { hasSession } from "@/lib/guard";
 import { env } from "@/lib/env";
 import { laWallTimeToUtc } from "@/lib/session";
 import { dateTime, usd } from "@/lib/format";
-import { SALES_TRACKER } from "@/lib/config";
+import { CALL_HOSTS, SALES_TRACKER } from "@/lib/config";
 import { loadSalesTracker } from "@/lib/sales-tracker-data";
 import { cashMismatches, numbers, DISPOSITION_LABEL, OBJECTION_LABEL, OBJECTIONS, PACKAGE_LABEL, type Basis, type Call, type Flag, type ShowSource } from "@/lib/sales-tracker";
 import { Card, Section } from "../ui";
@@ -38,10 +38,13 @@ const FLAG_LABEL: Record<Flag, string> = {
   zoom_disagrees: "Zoom says the opposite: a prospect joined a call marked no-show or rescheduled, or nobody joined one marked showed",
   off_calendar: "The booking is not on one of the tracker's calendars",
   no_appointment: "The booking is not in GHL's calendars any more (deleted or moved off them)",
-  no_sales_call: "A booking with Nick that has no Sales Call (counted because of the toggle)",
+  no_sales_call: "A booking with the closer that has no Sales Call (counted because of the toggle)",
 };
 
-type SP = { week?: string; all?: string; basis?: string; shows?: string; bookings?: string };
+type SP = { week?: string; all?: string; basis?: string; shows?: string; bookings?: string; closer?: string };
+
+/** The closer toggle: everyone on the tracker, or one closer by key. */
+const CLOSERS = CALL_HOSTS.filter((h) => SALES_TRACKER.closers.includes(h.key));
 
 export default async function SalesTracker({ searchParams }: { searchParams: Promise<SP> }) {
   if (!(await hasSession())) redirect("/login");
@@ -52,10 +55,14 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
   const bookings = sp.bookings === "count";
   const shows: ShowSource = sp.shows === "zoom" ? "zoom" : "salescall";
   const all = sp.all === "1";
+  const closerPick = CLOSERS.find((h) => h.key === sp.closer) ?? null;
+  const closers = closerPick ? [closerPick.key] : CLOSERS.map((h) => h.key);
+  const whose = closerPick ? `${closerPick.name}'s` : CLOSERS.map((h) => h.name).join(" and ") + "'s";
+  const withWhom = closerPick ? closerPick.name : CLOSERS.map((h) => h.name).join(" or ");
   const weekMon = /^\d{4}-\d{2}-\d{2}$/.test(sp.week ?? "") ? mondayOf(sp.week!) : mondayOf(today);
   const from = all ? new Date(0) : startOfLaDay(weekMon);
   const to = all ? new Date(8.64e15) : startOfLaDay(shiftDays(weekMon, 7));
-  const link = (o: Partial<{ week: string; all: boolean; basis: Basis; shows: ShowSource; bookings: boolean }>) => {
+  const link = (o: Partial<{ week: string; all: boolean; basis: Basis; shows: ShowSource; bookings: boolean; closer: string | null }>) => {
     const q = new URLSearchParams();
     const isAll = o.all ?? (o.week ? false : all);
     const wk = o.week ?? weekMon;
@@ -63,6 +70,8 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
     if ((o.basis ?? basis) === "filed") q.set("basis", "filed");
     if (o.bookings ?? bookings) q.set("bookings", "count");
     if ((o.shows ?? shows) === "zoom") q.set("shows", "zoom");
+    const ck = o.closer === undefined ? closerPick?.key ?? null : o.closer;
+    if (ck) q.set("closer", ck);
     const s = q.toString();
     return `/sales${s ? `?${s}` : ""}`;
   };
@@ -70,7 +79,7 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
   let data;
   try {
     data = await Promise.race([
-      loadSalesTracker({ now, basis, shows, bookings, dayStart: (d) => startOfLaDay(laYmd(d)) }),
+      loadSalesTracker({ now, closers, basis, shows, bookings, dayStart: (d) => startOfLaDay(laYmd(d)) }),
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`no answer within ${PAGE_DEADLINE_MS / 1000}s`)), PAGE_DEADLINE_MS)),
     ]);
   } catch (err) {
@@ -113,6 +122,10 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
           </div>
           <Tabs active="sales" />
           <div className="bar-filters">
+            <nav className="seg" aria-label="Closer">
+              <a href={link({ closer: null })} className={!closerPick ? "active" : ""}>All closers</a>
+              {CLOSERS.map((h) => <a key={h.key} href={link({ closer: h.key })} className={closerPick?.key === h.key ? "active" : ""}>{h.name}</a>)}
+            </nav>
             <nav className="seg" aria-label="Week">
               <a href={link({ week: shiftDays(weekMon, -7) })}>← Week before</a>
               <a href={link({ week: mondayOf(today) })} className={!all && weekMon === mondayOf(today) ? "active" : ""}>This week</a>
@@ -132,7 +145,7 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
               <a href={link({ bookings: true })} className={bookings ? "active" : ""}>No Sales Call: count</a>
             </nav>
           </div>
-          <p className="summary">Nick&apos;s calls, {periodLabel} (weeks run Monday to Sunday, Pacific). One call per slot, from GHL&apos;s TRC Sales Call records.</p>
+          <p className="summary">{whose} calls, {periodLabel} (weeks run Monday to Sunday, Pacific). One call per slot, from GHL&apos;s TRC Sales Call records.</p>
         </div>
       </div>
       <main>
@@ -170,11 +183,12 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
           </div>
         </Section>
 
-        <Section title="Cash" intro="Sales Call cash is counted on the call's date; Whop cash on the day it was paid (paid payments only). They should match person by person; every difference is listed below.">
+        <Section title="Cash" intro="Sales Call cash is counted on the call's date; Whop cash on the day it was paid (paid payments only). They should match person by person, apart from Shop Pay sales, which are never on Whop; every difference is listed below.">
           <div className="grid g4">
             <Card title="Cash collected (Sales Call)" value={usd(n.cashSalesCall)} big />
-            <Card title="Cash collected (Whop)" value={usd(whopCash)} big warn={Math.abs(whopCash - n.cashSalesCall) >= 0.5 ? "Differs from the Sales Call" : undefined}
-              info={<>Paid Whop payments from people with one of Nick&apos;s calls, paid on or after the day of their first call (the Leap purchase that booked them comes before). Failed, open and void attempts never count.</>} />
+            <Card title="Cash collected (Whop)" value={usd(whopCash)} big warn={Math.abs(whopCash - (n.cashSalesCall - n.cashShopPay)) >= 0.5 ? "Differs from the Sales Call" : undefined}
+              sub={n.cashShopPay ? `+ ${usd(n.cashShopPay)} through Shop Pay (from the Sales Calls)` : undefined}
+              info={<>Paid Whop payments from people with one of {whose} calls, paid on or after the day of their first call (the Leap purchase that booked them comes before). Failed, open and void attempts never count. Shop Pay sales (Payment Terms say Shop Pay) are not on Whop: they are shown under this and left out of the comparison.</>} />
             <Card title="Cash per call on calendar" value={n.cashPerCall === null ? "—" : usd(n.cashPerCall)} info={<>Sales Call cash ÷ calls on calendar.</>} />
             <Card title="Contracted" value={usd(n.contract)} sub="Contract Value on the Sales Calls" />
           </div>
@@ -217,7 +231,7 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
               <thead><tr><th>Check</th><th>Calls</th></tr></thead>
               <tbody>
                 {(Object.keys(FLAG_LABEL) as Flag[]).map((f) => <tr key={f}><td>{FLAG_LABEL[f]}</td><td>{flagCounts.get(f) ?? 0}</td></tr>)}
-                <tr><td>Booked with Nick, past, and no Sales Call record</td><td>{missingInRange.length}</td></tr>
+                <tr><td>Booked with {withWhom}, past, and no Sales Call record</td><td>{missingInRange.length}</td></tr>
                 <tr><td>Zoom saw a prospect on a call with no Sales Call for that time (a call nobody logged)</td><td>{zoomInRange.length}</td></tr>
               </tbody>
             </table>
@@ -268,12 +282,13 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
         <details className="more">
           <summary>How every number is counted</summary>
           <ul className="defs">
-            <li><b>Calls</b>: GHL&apos;s TRC Sales Call records with closer Nick. Tiffany&apos;s calls are left out. Calendars: {SALES_TRACKER.calendars.map((k) => k.name).join(", ")}.</li>
+            <li><b>Calls</b>: GHL&apos;s TRC Sales Call records with closer {CLOSERS.map((h) => h.name).join(" or ")}; the closer toggle shows one of them. Calendars: {SALES_TRACKER.calendars.map((k) => k.name).join(", ")}.</li>
             <li><b>One call per slot</b>: when a booking moves, the engine opens a record for the new slot and marks the old one rescheduled. A rescheduled slot is not a call, unless a recording, call length, objection or disposition is on it (then it showed and was moved afterwards). <b>Filed only</b> turns that off and reads every outcome as GHL has it.</li>
             <li><b>Zoom</b> is read per call: the meeting on the booking's link that started within an hour of the call's time. A prospect in it for 5 minutes or more (not the team, not a note-taker bot) means the call happened; a shorter join (a quick rebook) says nothing either way, which counts as evidence like a recording; only the team or a bot in it means nobody came. No meeting seen says nothing. <b>Shows: Zoom</b> lets Zoom decide showed / no-show wherever it saw the call.</li>
-            <li><b>Follow-up</b>: Call Type is follow-up, or the person already showed for an earlier call with Nick.</li>
+            <li><b>Follow-up</b>: Call Type is follow-up, or the person already showed for an earlier call on the tracker (with {withWhom}).</li>
+            <li><b>Shop Pay</b>: a Sales Call whose Payment Terms say Shop Pay was paid through Shop Pay, which the dashboard can&apos;t read yet. Its Cash Collected is the cash, it is never compared with Whop, and the webinar tab counts it as a payment on the day of the call.</li>
             <li><b>Show rate</b> = shows ÷ (calls on calendar − not filed). <b>Close rate</b> = closed won ÷ calls on calendar; on shows = closed won ÷ shows. <b>Cash per call</b> = Sales Call cash ÷ calls on calendar.</li>
-            <li><b>No Sales Call: count</b> adds Nick's bookings that never got a Sales Call (made before the engine wrote them, or missed): a cancelled one counts as a cancel, a past one as not filed. <b>Leave out</b> counts Sales Calls only.</li>
+            <li><b>No Sales Call: count</b> adds {whose} bookings that never got a Sales Call (made before the engine wrote them, or missed): a cancelled one counts as a cancel, a past one as not filed. <b>Leave out</b> counts Sales Calls only.</li>
             <li><b>Test and team</b> bookings (team emails, test domains) are left out, as everywhere on the dashboard.</li>
           </ul>
         </details>

@@ -129,7 +129,7 @@ export async function sessionMetrics(from: Date, to: Date, host: string | null =
                select 1 from trc.onboarding_attribution o
                where o.email_key = pa.email_key and o.start_at <= pa.first_paid_at and o.attended and (${host}::text is null or o.host_user_id = ${host})
              ))::int as after_onb_attended
-      from pa where pa.product_group in ('ignite', 'mastermind')
+      from pa where trc.is_high_ticket(pa.product_group)
       group by pa.session_at
     )
     select
@@ -256,7 +256,7 @@ export async function periodFunnel(from: Date, to: Date, host: string | null = n
     ),
     ht as (
       select * from trc.purchases
-      where product_group in ('ignite', 'mastermind') and first_paid_at >= ${from} and first_paid_at < ${to}
+      where trc.is_high_ticket(product_group) and first_paid_at >= ${from} and first_paid_at < ${to}
     )
     select
       (select count(distinct email_key)::int from onb) as onb_booked,
@@ -269,7 +269,7 @@ export async function periodFunnel(from: Date, to: Date, host: string | null = n
            and (${host}::text is null or o.host_user_id = ${host})
        )) as ht_after_onb_attended,
       (select coalesce(sum(net_usd), 0) from trc.paid_payments
-        where product_group in ('ignite', 'mastermind') and paid_at >= ${from} and paid_at < ${to}) as ht_cash,
+        where trc.is_high_ticket(product_group) and paid_at >= ${from} and paid_at < ${to}) as ht_cash,
       (select count(*)::int from ht) as ht_purchases,
       (select count(*) filter (where payment_type = 'pif')::int from ht) as ht_pif,
       (select count(*) filter (where payment_type = 'third_party_financing')::int from ht) as ht_financing,
