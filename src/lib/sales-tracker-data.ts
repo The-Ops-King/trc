@@ -1,6 +1,7 @@
 // What the sales tracker tab reads from the database. The rules are in sales-tracker.ts.
 import "server-only";
 import { db, serial } from "./db";
+import { lastDataSyncAt } from "./sync-health";
 import { CALL_HOSTS, SALES_TRACKER } from "./config";
 import { isTestOrTeam } from "./people";
 import { classify, bookingRows, bookingsWithoutRecord, trackerPayments, packageFromProducts, isProspect, HELD_MINUTES, zoomWithoutRecord, type ZoomSeen, type Appt, type Basis, type Person, type SalesCallRow, type ShowSource, type WhopPayment } from "./sales-tracker";
@@ -34,7 +35,7 @@ async function loadSalesTrackerNow(o: { now: Date; closers: ReadonlyArray<string
   const team = await sql<{ email: string }[]>`select email from trc.team`;
   const sync = await sql<Array<{ finished_at: Date | null; detail: Record<string, { ok: boolean; error?: string; detail?: Record<string, unknown> }> | null }>>`
       select finished_at, detail from trc.sync_runs where finished_at is not null order by id desc limit 1`;
-  const lastOk = await sql<{ at: Date | null }[]>`select max(finished_at) as at from trc.sync_runs where ok`;
+  const lastOk = [{ at: await lastDataSyncAt(sql) }];
   const rows: SalesCallRow[] = rawRows.map((r) => ({ ...r, cash_collected: num(r.cash_collected), contract_value: num(r.contract_value), duration_min: num(r.duration_min) }));
   const people = new Map<string, Person>(contactRows.map((c) => [c.contact_id, { contact_id: c.contact_id, name: c.full_name, email: c.email }]));
   const teamSet = new Set(team.map((t) => t.email));

@@ -14,6 +14,7 @@ import { parseTarget } from "./targets";
 import { isTestOrTeam } from "./people";
 import { reconcilePartialTags, summarize } from "./partial-tags";
 import { rebuildDirty } from "./zoom-webhook";
+import { checkSyncHealth } from "./sync-health";
 
 const DAY = 86_400_000;
 /** Webinar start can drift from the advertised time; match Zoom instances within this window. */
@@ -542,10 +543,16 @@ export async function runSync(trigger: "cron" | "hourly" | "manual", budgetMs = 
   // the next run carries on.
   await step("partial_tags", g, async () => {
     const plan = await reconcilePartialTags(sql, g!, { live: process.env.PARTIAL_TAGS?.trim() === "live", deadline: c.deadline });
-    return { ok: !plan.aborted && !plan.failed?.length, ...(plan.aborted ? { error: `not run: ${plan.aborted}` } : {}), detail: summarize(plan) };
+    const failed = plan.failed ?? [];
+    const error = plan.aborted ? `not run: ${plan.aborted}`
+      : failed.length ? `${failed.length} tag write${failed.length === 1 ? "" : "s"} failed, e.g. ${failed[0]!.contactId}: ${failed[0]!.error}` : undefined;
+    return { ok: !plan.aborted && !failed.length, ...(error ? { error } : {}), detail: summarize(plan) };
   });
 
   const ok = Object.values(results).every((r) => r.ok);
   await sql`update trc.sync_runs set finished_at = now(), ok = ${ok}, detail = ${sql.json(results as postgres.JSONValue)} where id = ${run!.id}`;
+  for (const [name, r] of Object.entries(results)) if (!r.ok) console.error(`[sync] ${trigger} run ${run!.id}: ${name} failed: ${r.error ?? "no error message"}`);
+  // Alerts on a step that keeps failing, stale data or a stopped scheduler (sync-health.ts). Never fails the sync.
+  await checkSyncHealth(sql).catch((err) => console.error(`[sync-health] check failed: ${err instanceof Error ? err.message : String(err)}`));
   return { ok, results };
 }
