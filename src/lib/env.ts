@@ -46,5 +46,7 @@ export const env = {
   /** The Zoom "Webhook only" app's Secret Token: verifies Zoom's joined/left events (no Server-to-Server OAuth needed). */
   zoomWebhookSecret: () => read("ZOOM_WEBHOOK_SECRET_TOKEN"),
   slackWebhookUrl: () => read("SLACK_WEBHOOK_URL"),
+  /** Where sync problems are posted (sync-health.ts); falls back to the daily report's webhook. */
+  slackAlertWebhookUrl: () => read("SLACK_ALERT_WEBHOOK_URL") ?? read("SLACK_WEBHOOK_URL"),
   dashboardUrl: () => read("DASHBOARD_URL") ?? "https://trc.jtylerray.com",
 };
