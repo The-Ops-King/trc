@@ -57,9 +57,10 @@ export type CardProps = {
   warn?: string;
   delta?: ReactNode;
   big?: boolean;
+  people?: { href: string; label: string };   // a link to the list of who is behind the number
 };
 
-export function Card({ n, title, value, sub, info, target, flag = null, needs, warn, delta, big }: CardProps) {
+export function Card({ n, title, value, sub, info, target, flag = null, needs, warn, delta, big, people }: CardProps) {
   return (
     <div className={`card metric${needs ? " blocked" : ""}${big ? " big" : ""}${flag ? ` flag-${flag}` : ""}`}>
       <div className="metric-head">
@@ -74,6 +75,7 @@ export function Card({ n, title, value, sub, info, target, flag = null, needs, w
         {needs ? <span className="pill">Needs {needs}</span> : sub}
         {!needs && warn && <span className="pill warn">{warn}</span>}
         {!needs && <Badge flag={flag} />}
+        {!needs && people && <a className="see-who" href={people.href}>{people.label} →</a>}
       </div>
     </div>
   );

@@ -247,3 +247,8 @@ section .grid + .week { margin-top: 18px; }
 .bar .seg a { white-space: nowrap; }
 .tabs { margin: 10px 0 4px; }
 .tabs a { font-size: 14px; padding: 7px 16px; }
+
+/* "See who →" under a card: jumps to the list of people behind the number */
+.see-who { font: 600 12px/1.4 var(--sans); color: var(--gold); }
+.see-who:hover { text-decoration: underline; }
+section[id] { scroll-margin-top: 80px; }

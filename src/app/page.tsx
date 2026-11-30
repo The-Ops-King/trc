@@ -8,6 +8,7 @@ import { judge, type Targets } from "@/lib/targets";
 import { GROUP_LABEL, TYPE_LABEL, dateTime, div, num, pct, sessionLabel, usd } from "@/lib/format";
 import { laWallTimeToUtc } from "@/lib/session";
 import { CALL_HOSTS } from "@/lib/config";
+import { DISPOSITION_LABEL } from "@/lib/sales-tracker";
 import { Card, DailyChart, Delta, Info, Section } from "./ui";
 import { Tabs } from "./tabs";
 
@@ -170,7 +171,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
       </main>
     );
   }
-  const { totals, funnel, sessions, sync, lastOk, pTotals, pFunnel, pSessions, weekSessions, thisWeekPeople, lastWeekPeople, lastWeekAsOf, targets: t, ads, days: dayRows, buyers, ltv, pLtv, funnelPeople } = data;
+  const { totals, funnel, sessions, sync, lastOk, pTotals, pFunnel, pSessions, weekSessions, thisWeekPeople, lastWeekPeople, lastWeekAsOf, targets: t, ads, days: dayRows, buyers, lists, ltv, pLtv, funnelPeople } = data;
   const pc = countPartials(funnelPeople.people, from, to, funnelPeople.adDays, laDay);
   const ppc = countPartials(funnelPeople.people, prevFrom, from, funnelPeople.adDays, laDay);
 
@@ -247,6 +248,13 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
     .filter((r) => r.registrants > 0 || (r.spend ?? 0) > 0 || adPartials.has(adKey(r.campaign, r.adset, r.ad)));
   const sessionPartials = partialsBySession(funnelPeople.people);
   const contactUrl = (id: string | null) => (id && location ? `https://app.tiffanyrosecoaching.com/v2/location/${location}/contacts/detail/${id}` : null);
+  const hostName = (id: string | null) => CALL_HOSTS.find((h) => h.ghlUserId === id)?.name ?? null;
+  const closerName = (key: string | null) => (key ? CALL_HOSTS.find((h) => h.key === key)?.name ?? key[0]!.toUpperCase() + key.slice(1) : null);
+  const person = (name: string | null, email: string, contactId: string | null) => {
+    const href = contactUrl(contactId);
+    const label = name?.trim() || (email.includes("@") ? email : "Unknown contact");
+    return <>{href ? <a href={href} target="_blank" rel="noopener noreferrer">{label}</a> : label}{name && email.includes("@") ? <div className="small muted">{email}</div> : null}</>;
+  };
 
   return (
     <>
@@ -452,12 +460,14 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
           intro={<>Leap Welcome calls (and reschedules) by the day of the call, {hostPick ? <><b>{hostPick.name}&apos;s calls only</b> (the calls GHL assigned to {hostPick.name})</> : <>everyone&apos;s (including bookings from before the calendar assigned a host, through Oct 29)</>}; high-ticket sales (Ignite, Mastermind) from Whop and Shop Pay by payment date, every buyer{hostPick ? `, with "from calls" meaning ${hostPick.name}'s calls` : ""}.</>}>
           <div className="grid g4">
             <Card n={8} title="Welcome calls attended" value={num(funnel.onb_attended)} sub={`of ${num(funnel.onb_booked)} booked`}
+              people={funnel.onb_attended ? { href: "#who-attended", label: "See who" } : undefined}
               warn={onbUnknown ? `${num(onbUnknown)} without a result` : undefined}
               delta={<Delta cur={cur.onbAttended} prev={prev.onbAttended} kind="count" label={vsLabel} />} />
             <Card n={9} title="Welcome call show rate" value={pctOf(cur.showRate)} target={tgt(t.show, "%")} flag={f.show}
               sub={`of ${num(cur.onbKnown)} calls with a result`}
               delta={<Delta cur={cur.showRate} prev={prev.showRate} kind="rate" label={vsLabel} />} />
             <Card n={10} title="High-ticket buyers from calls" value={num(funnel.ht_after_onb_attended)} sub={`of ${num(funnel.ht_buyers)} high-ticket buyers`}
+              people={funnel.ht_after_onb_attended ? { href: "#who-bought", label: "See who and who closed" } : undefined}
               info={<><p>Ignite or Mastermind buyers in this period (Whop or Shop Pay) who showed to a welcome call before paying (a Shop Pay sale is dated at its call, so that call counts).</p>{SHOP_PAY_NOTE}</>}
               delta={<Delta cur={cur.htFromCalls} prev={prev.htFromCalls} kind="count" label={vsLabel} />} />
             <Card n={11} title="High ticket purchase rate" value={pctOf(cur.callToHt)} target={tgt(t.close, "%")} flag={f.close}
@@ -582,6 +592,50 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
                     <td>{num(s.onb_attended)} <span className="muted small">/ {num(s.onb_booked)}</span></td>
                     <td>{usd(s.ht_cash)}</td>
                     <td>{pct(s.ht_pif, s.ht_purchases)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Section>
+
+        <Section id="who-attended" title={`Who attended a welcome call (${num(lists.attended.length)})`}
+          intro={<>The people behind card 8: everyone who showed to a Leap Welcome call in these dates{hostPick ? <>, {hostPick.name}&apos;s calls only</> : null}, with their latest call. Result is what that call&apos;s Sales Call says; blank means nothing is filed yet. Click a name to open them in GHL.</>}>
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>Person</th><th>Call</th><th>Call with</th><th>Result</th><th>Closer</th></tr></thead>
+              <tbody>
+                {lists.attended.length === 0 && <tr><td colSpan={5} className="muted">Nobody showed to a welcome call in these dates.</td></tr>}
+                {lists.attended.map((a) => (
+                  <tr key={a.email_key}>
+                    <td>{person(a.name, a.email_key, a.contact_id)}</td>
+                    <td>{dateTime(a.call_at)}</td>
+                    <td>{hostName(a.host_user_id) ?? <span className="muted">no host</span>}</td>
+                    <td>{a.disposition ? DISPOSITION_LABEL[a.disposition] ?? a.disposition : <span className="muted">not filed</span>}</td>
+                    <td>{closerName(a.closer) ?? <span className="muted">—</span>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Section>
+
+        <Section id="who-bought" title={`High-ticket buyers from calls (${num(lists.buyers.length)})`}
+          intro={<>The people behind card 10: high-ticket buyers in these dates who showed to a welcome call before paying{hostPick ? <> ({hostPick.name}&apos;s calls)</> : null}. Closed by = the closer on their Closed Won (or Deposit) Sales Call; &quot;not filed&quot; means no such Sales Call exists.</>}>
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>Buyer</th><th>Offer</th><th>Cash so far</th><th>Paid</th><th>Showed to call</th><th>Call with</th><th>Closed by</th></tr></thead>
+              <tbody>
+                {lists.buyers.length === 0 && <tr><td colSpan={7} className="muted">No high-ticket buyers from calls in these dates.</td></tr>}
+                {lists.buyers.map((b) => (
+                  <tr key={b.email_key}>
+                    <td>{person(b.name, b.email_key, b.contact_id)}</td>
+                    <td>{GROUP_LABEL[b.product_group] ?? b.product_group}</td>
+                    <td>{usd(b.cash)}</td>
+                    <td>{shortDate(b.first_paid_at)}{b.shop_pay ? " · Shop Pay" : " · Whop"}</td>
+                    <td>{shortDate(b.call_at)}</td>
+                    <td>{hostName(b.host_user_id) ?? <span className="muted">no host</span>}</td>
+                    <td>{closerName(b.closer) ?? <span className="muted">not filed</span>}</td>
                   </tr>
                 ))}
               </tbody>

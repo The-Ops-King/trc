@@ -277,6 +277,92 @@ export async function periodFunnel(from: Date, to: Date, host: string | null = n
   return row!;
 }
 
+/** One person behind card 8 (welcome calls attended): their last call in the period that they showed to. */
+export type AttendedPerson = {
+  email_key: string;
+  name: string | null;
+  contact_id: string | null;
+  call_at: Date;
+  host_user_id: string | null;
+  disposition: string | null;      // what that call's Sales Call says happened (closed_won, follow_up, ...), when it is filed
+  closer: string | null;           // that Sales Call's closer key
+};
+
+/** One person behind card 10 (high-ticket buyers from calls). */
+export type CallBuyer = {
+  email_key: string;
+  name: string | null;
+  contact_id: string | null;
+  product_group: string;
+  first_paid_at: Date;
+  cash: number;
+  shop_pay: boolean;
+  call_at: Date;                   // the last welcome call they showed to before paying
+  host_user_id: string | null;     // that call's host
+  closer: string | null;           // closer key on their closed-won (or deposit) Sales Call; null when none is filed
+};
+
+/**
+ * The people behind cards 8 and 10, so the dashboard can list who they were (Tyler, 2026-11-30: "i still can't click on the calls
+ * attended or high ticket buyers from calls to see who they were and who closed them"). Same filters as periodFunnel, one row per
+ * person, so each list is exactly as long as its card's number.
+ */
+export async function funnelPeopleLists(from: Date, to: Date, host: string | null = null): Promise<{ attended: AttendedPerson[]; buyers: CallBuyer[] }> {
+  const sql = db();
+  const attended = await sql<AttendedPerson[]>`
+    with onb as (
+      select * from trc.onboarding_attribution
+      where start_at >= ${from} and start_at < ${to} and coalesce(appointment_status, '') <> 'cancelled' and attended
+        and email_key is not null   -- periodFunnel's count(distinct email_key) leaves these out too
+        and (${host}::text is null or host_user_id = ${host})
+    ),
+    last_call as (
+      select distinct on (email_key) * from onb order by email_key, start_at desc
+    )
+    select l.email_key,
+           coalesce(g.full_name, (select g2.full_name from trc.ghl_contacts g2 where lower(g2.email) = l.email_key and g2.full_name is not null limit 1)) as name,
+           l.contact_id, l.start_at as call_at, l.host_user_id,
+           sc.disposition, sc.closer
+    from last_call l
+    left join trc.ghl_contacts g on g.contact_id = l.contact_id
+    left join lateral (
+      select s.disposition, s.closer from trc.sales_calls s
+      where s.appointment_id = l.id
+      order by (s.disposition is not null) desc, s.slot_at desc nulls last limit 1
+    ) sc on true
+    order by l.start_at desc`;
+  const buyers = await sql<CallBuyer[]>`
+    with ht as (
+      select * from trc.purchases
+      where trc.is_high_ticket(product_group) and first_paid_at >= ${from} and first_paid_at < ${to}
+    ),
+    per_person as (
+      select distinct on (ht.email_key) ht.*, o.start_at as call_at, o.host_user_id, o.contact_id as call_contact_id
+      from ht
+      join lateral (
+        select o.start_at, o.host_user_id, o.contact_id from trc.onboarding_attribution o
+        where o.email_key = ht.email_key and o.start_at <= ht.first_paid_at and o.attended
+          and (${host}::text is null or o.host_user_id = ${host})
+        order by o.start_at desc limit 1
+      ) o on true
+      order by ht.email_key, ht.first_paid_at
+    )
+    select p.email_key,
+           coalesce(g.full_name, (select g2.full_name from trc.ghl_contacts g2 where lower(g2.email) = p.email_key and g2.full_name is not null limit 1)) as name,
+           p.call_contact_id as contact_id, p.product_group, p.first_paid_at, p.cash_usd as cash,
+           exists (select 1 from trc.paid_payments pp where pp.email_key = p.email_key and pp.product_group = p.product_group and pp.source = 'shop_pay') as shop_pay,
+           p.call_at, p.host_user_id,
+           (select s.closer from trc.sales_calls s
+              left join trc.appointments a on a.id = s.appointment_id
+             where s.disposition in ('closed_won', 'deposit')
+               and (s.contact_id = p.call_contact_id or lower(a.email) = p.email_key)
+             order by s.slot_at desc nulls last limit 1) as closer
+    from per_person p
+    left join trc.ghl_contacts g on g.contact_id = p.call_contact_id
+    order by p.first_paid_at desc`;
+  return { attended, buyers };
+}
+
 /** Unique people registered for any webinar session that starts in [from, to) (someone in both of a week's webinars counts once). */
 export async function sessionRegistrants(from: Date, to: Date): Promise<number> {
   const sql = db();
@@ -360,8 +446,9 @@ async function loadDashboardNow(from: Date, to: Date, prevFrom: Date, sessionsTo
   const ads = await step("resultsByAd", () => resultsByAd(from, to));
   const days = await step("daily", () => daily(from, to));
   const buyers = await step("highTicketBuyers", () => highTicketBuyers(from, to, host));
+  const lists = await step("funnelPeopleLists", () => funnelPeopleLists(from, to, host));
   const ltv = await step("ltvCac", () => ltvCac(from, to, totals.ad_spend));
   const pLtv = await step("prev.ltvCac", () => ltvCac(prevFrom, from, pTotals.ad_spend));
   const funnelPeople = await step("partials", () => loadFunnelPeople());
-  return { totals, funnel, sessions, sync, lastOk, pTotals, pFunnel, pSessions, weekSessions, thisWeekPeople, lastWeekPeople, lastWeekAsOf, targets, ads, days, buyers, ltv, pLtv, funnelPeople };
+  return { totals, funnel, sessions, sync, lastOk, pTotals, pFunnel, pSessions, weekSessions, thisWeekPeople, lastWeekPeople, lastWeekAsOf, targets, ads, days, buyers, lists, ltv, pLtv, funnelPeople };
 }
