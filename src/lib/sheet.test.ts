@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { monthTabId, parseCsv, parseFbStats, parseMonthTab, parseTabList, num } from "./sheet.ts";
+import { monthTabId, parseCsv, parseFbStats, parseMonthDays, parseMonthTab, parseTabList, num } from "./sheet.ts";
 
 test("tab list: names and ids from the public view", () => {
   const html = String.raw`x;var items = [];items.push({name: "Tiffany Rose LEAP - November 2026", pageUrl: "https:\/\/docs.google.com\/x", gid: "1006011984", initialSheet: true});items.push({name: "FB Stats", pageUrl: "https:\/\/y", gid: "80080062"});`;
@@ -61,10 +61,39 @@ const nov = parseCsv([
   ',"Fri, Nov 6 ",,,,,,,,,,,,"""""",3,"""""","""""",6,0.00%,1,,"""""",3,50.0%,"$23,331.00","$23,331.00",$0.50,',
 ].join("\n"));
 
-test("month tab (Nov 2026 layout): 'Attend' column; a broken Grand Total is not taken as cash", () => {
+test("month tab (Nov 2026 layout): 'Attend' column; $97 cash is purchases x price, never the Grand Total", () => {
   assert.deepEqual(parseMonthTab(nov, 2026, 10), [
     { date: "2026-11-03", showUps: 30, purchases: 5, cash: 485 },
-    { date: "2026-11-06", showUps: 3, purchases: 1, cash: null },
+    { date: "2026-11-06", showUps: 3, purchases: 1, cash: 97 },
+  ]);
+});
+
+// The LATEST sheet (Jay, 2026-11-28): Grand Total holds the high-ticket cash too, or "PARTIAL: ..." text; flag text in ratio cells;
+// helper columns to the right repeat some header words; blocks name the contract column differently.
+const latest = parseCsv([
+  ",Date,Ad Spend,Impressions,CPMs,Clicks (all),Link Clicks,CPC (cost per link click),Outbound CTR,CTR (all),Reg on meta,Opt-in Rate,Cost Per Reg,Reg GHL,Attend,Attend %,Cost Per Attend,Call Show Ups,Call Show %,Purchases,Purchase %,Cost Per Purchase,Upsells,Close Rate,Cash Collected,Contract,Grand Total,Daily Notes,,Booked (GHL),Showed (GHL),Incomplete-total days,Session Regs (GHL),Cost coverage,Sign-up events (GHL rows),Distinct people (GHL),New people,Repeat sign-ups,Ad data source,Purchases (input: front_end),Upsells (input)",
+  ',"Tue, Nov 17 ","$1,076.14","24,737",$43.50,904,431,$2.50,1.74%,3.65%,,8.12%,$30.75,35,40,39.60%,$26.90,1,100.00%,1,2.50%,"$1,076.14",1,100.0%,"$9,997.00","$19,997.00","$10,094.00",,,1,NOT RECORDED,,101,,36,35,27,1,FB Stats paste,,',
+  ',"Fri, Nov 20 ",,,,,,,,,,NO DATA,NO DATA,41,,,,4,CHECK >100%: 200.0%,,,,,NO DATA,,,,,,2,NOT RECORDED,,,,42,41,34,1,,,',
+  ",TOTAL/AVG,\"$3,981.38\"",
+  ",Date,Ad Spend,Impressions,CPMs,Clicks (all),Link Clicks,CPC,Outbound CTR,CTR (all),Registrations on meta,Opt-in Rate,Cost Per Registrations,Registered GHL,Attend,Attend %,Cost Per Attend,Call Show Ups,Call Show %,Purchases,Purchase %,Cost Per Purchase,Upsells,Close Rate,Cash Collected,Upsell Full Amount,Grand Total",
+  ',"Mon, Nov 23 ",,,,,,,,,,NO DATA,NO DATA,43,41,56.94%,NO DATA,5,100.00%,6,14.63%,NO DATA,1,20.0%,$0.00,"$9,997.00",$582.00',
+].join("\n"));
+
+test("month days (LATEST layout): every column by header, flag text as blank, both contract headers", () => {
+  const days = parseMonthDays(latest, 2026, 10);
+  assert.deepEqual(days.map((d) => d.date), ["2026-11-17", "2026-11-20", "2026-11-23"]);
+  assert.deepEqual(days[0], { date: "2026-11-17", spend: 1076.14, registered: 35, sessionRegs: 101, attend: 40, booked: 1, callShows: 1,
+    purchases: 1, upsells: 1, cash: 9997, contract: 19997 });
+  assert.deepEqual(days[1], { date: "2026-11-20", spend: null, registered: 41, sessionRegs: null, attend: null, booked: 2, callShows: 4,
+    purchases: null, upsells: null, cash: null, contract: null });
+  assert.deepEqual(days[2], { date: "2026-11-23", spend: null, registered: 43, sessionRegs: null, attend: 41, booked: null, callShows: 5,
+    purchases: 6, upsells: 1, cash: 0, contract: 9997 });
+});
+
+test("month tab (LATEST layout): the Grand Total's high-ticket cash is not counted as $97 sales", () => {
+  assert.deepEqual(parseMonthTab(latest, 2026, 10), [
+    { date: "2026-11-17", showUps: 40, purchases: 1, cash: 97 },
+    { date: "2026-11-23", showUps: 41, purchases: 6, cash: 582 },
   ]);
 });
 
