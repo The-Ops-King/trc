@@ -1,5 +1,6 @@
 import "server-only";
 import { db, serial } from "./db";
+import { lastDataSyncAt } from "./sync-health";
 import { rebuildDirty } from "./zoom-webhook";
 import { daily, highTicketBuyers, loadFunnelPeople, loadTargets, ltvCac, resultsByAd } from "./dash";
 
@@ -294,10 +295,9 @@ export function laDay(d: Date): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
 }
 
+/** When the page's data last synced: a failed write back to GHL (the partial tag) doesn't hold it back (sync-health.ts). */
 export async function lastSuccessfulSync(): Promise<Date | null> {
-  const sql = db();
-  const [row] = await sql<Array<{ at: Date | null }>>`select max(started_at) as at from trc.sync_runs where ok`;
-  return row?.at ?? null;
+  return lastDataSyncAt(db());
 }
 
 export async function lastSync() {

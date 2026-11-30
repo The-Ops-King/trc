@@ -29,6 +29,7 @@ export type TagPlan = {
   added?: number;
   removed?: number;
   failed?: Array<{ contactId: string; error: string }>;
+  gone?: string[];             // contacts GHL no longer has (deleted or merged): nothing to tag, not a failure
   left?: number;               // changes not made this run (the write cap); the next run makes them
 };
 
@@ -70,6 +71,7 @@ export async function reconcilePartialTags(sql: postgres.Sql, creds: ghl.GhlCred
   const cap = opts.maxWrites ?? Infinity;
   let added = 0, removed = 0, done = 0;
   const failed: TagPlan["failed"] = [];
+  const gone: string[] = [];
   for (const w of work) {
     if (done >= cap || (opts.deadline && Date.now() > opts.deadline)) break;
     done++;
@@ -77,14 +79,19 @@ export async function reconcilePartialTags(sql: postgres.Sql, creds: ghl.GhlCred
       if (w.add) { await ghl.addTags(creds, w.id, [PARTIAL_TAG]); added++; }
       else { await ghl.removeTags(creds, w.id, [PARTIAL_TAG]); removed++; }
     } catch (err) {
+      // A contact deleted or merged in GHL after it registered (the Nov 23 test sign-ups) refuses every tag write. Asked again
+      // rather than read from the error's wording: if GHL confirms it has no such contact, there is nothing to tag.
+      if (await ghl.getContact(creds, w.id).then((k) => k === null, () => false)) { gone.push(w.id); continue; }
       failed.push({ contactId: w.id, error: err instanceof Error ? err.message.slice(0, 160) : String(err) });
     }
   }
-  return { ...plan, added, removed, failed, left: work.length - done };
+  return { ...plan, added, removed, failed, gone, left: work.length - done };
 }
 
 /** The plan without the full id lists, for the sync log. */
 export const summarize = (p: TagPlan) => ({
-  ...p, toAdd: p.toAdd.length, toRemove: p.toRemove.length, failed: p.failed?.length ?? 0,
+  ...p, toAdd: p.toAdd.length, toRemove: p.toRemove.length, failed: p.failed?.length ?? 0, gone: p.gone?.length ?? 0,
   sampleAdd: p.toAdd.slice(0, 5), sampleRemove: p.toRemove.slice(0, 5),
+  // the errors themselves, so a failure can be read from the sync log (they were only counted until Nov 30)
+  failures: (p.failed ?? []).slice(0, 5), sampleGone: (p.gone ?? []).slice(0, 5),
 });
