@@ -4,6 +4,8 @@ import { rebuildDirty } from "./zoom-webhook";
 import { daily, highTicketBuyers, loadFunnelPeople, loadTargets, ltvCac, resultsByAd } from "./dash";
 
 import { PITCH_MINUTE } from "./config";
+import { funnelFromRows, type FunnelRows, type PeriodFunnel } from "./funnel.ts";
+import { funnelRows } from "./funnel-sql.ts";
 export { PITCH_MINUTE };
 
 export type SessionRow = {
@@ -227,54 +229,18 @@ export async function periodTotals(from: Date, to: Date): Promise<PeriodTotals> 
   return { ...base!, by_group, failed: failed! };
 }
 
-export type PeriodFunnel = {
-  onb_booked: number;
-  onb_attended: number;
-  onb_unknown: number;
-  ht_buyers: number;
-  ht_after_onb_attended: number;
-  ht_cash: number;
-  ht_purchases: number;
-  ht_pif: number;
-  ht_financing: number;
-  ht_plan: number;
-};
+export type { PeriodFunnel };
 
 /**
- * Onboarding and high-ticket numbers for [from, to] by event date:
- * calls by their scheduled time, purchases by first payment, cash by payment date.
- * Covers every buyer, not only webinar registrants.
+ * Onboarding and high-ticket numbers for [from, to] by event date: calls by their scheduled time, purchases by first payment, cash by
+ * payment date. Covers every buyer, not only webinar registrants. `host`: only calls that GHL user hosted (the dashboard's host
+ * toggle); null = everyone's. Sales and cash are everyone's either way.
+ *
+ * Counted from the rows the cards' popups list (funnel.ts), so a popup always adds up to its card.
  */
-/** `host`: only calls that GHL user hosted (the dashboard's host toggle); null = everyone's. Sales and cash are everyone's either way. */
-export async function periodFunnel(from: Date, to: Date, host: string | null = null): Promise<PeriodFunnel> {
-  const sql = db();
-  const [row] = await sql<PeriodFunnel[]>`
-    with onb as (
-      select * from trc.onboarding_attribution
-      where start_at >= ${from} and start_at < ${to} and coalesce(appointment_status, '') <> 'cancelled'
-        and (${host}::text is null or host_user_id = ${host})
-    ),
-    ht as (
-      select * from trc.purchases
-      where trc.is_high_ticket(product_group) and first_paid_at >= ${from} and first_paid_at < ${to}
-    )
-    select
-      (select count(distinct email_key)::int from onb) as onb_booked,
-      (select count(distinct email_key) filter (where attended)::int from onb) as onb_attended,
-      (select count(distinct email_key) filter (where attended is null)::int from onb) as onb_unknown,
-      (select count(distinct email_key)::int from ht) as ht_buyers,
-      (select count(distinct ht.email_key)::int from ht where exists (
-         select 1 from trc.onboarding_attribution o
-         where o.email_key = ht.email_key and o.start_at <= ht.first_paid_at and o.attended
-           and (${host}::text is null or o.host_user_id = ${host})
-       )) as ht_after_onb_attended,
-      (select coalesce(sum(net_usd), 0) from trc.paid_payments
-        where trc.is_high_ticket(product_group) and paid_at >= ${from} and paid_at < ${to}) as ht_cash,
-      (select count(*)::int from ht) as ht_purchases,
-      (select count(*) filter (where payment_type = 'pif')::int from ht) as ht_pif,
-      (select count(*) filter (where payment_type = 'third_party_financing')::int from ht) as ht_financing,
-      (select count(*) filter (where payment_type = 'payment_plan')::int from ht) as ht_plan`;
-  return row!;
+export async function periodFunnel(from: Date, to: Date, host: string | null = null): Promise<PeriodFunnel & { rows: FunnelRows }> {
+  const rows = await funnelRows(db(), from, to, host);
+  return { ...funnelFromRows(rows), rows };
 }
 
 /** Unique people registered for any webinar session that starts in [from, to) (someone in both of a week's webinars counts once). */

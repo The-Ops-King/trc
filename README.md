@@ -54,3 +54,11 @@ npm test          # unit tests
 npm run typecheck
 npm run build     # migrations only run when VERCEL_ENV=production or MIGRATE=1
 ```
+
+`src/lib/funnel-db.test.ts` checks the card popups against a real Postgres (the welcome-call and high-ticket cards are counted from
+the same rows their popups list). It is skipped unless `TEST_DATABASE_URL` points at a scratch database with the migrations applied:
+
+```bash
+MIGRATE=1 POSTGRES_URL_NON_POOLING=$TEST_DATABASE_URL node scripts/migrate.mjs
+TEST_DATABASE_URL=postgres://… npm test
+```
