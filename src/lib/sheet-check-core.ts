@@ -89,35 +89,3 @@ export function blankLines(blanks: Flag[]): string[] {
     return `${m.label}: ${days.length} day${days.length === 1 ? "" : "s"} (${span})`;
   });
 }
-
-/** Most lines of new differences in one Slack post; the rest are on the page. */
-export const MAX_POST_LINES = 15;
-
-/**
- * The daily Slack post. `fresh`: flags not posted before. `fixed`: flags that were posted and are gone now (the sheet or the
- * dashboard changed). `open`: every flag now. Posted every day, so a quiet day still says the two match.
- */
-export function digest(fresh: Flag[], fixed: Flag[], open: Flag[], pageUrl: string): string {
-  const openDiffs = open.filter((f) => f.kind === "differs");
-  const openBlanks = open.filter((f) => f.kind === "sheet_blank");
-  const freshDiffs = fresh.filter((f) => f.kind === "differs");
-  const lines: string[] = [];
-  lines.push(open.length
-    ? `*TRC dashboard vs the KPI sheet:* ${openDiffs.length} difference${openDiffs.length === 1 ? "" : "s"} open, ${freshDiffs.length} new since the last check${fixed.length ? `, ${fixed.length} fixed` : ""}.`
-    : `*TRC dashboard vs the KPI sheet:* they match${fixed.length ? ` (${fixed.length} fixed since the last check)` : ""}.`);
-  if (freshDiffs.length) {
-    lines.push("", "*New differences*");
-    for (const f of freshDiffs.slice(0, MAX_POST_LINES)) lines.push(`• ${flagLine(f)}`);
-    if (freshDiffs.length > MAX_POST_LINES) lines.push(`• …and ${freshDiffs.length - MAX_POST_LINES} more`);
-  }
-  if (openBlanks.length) {
-    lines.push("", "*Not filled in on the sheet* (the dashboard has a number)");
-    for (const l of blankLines(openBlanks)) lines.push(`• ${l}`);
-  }
-  if (fixed.length && fixed.length <= MAX_POST_LINES) {
-    lines.push("", "*Fixed*");
-    for (const f of fixed) lines.push(`• ${flagLine(f)}`);
-  }
-  lines.push("", `<${pageUrl}|Every open difference, and what each side counts>`);
-  return lines.join("\n");
-}

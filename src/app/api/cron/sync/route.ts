@@ -3,13 +3,11 @@ import { env } from "@/lib/env";
 import { safeEqual } from "@/lib/auth";
 import { runSync } from "@/lib/sync";
 import { postDailyReport } from "@/lib/slack";
-import { db } from "@/lib/db";
-import { postSheetCheck } from "@/lib/sheet-check";
 
 export const maxDuration = 300;
 
 // Called by Vercel Cron once a day (vercel.json), which sends "Authorization: Bearer $CRON_SECRET", and every hour by the database's
-// scheduler (scripts/schedule.mjs) with ?source=hourly. Only the daily call posts the Slack report and the dashboard-vs-sheet check.
+// scheduler (scripts/schedule.mjs) with ?source=hourly. Only the daily call posts the Slack report.
 export async function GET(request: Request) {
   const secret = env.cronSecret();
   const auth = request.headers.get("authorization") ?? "";
@@ -28,14 +26,5 @@ export async function GET(request: Request) {
       slack = `failed: ${err instanceof Error ? err.message : String(err)}`;
     }
   }
-  let sheetCheck = "hourly run: no post";
-  if (!hourly) {
-    try {
-      sheetCheck = await postSheetCheck(db());
-    } catch (err) {
-      sheetCheck = `failed: ${err instanceof Error ? err.message : String(err)}`;
-      console.error(`[sheet-check] post failed: ${sheetCheck}`);
-    }
-  }
-  return NextResponse.json({ ok: sync.ok, slack, sheetCheck, results: sync.results });
+  return NextResponse.json({ ok: sync.ok, slack, results: sync.results });
 }

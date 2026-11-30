@@ -30,7 +30,7 @@ export default async function SheetCheckPage() {
       <p className="muted small">
         Each day from {shortDay(SHEET_CHECK_FROM)} to yesterday, every column of <a href={sheetUrl}>Jay&apos;s sheet</a> that has an API
         number on the dashboard is compared with it. The dashboard keeps its API numbers; this page only shows where the two disagree.
-        Checked after every sync; posted to Slack once a day.
+        Checked after every sync; the dashboard's header shows how many are open.
       </p>
 
       <h2>Differences ({diffs.length})</h2>
