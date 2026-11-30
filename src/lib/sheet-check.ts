@@ -1,11 +1,8 @@
 import "server-only";
 import type postgres from "postgres";
-import { env } from "./env";
 import { SHEET_CHECK_FROM } from "./config";
 import type { SheetDay } from "./sheet";
-import { compareDays, digest, flagKey, type DashDay, type Flag, type FlagKind, type Metric } from "./sheet-check-core";
-
-const POST_STATE = "sheet_check_post";
+import { compareDays, flagKey, type DashDay, type FlagKind, type Metric } from "./sheet-check-core";
 
 const laToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 
@@ -45,9 +42,9 @@ async function sheetDays(sql: postgres.Sql, from: string): Promise<SheetDay[]> {
 }
 
 /**
- * Compares the sheet with the dashboard and records the result: new disagreements are added, ones that changed are reset to
- * unposted (so Slack hears the new numbers), ones that are gone are marked resolved. Run after the sheet and every API source
- * synced. Writes only to trc.sheet_check_flags.
+ * Compares the sheet with the dashboard and records the result: new disagreements are added, ones that changed get their new
+ * numbers, ones that are gone are marked resolved. Shown on the dashboard only (Tyler, 2026-11-30: "just alert on the dash"; no
+ * Slack post). Run after the sheet and every API source synced. Writes only to trc.sheet_check_flags.
  */
 export async function runSheetCheck(sql: postgres.Sql): Promise<{ open: number; differs: number; sheetBlank: number }> {
   const today = laToday();
@@ -64,12 +61,6 @@ export async function runSheetCheck(sql: postgres.Sql): Promise<{ open: number; 
           last_seen_at = now(),
           kind = excluded.kind, dash = excluded.dash, sheet = excluded.sheet,
           first_seen_at = case when trc.sheet_check_flags.resolved_at is not null then now() else trc.sheet_check_flags.first_seen_at end,
-          posted_at = case
-            when trc.sheet_check_flags.resolved_at is not null
-              or trc.sheet_check_flags.kind <> excluded.kind
-              or trc.sheet_check_flags.dash is distinct from excluded.dash
-              or trc.sheet_check_flags.sheet is distinct from excluded.sheet
-            then null else trc.sheet_check_flags.posted_at end,
           resolved_at = null`;
     }
     const keep = flags.map(flagKey);
@@ -81,39 +72,18 @@ export async function runSheetCheck(sql: postgres.Sql): Promise<{ open: number; 
   return { open: flags.length, differs, sheetBlank: flags.length - differs };
 }
 
-type Row = { date: string; metric: Metric; kind: FlagKind; dash: number | null; sheet: number | null; first_seen_at: Date; resolved_at: Date | null; posted_at: Date | null };
+type Row = { date: string; metric: Metric; kind: FlagKind; dash: number | null; sheet: number | null; first_seen_at: Date; resolved_at: Date | null };
 
 export async function loadFlags(sql: postgres.Sql): Promise<Row[]> {
   return sql<Row[]>`
-    select to_char(date, 'YYYY-MM-DD') as date, metric, kind, dash::float8 as dash, sheet::float8 as sheet, first_seen_at, resolved_at, posted_at
+    select to_char(date, 'YYYY-MM-DD') as date, metric, kind, dash::float8 as dash, sheet::float8 as sheet, first_seen_at, resolved_at
     from trc.sheet_check_flags order by date desc, metric`;
 }
 
-/**
- * The daily Slack post (the daily cron, after the sync): new and changed disagreements, what was fixed since the last post, and the
- * blank cells grouped by column. Posts to SLACK_SHEET_CHECK_WEBHOOK_URL, else the alert webhook, else the daily report's. With none
- * set it posts nothing and marks nothing posted, so the first post after one is set carries everything.
- */
-export async function postSheetCheck(sql: postgres.Sql): Promise<string> {
-  const url = env.slackSheetCheckWebhookUrl();
-  if (!url) return "no webhook set";
-  const rows = await loadFlags(sql);
-  const [st] = await sql<Array<{ cursor: { lastPostAt?: string } | null }>>`select cursor from trc.sync_state where source = ${POST_STATE}`;
-  const lastPostAt = st?.cursor?.lastPostAt ? new Date(st.cursor.lastPostAt) : null;
-  const asFlag = (r: Row): Flag => ({ date: r.date, metric: r.metric, kind: r.kind, dash: r.dash, sheet: r.sheet });
-  const open = rows.filter((r) => !r.resolved_at);
-  const fresh = open.filter((r) => !r.posted_at);
-  const fixed = rows.filter((r) => r.resolved_at && r.posted_at && r.kind === "differs" && (!lastPostAt || r.resolved_at > lastPostAt));
-  const text = digest(fresh.map(asFlag), fixed.map(asFlag), open.map(asFlag), `${env.dashboardUrl()}/sheet-check`);
-
-  const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
-  if (!res.ok) throw new Error(`Slack webhook returned ${res.status}: ${await res.text()}`);
-  const now = new Date();
-  await sql.begin(async (tx) => {
-    await tx`update trc.sheet_check_flags set posted_at = ${now} where resolved_at is null and posted_at is null`;
-    await tx`
-      insert into trc.sync_state (source, cursor, updated_at) values (${POST_STATE}, ${tx.json({ lastPostAt: now.toISOString() })}, now())
-      on conflict (source) do update set cursor = excluded.cursor, updated_at = now()`;
-  });
-  return `sent (${fresh.length} new, ${fixed.length} fixed, ${open.length} open)`;
+/** Open flags by kind, for the dashboard header's badge. */
+export async function openCounts(sql: postgres.Sql): Promise<{ differs: number; sheetBlank: number }> {
+  const [r] = await sql<Array<{ differs: number; sheet_blank: number }>>`
+    select count(*) filter (where kind = 'differs')::int as differs, count(*) filter (where kind = 'sheet_blank')::int as sheet_blank
+    from trc.sheet_check_flags where resolved_at is null`;
+  return { differs: r?.differs ?? 0, sheetBlank: r?.sheet_blank ?? 0 };
 }

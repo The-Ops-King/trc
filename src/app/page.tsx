@@ -8,6 +8,8 @@ import { judge, type Targets } from "@/lib/targets";
 import { GROUP_LABEL, TYPE_LABEL, dateTime, div, num, pct, sessionLabel, usd } from "@/lib/format";
 import { laWallTimeToUtc } from "@/lib/session";
 import { CALL_HOSTS } from "@/lib/config";
+import { db, serial } from "@/lib/db";
+import { openCounts } from "@/lib/sheet-check";
 import { Card, DailyChart, Delta, Info, Section } from "./ui";
 import { Tabs } from "./tabs";
 import { DRILL, FunnelDrills } from "./drills";
@@ -171,6 +173,8 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
       </main>
     );
   }
+  // Open differences with Jay's sheet (sheet-check.ts), for the header's badge. A failure here never takes the page down.
+  const sheetOpen = await serial(() => openCounts(db())).catch(() => null);
   const { totals, funnel, sessions, sync, lastOk, pTotals, pFunnel, pSessions, weekSessions, thisWeekPeople, lastWeekPeople, lastWeekAsOf, targets: t, ads, days: dayRows, buyers, ltv, pLtv, funnelPeople } = data;
   const pc = countPartials(funnelPeople.people, from, to, funnelPeople.adDays, laDay);
   const ppc = countPartials(funnelPeople.people, prevFrom, from, funnelPeople.adDays, laDay);
@@ -260,7 +264,11 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
             </div>
             <div className="meta">
               <span>{lastOk ? `Updated ${dateTime(lastOk)}` : "Not synced yet"}</span>
-              <a href="/sheet-check">Sheet check</a>
+              <a href="/sheet-check" title="Days where Jay's KPI sheet and this dashboard disagree">
+                Sheet check{sheetOpen && sheetOpen.differs > 0
+                  ? <> <span className="pill warn">{sheetOpen.differs} difference{sheetOpen.differs === 1 ? "" : "s"}</span></>
+                  : sheetOpen ? <> <span className="pill">matches</span></> : null}
+              </a>
               <form method="post" action="/api/sync"><button className="primary" type="submit">Sync now</button></form>
               <form method="post" action="/api/logout"><button type="submit">Log out</button></form>
             </div>

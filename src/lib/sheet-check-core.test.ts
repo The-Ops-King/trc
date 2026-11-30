@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { blankLines, compareDays, digest, flagLine, type DashDay } from "./sheet-check-core.ts";
+import { blankLines, compareDays, flagLine, type DashDay } from "./sheet-check-core.ts";
 import type { SheetDay } from "./sheet.ts";
 
 const blankSheet = (date: string): SheetDay => ({ date, spend: null, registered: null, sessionRegs: null, attend: null, booked: null,
@@ -44,14 +44,9 @@ test("today and days before `from` are left out", () => {
   assert.deepEqual(compareDays([blankSheet("2026-10-31"), blankSheet("2026-11-30")].map((s) => ({ ...s, registered: 1 })), d, "2026-11-01", "2026-11-30"), []);
 });
 
-test("lines and the Slack post", () => {
+test("lines", () => {
   const diff = { date: "2026-11-24", metric: "cash" as const, kind: "differs" as const, dash: 9997, sheet: 0 };
   const blanks = ["2026-11-20", "2026-11-21", "2026-11-22"].map((date) => ({ date, metric: "spend" as const, kind: "sheet_blank" as const, dash: 950.5, sheet: null }));
   assert.equal(flagLine(diff), "Tue, Nov 24 · Cash Collected: dash $9,997, sheet $0");
   assert.deepEqual(blankLines(blanks), ["Ad Spend: 3 days (Fri, Nov 20 to Sun, Nov 22)"]);
-  const post = digest([diff], [], [diff, ...blanks], "https://x/sheet-check");
-  assert.match(post, /1 difference open, 1 new/);
-  assert.match(post, /• Tue, Nov 24 · Cash Collected: dash \$9,997, sheet \$0/);
-  assert.match(post, /Ad Spend: 3 days/);
-  assert.equal(digest([], [diff], [], "https://x").split("\n")[0], "*TRC dashboard vs the KPI sheet:* they match (1 fixed since the last check).");
 });
