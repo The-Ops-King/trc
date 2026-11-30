@@ -62,18 +62,25 @@ function AttendedTable({ rows, ctx }: { rows: FunnelRows; ctx: Ctx }) {
 
 function FromCallsTable({ rows, ctx }: { rows: FunnelRows; ctx: Ctx }) {
   const buyers = buyersFromCalls(rows.purchases);
+  // Who closed each purchase (Tyler, 2026-11-30: "see who they were and who closed them"): its first payment's closer, which is the
+  // Shop Pay Sales Call's closer, else the host of the last call they showed to. Not the same as "With": Jody's welcome call was
+  // Nick's and Tiffany closed her.
+  const closerOf = (email: string, group: string) => rows.payments
+    .filter((p) => p.email_key === email && p.product_group === group)
+    .sort((a, b) => +a.paid_at - +b.paid_at)[0]?.closer ?? null;
   const cash = buyers.reduce((a, b) => a + b.cash, 0);
   return (
     <div className="table-wrap">
       <table>
-        <thead><tr><th>Buyer</th><th>Showed to</th><th>With</th><th>Offer</th><th>First paid</th><th>Cash so far</th><th>How they paid</th></tr></thead>
+        <thead><tr><th>Buyer</th><th>Showed to</th><th>With</th><th>Closed by</th><th>Offer</th><th>First paid</th><th>Cash so far</th><th>How they paid</th></tr></thead>
         <tbody>
-          {buyers.length === 0 && <tr><td colSpan={7} className="muted">No high-ticket buyer in these dates showed to a welcome call before paying.</td></tr>}
+          {buyers.length === 0 && <tr><td colSpan={8} className="muted">No high-ticket buyer in these dates showed to a welcome call before paying.</td></tr>}
           {buyers.map((b) => (
             <tr key={b.email_key}>
               <td><Person name={b.name} email={b.email_key} contactId={b.contact_id} ctx={ctx} /></td>
               <td>{dayTime(b.call_at)}</td>
               <td>{closerName(b.call_host_user_id)}</td>
+              <td>{b.purchases.map((p) => <div key={p.product_group}>{closerName(closerOf(b.email_key, p.product_group))}</div>)}</td>
               <td>{b.purchases.map((p) => <div key={p.product_group}>{offer(p.product_group)}</div>)}</td>
               <td>{b.purchases.map((p) => <div key={p.product_group}>{day(p.first_paid_at)}</div>)}</td>
               <td>{b.purchases.map((p) => <div key={p.product_group}>{usd(p.cash_usd)}</div>)}</td>
@@ -81,7 +88,7 @@ function FromCallsTable({ rows, ctx }: { rows: FunnelRows; ctx: Ctx }) {
             </tr>
           ))}
         </tbody>
-        <tfoot><tr><td>{num(buyers.length)} {buyers.length === 1 ? "buyer" : "buyers"}</td><td /><td /><td /><td /><td>{usd(cash)}</td><td /></tr></tfoot>
+        <tfoot><tr><td>{num(buyers.length)} {buyers.length === 1 ? "buyer" : "buyers"}</td><td /><td /><td /><td /><td /><td>{usd(cash)}</td><td /></tr></tfoot>
       </table>
     </div>
   );
@@ -128,7 +135,7 @@ export function FunnelDrills({ rows, funnel, periodLabel, hostName, contactUrl }
       </Drill>
 
       <Drill id={DRILL.fromCalls} title="High-ticket buyers from calls"
-        summary={<>{num(funnel.ht_after_onb_attended)} of the {num(funnel.ht_buyers)} high-ticket buyers whose first payment is in {periodLabel} showed to {aCall} before paying. The call is the last one they showed to before paying, and can be before these dates.</>}>
+        summary={<>{num(funnel.ht_after_onb_attended)} of the {num(funnel.ht_buyers)} high-ticket buyers whose first payment is in {periodLabel} showed to {aCall} before paying. The call is the last one they showed to before paying, and can be before these dates. Closed by is the Shop Pay Sales Call&apos;s closer, otherwise whoever hosted that call.</>}>
         <FromCallsTable rows={rows} ctx={ctx} />
         {others > 0 && <p className="note">The other {num(others)} high-ticket buyer{others === 1 ? "" : "s"} in these dates didn&apos;t show to {hostName ? `one of ${hostName}'s` : "a"} welcome call before paying. Everyone is in the High-ticket buyers table further down the page.</p>}
       </Drill>
