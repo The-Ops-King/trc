@@ -1,9 +1,10 @@
 // Building blocks for the dashboard page, laid out like PMU's (Tyler, 2026-11-12): metric cards with a target, a badge and an
-// explainer, the change against the period before, sections with a one-line intro, and the daily chart. Server components only:
-// the explainer opens with <details>, so the page needs no client JavaScript.
+// explainer, the change against the period before, sections with a one-line intro, and the daily chart. Server components, apart
+// from the button that opens a card's popup (drill-open.tsx); the explainer opens with <details>.
 import type { ReactNode } from "react";
 import type { Judgement } from "@/lib/targets";
 import type { DayRow } from "@/lib/dash";
+import { DrillOpen } from "./drill-open";
 
 /** The ⓘ next to a number: what it is and how it is counted. */
 export function Info({ children, label }: { children: ReactNode; label: string }) {
@@ -57,9 +58,11 @@ export type CardProps = {
   warn?: string;
   delta?: ReactNode;
   big?: boolean;
+  /** The id of the popup (<Drill>) listing the people behind this number: the number opens it. */
+  drill?: string;
 };
 
-export function Card({ n, title, value, sub, info, target, flag = null, needs, warn, delta, big }: CardProps) {
+export function Card({ n, title, value, sub, info, target, flag = null, needs, warn, delta, big, drill }: CardProps) {
   return (
     <div className={`card metric${needs ? " blocked" : ""}${big ? " big" : ""}${flag ? ` flag-${flag}` : ""}`}>
       <div className="metric-head">
@@ -68,7 +71,9 @@ export function Card({ n, title, value, sub, info, target, flag = null, needs, w
         {info && <Info label={title}>{info}</Info>}
         {target && !needs && <span className="target">{target}</span>}
       </div>
-      <div className="metric-value">{needs ? "—" : value}</div>
+      {drill && !needs
+        ? <DrillOpen target={drill} label={`See who is behind "${title}"`}><span className="metric-value">{value}</span><span className="drill-hint">See who →</span></DrillOpen>
+        : <div className="metric-value">{needs ? "—" : value}</div>}
       {!needs && delta}
       <div className="metric-sub">
         {needs ? <span className="pill">Needs {needs}</span> : sub}
@@ -76,6 +81,25 @@ export function Card({ n, title, value, sub, info, target, flag = null, needs, w
         {!needs && <Badge flag={flag} />}
       </div>
     </div>
+  );
+}
+
+/**
+ * A card's popup: the rows behind its number, rendered with the page and shown when the number is clicked. `summary` says what the
+ * rows add up to, in the card's own words, so the two can be checked against each other at a glance.
+ */
+export function Drill({ id, title, summary, children }: { id: string; title: string; summary: ReactNode; children: ReactNode }) {
+  return (
+    <dialog id={id} className="drill" aria-labelledby={`${id}-title`}>
+      <div className="drill-head">
+        <div>
+          <h2 id={`${id}-title`}>{title}</h2>
+          <p className="muted small">{summary}</p>
+        </div>
+        <form method="dialog"><button type="submit" aria-label="Close">Close</button></form>
+      </div>
+      <div className="drill-body">{children}</div>
+    </dialog>
   );
 }
 

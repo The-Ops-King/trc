@@ -1,0 +1,145 @@
+// Reconciliation against a real Postgres: the welcome-call and high-ticket numbers counted from the popup rows (funnel.ts +
+// funnel-sql.ts) equal what the dashboard counted before the popups existed (the aggregate query kept below, frozen as it was on
+// 2026-11-30), for every window and host on seeded data. Needs a scratch database with the migrations applied:
+//   MIGRATE=1 POSTGRES_URL_NON_POOLING=$TEST_DATABASE_URL node scripts/migrate.mjs
+//   TEST_DATABASE_URL=postgres://… npm test
+// Skipped when TEST_DATABASE_URL is not set. It writes test rows inside a transaction and rolls it back.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import postgres from "postgres";
+import { attendedPeople, buyersFromCalls, funnelFromRows, type PeriodFunnel } from "./funnel.ts";
+import { funnelRows } from "./funnel-sql.ts";
+
+const url = process.env.TEST_DATABASE_URL;
+type Conn = Parameters<typeof funnelRows>[0];
+const NICK = "H8UbUee6hajfvonGAHOS", TIFF = "mnOeNUNPmTiuwZSH890N";
+const numeric = { to: 1700, from: [1700], serialize: (x: number) => String(x), parse: (x: string) => Number(x) };
+
+/** periodFunnel as it was before the popups (src/lib/metrics.ts at 2e1421f). */
+async function before(sql: postgres.TransactionSql<{ numeric: number }>, from: Date, to: Date, host: string | null): Promise<PeriodFunnel> {
+  const [row] = await sql<PeriodFunnel[]>`
+    with onb as (
+      select * from trc.onboarding_attribution
+      where start_at >= ${from} and start_at < ${to} and coalesce(appointment_status, '') <> 'cancelled'
+        and (${host}::text is null or host_user_id = ${host})
+    ),
+    ht as (
+      select * from trc.purchases
+      where trc.is_high_ticket(product_group) and first_paid_at >= ${from} and first_paid_at < ${to}
+    )
+    select
+      (select count(distinct email_key)::int from onb) as onb_booked,
+      (select count(distinct email_key) filter (where attended)::int from onb) as onb_attended,
+      (select count(distinct email_key) filter (where attended is null)::int from onb) as onb_unknown,
+      (select count(distinct email_key)::int from ht) as ht_buyers,
+      (select count(distinct ht.email_key)::int from ht where exists (
+         select 1 from trc.onboarding_attribution o
+         where o.email_key = ht.email_key and o.start_at <= ht.first_paid_at and o.attended
+           and (${host}::text is null or o.host_user_id = ${host})
+       )) as ht_after_onb_attended,
+      (select coalesce(sum(net_usd), 0) from trc.paid_payments
+        where trc.is_high_ticket(product_group) and paid_at >= ${from} and paid_at < ${to}) as ht_cash,
+      (select count(*)::int from ht) as ht_purchases,
+      (select count(*) filter (where payment_type = 'pif')::int from ht) as ht_pif,
+      (select count(*) filter (where payment_type = 'third_party_financing')::int from ht) as ht_financing,
+      (select count(*) filter (where payment_type = 'payment_plan')::int from ht) as ht_plan`;
+  return row!;
+}
+
+const d = (s: string) => new Date(s);
+
+async function seed(tx: postgres.TransactionSql<{ numeric: number }>) {
+  await tx`insert into trc.ghl_contacts (contact_id, full_name, email) values
+    ('c_ann', 'Ann Able', 'ann@x.com'), ('c_bo', 'Bo Baker', 'BO@x.com'), ('c_cy', 'Cy Cole', 'cy@x.com'),
+    ('c_di', 'Di Dunn', 'di@x.com'), ('c_ed', 'Ed Eves', null), ('c_fay', 'Fay Ford', 'fay@x.com'), ('c_gus', 'Gus Gray', 'gus@x.com')`;
+  await tx`insert into trc.registrations (submission_id, form_id, contact_id, email, created_at, session_at, full_name) values
+    ('r1', 'f', 'c_ann', 'ann@x.com', '2026-11-01T10:00Z', '2026-11-04T19:00Z', 'Ann Able'),
+    ('r2', 'f', 'c_bo', 'Bo@x.com', '2026-11-02T10:00Z', '2026-11-04T19:00Z', 'Bo Baker'),
+    ('r3', 'f', null, 'hal@x.com', '2026-11-02T10:00Z', '2026-11-04T19:00Z', 'Hal Hunt')`;
+  // welcome calls: showed / no-show / unknown / cancelled / Zoom-showed / two calls for one person / no email / no host
+  await tx`insert into trc.appointments (id, calendar_id, kind, contact_id, email, start_at, appointment_status, zoom_attended, host_user_id) values
+    ('a1', '7ZrKZZSaU9VvDxZ5X1h6', 'onboarding', 'c_ann', 'ann@x.com', '2026-11-05T17:00Z', 'showed', null, ${NICK}),
+    ('a2', '7ZrKZZSaU9VvDxZ5X1h6', 'onboarding', 'c_bo', 'bo@x.com', '2026-11-06T17:00Z', 'confirmed', true, ${TIFF}),
+    ('a3', '7ZrKZZSaU9VvDxZ5X1h6', 'onboarding', 'c_bo', 'bo@x.com', '2026-11-12T17:00Z', 'showed', null, ${NICK}),
+    ('a4', '7ZrKZZSaU9VvDxZ5X1h6', 'onboarding', 'c_cy', 'cy@x.com', '2026-11-07T17:00Z', 'noshow', null, ${TIFF}),
+    ('a5', '7ZrKZZSaU9VvDxZ5X1h6', 'onboarding', 'c_di', 'di@x.com', '2026-11-08T17:00Z', 'confirmed', null, ${NICK}),
+    ('a6', '7ZrKZZSaU9VvDxZ5X1h6', 'onboarding', 'c_fay', 'fay@x.com', '2026-11-09T17:00Z', 'cancelled', true, ${TIFF}),
+    ('a7', '7ZrKZZSaU9VvDxZ5X1h6', 'onboarding', 'c_ed', null, '2026-11-09T18:00Z', 'showed', null, ${TIFF}),
+    ('a8', '7ZrKZZSaU9VvDxZ5X1h6', 'onboarding', 'c_gus', 'gus@x.com', '2026-10-20T17:00Z', 'showed', null, null),
+    ('a9', '3gEXPQqCm2HLzC3FikYL', 'onboarding', 'c_fay', 'fay@x.com', '2026-11-14T17:00Z', 'showed', null, ${TIFF}),
+    ('s1', '8kPJriAVj2KqMyWqamjZ', 'sales', 'c_cy', 'cy@x.com', '2026-11-07T17:00Z', 'showed', null, ${NICK})`;
+  // Whop: Ann Ignite PIF, Bo Mastermind plan + Ignite financing, Gus Ignite (call before the window), Hal Ignite with no call,
+  // a partial refund, a full refund, a failed attempt, an excluded payment, a low-ticket sale
+  await tx`insert into trc.whop_payments (id, status, email, product_title, method, billing_reason, created_at, paid_at, total_usd, refunded_usd, excluded) values
+    ('w1', 'paid', 'Ann@x.com', 'Ignite', 'card', null, '2026-11-06T00:00Z', '2026-11-06T00:00Z', 5000, 0, false),
+    ('w2', 'paid', 'bo@x.com', '4M Mastermind', 'card', 'subscription_create', '2026-11-13T00:00Z', '2026-11-13T00:00Z', 2000, 0, false),
+    ('w3', 'paid', 'bo@x.com', '4M Mastermind', 'card', 'subscription_cycle', '2026-11-20T00:00Z', '2026-11-20T00:00Z', 2000, 500, false),
+    ('w4', 'paid', 'bo@x.com', 'Ignite', 'klarna', null, '2026-11-15T00:00Z', '2026-11-15T00:00Z', 3000, 0, false),
+    ('w5', 'paid', 'gus@x.com', 'Ignite', 'card', null, '2026-11-02T00:00Z', '2026-11-02T00:00Z', 4000, 0, false),
+    ('w6', 'paid', 'hal@x.com', 'Ignite', 'card', null, '2026-11-10T00:00Z', '2026-11-10T00:00Z', 4500, 0, false),
+    ('w7', 'paid', 'di@x.com', 'Ignite', 'card', null, '2026-11-10T00:00Z', '2026-11-10T00:00Z', 4500, 4500, false),
+    ('w8', 'failed', 'cy@x.com', 'Ignite', 'sezzle', null, '2026-11-08T00:00Z', null, 6000, 0, false),
+    ('w9', 'paid', 'cy@x.com', 'Ignite', 'card', null, '2026-11-08T00:00Z', '2026-11-08T00:00Z', 25, 0, true),
+    ('w10', 'paid', 'ann@x.com', 'LEAP', 'card', null, '2026-11-01T00:00Z', '2026-11-01T00:00Z', 97, 0, false)`;
+  // Shop Pay closes on Sales Calls: Fay (no package, balance due), Cy (Whop terms: not Shop Pay), Ed (no email: keyed by contact)
+  await tx`insert into trc.sales_calls (id, external_id, appointment_id, contact_id, slot_at, closer, disposition, package, cash_collected, contract_value, payment_terms) values
+    ('sc1', 'a9', 'a9', 'c_fay', '2026-11-14T17:00Z', 'tiffany', 'closed_won', null, 3000, 6000, 'Shop Pay'),
+    ('sc2', 'a4', 'a4', 'c_cy', '2026-11-07T17:00Z', 'tiffany', 'closed_won', 'ignite', 5000, 5000, 'Whop'),
+    ('sc3', 'a7', 'a7', 'c_ed', '2026-11-09T18:00Z', 'tiffany', 'deposit', 'ignite', 1000, 5000, 'shop pay installments')`;
+}
+
+const WINDOWS: Array<[string, string]> = [
+  ["2026-11-01T07:00Z", "2026-12-01T08:00Z"],
+  ["2026-11-05T08:00Z", "2026-11-12T08:00Z"],
+  ["2026-11-12T08:00Z", "2026-11-19T08:00Z"],
+  ["2026-11-14T08:00Z", "2026-11-15T08:00Z"],
+  ["2026-12-01T08:00Z", "2026-12-02T08:00Z"],   // empty
+  ["2026-10-01T07:00Z", "2026-12-01T08:00Z"],
+];
+
+test("popup rows count to exactly what the cards counted before, every window and host", { skip: !url && "TEST_DATABASE_URL not set" }, async () => {
+  const sql = postgres(url!, { max: 1, onnotice: () => {}, types: { numeric } });
+  try {
+    await sql.begin(async (tx) => {
+      await seed(tx);
+      let nonEmpty = 0;
+      for (const [f, t] of WINDOWS) for (const host of [null, NICK, TIFF]) {
+        const rows = await funnelRows(tx as unknown as Conn, d(f), d(t), host);
+        const now = funnelFromRows(rows);
+        const was = await before(tx, d(f), d(t), host);
+        assert.deepEqual(now, { ...was, ht_cash: Number(was.ht_cash) }, `${f} – ${t}, host ${host}`);
+        // the popups list one row per counted person / payment
+        assert.equal(attendedPeople(rows.calls).length, now.onb_attended);
+        assert.equal(buyersFromCalls(rows.purchases).length, now.ht_after_onb_attended);
+        assert.equal(rows.payments.length === 0 ? 0 : rows.payments.reduce((a, p) => a + p.net_usd, 0), now.ht_cash);
+        if (now.onb_attended && now.ht_after_onb_attended && now.ht_cash) nonEmpty++;
+      }
+      assert.ok(nonEmpty >= 3, "the seed exercises every card");
+
+      // spot checks, whole month, everyone
+      const all = await funnelRows(tx as unknown as Conn, d(WINDOWS[0]![0]), d(WINDOWS[0]![1]), null);
+      const att = attendedPeople(all.calls);
+      assert.deepEqual(att.map((p) => p.name).sort(), ["Ann Able", "Bo Baker", "Fay Ford"]);   // Ed has no email: counted nowhere
+      const bo = att.find((p) => p.email_key === "bo@x.com")!;
+      assert.equal(bo.calls.length, 2);
+      assert.deepEqual(bo.bought, { group: "mastermind", at: d("2026-11-13T00:00Z"), cash: 3500 });
+      const buyers = buyersFromCalls(all.purchases);
+      assert.deepEqual(buyers.map((b) => b.name).sort(), ["Ann Able", "Bo Baker", "Fay Ford", "Gus Gray"]);   // Gus: call in October
+      assert.equal(buyers.find((b) => b.name === "Bo Baker")!.purchases.length, 2);
+      const fay = all.payments.find((p) => p.id === "sales_call:sc1")!;
+      assert.equal(fay.closer, "tiffany");
+      assert.equal(fay.payment_type, "payment_plan");
+      assert.equal(fay.name, "Fay Ford");
+      const ed = all.payments.find((p) => p.id === "sales_call:sc3")!;
+      assert.equal(ed.name, "Ed Eves");
+      assert.equal(ed.payment_type, "third_party_financing");
+      assert.equal(all.payments.find((p) => p.id === "w1")!.closer, NICK);
+      assert.equal(all.purchases.find((p) => p.email_key === "hal@x.com")!.call_at, null);
+      throw new Rollback();
+    }).catch((e) => { if (!(e instanceof Rollback)) throw e; });
+  } finally {
+    await sql.end();
+  }
+});
+
+class Rollback extends Error {}
