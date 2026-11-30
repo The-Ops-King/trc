@@ -64,8 +64,8 @@ export async function resultsByAd(from: Date, to: Date): Promise<AdRow[]> {
     ),
     paid as (
       select email_key, min(paid_at) as first_paid,
-             min(paid_at) filter (where product_group in ('ignite', 'mastermind')) as first_ht,
-             coalesce(sum(net_usd) filter (where product_group in ('ignite', 'mastermind')), 0) as ht_cash
+             min(paid_at) filter (where trc.is_high_ticket(product_group)) as first_ht,
+             coalesce(sum(net_usd) filter (where trc.is_high_ticket(product_group)), 0) as ht_cash
       from trc.paid_payments group by email_key
     ),
     people as (
@@ -133,6 +133,7 @@ export type BuyerRow = {
   payment_type: string;
   session_at: Date | null;
   onboarding_attended: boolean | null;   // a Leap Welcome call before the first payment: true showed, false no-show, null none or unknown
+  shop_pay: boolean;                     // paid through Shop Pay (from the Sales Call), not Whop
 };
 
 /** High-ticket purchases (Ignite, Mastermind) whose first payment is in [from, to), newest first. */
@@ -140,13 +141,17 @@ export async function highTicketBuyers(from: Date, to: Date, host: string | null
   const sql = db();
   return sql<BuyerRow[]>`
     select pa.email_key as email,
-           (select contact_id from trc.registrations r where lower(r.email) = pa.email_key and contact_id is not null order by created_at desc limit 1) as contact_id,
+           coalesce((select contact_id from trc.registrations r where lower(r.email) = pa.email_key and contact_id is not null order by created_at desc limit 1),
+                    -- a Shop Pay buyer who never registered: the contact on their Sales Call
+                    (select sc.contact_id from trc.paid_payments p join trc.sales_calls sc on p.id = 'sales_call:' || sc.id
+                      where p.email_key = pa.email_key and p.source = 'shop_pay' and sc.contact_id is not null limit 1)) as contact_id,
            pa.product_group, pa.first_paid_at, pa.cash_usd as cash, pa.payment_type, pa.session_at,
            (select bool_or(o.attended) from trc.onboarding_attribution o
              where o.email_key = pa.email_key and o.start_at <= pa.first_paid_at and coalesce(o.appointment_status, '') <> 'cancelled'
-               and (${host}::text is null or o.host_user_id = ${host})) as onboarding_attended
+               and (${host}::text is null or o.host_user_id = ${host})) as onboarding_attended,
+           exists (select 1 from trc.paid_payments p where p.email_key = pa.email_key and p.product_group = pa.product_group and p.source = 'shop_pay') as shop_pay
     from trc.purchase_attribution pa
-    where pa.product_group in ('ignite', 'mastermind') and pa.first_paid_at >= ${from} and pa.first_paid_at < ${to}
+    where trc.is_high_ticket(pa.product_group) and pa.first_paid_at >= ${from} and pa.first_paid_at < ${to}
     order by pa.first_paid_at desc`;
 }
 
@@ -168,7 +173,7 @@ export async function ltvCac(from: Date, to: Date, adSpend: number): Promise<Ltv
   const [r] = await sql<Array<{ ltv: number | null; ltv_buyers: number; new_buyers: number }>>`
     with b as (
       select email_key, sum(net_usd) as cash, min(paid_at) as first_paid
-      from trc.paid_payments where product_group in ('ignite', 'mastermind') group by email_key
+      from trc.paid_payments where trc.is_high_ticket(product_group) group by email_key
     )
     select avg(cash) as ltv, count(*)::int as ltv_buyers,
            count(*) filter (where first_paid >= ${from} and first_paid < ${to})::int as new_buyers

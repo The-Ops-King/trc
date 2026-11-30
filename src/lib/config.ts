@@ -73,14 +73,15 @@ export const DISPLAY_TZ = "America/Los_Angeles";
 
 /**
  * The sales tracker tab (Tyler, 2026-11-20). Its calls are the GHL "TRC Sales Call" records the engine writes, for the closers
- * listed here only: Tiffany's calls may have a record but are left out of every number ("Tiffany's calls don't get a sales call
- * record, or maybe they get a record, but are excluded from the rest"). `calendars` are the calendars Nick is on ("any calendar
+ * listed here. Tiffany was left out at first ("Tiffany's calls don't get a sales call record, or maybe they get a record, but are
+ * excluded from the rest"); since Nick came off the roster she takes the calls, so she is counted too (Tyler, 2026-11-29: "We need
+ * to update the dashboard to include her"). The page's closer toggle shows both, or one of them, by these keys (CALL_HOSTS). `calendars` are the calendars Nick is on ("any calendar
  * that Nick is on is a sales call"), written in rather than read from GHL's team list so that taking Nick off a calendar later does
  * not take his past calls out of the numbers. A Sales Call whose appointment is on another calendar is listed on the data check.
  */
 export const SALES_TRACKER = {
   object: "custom_objects.trc_sales_call",
-  closers: ["nick"] as ReadonlyArray<string>,
+  closers: ["nick", "tiffany"] as ReadonlyArray<string>,
   /** Whop product name → Sales Call package key, read in order (the bundles before their parts); the engine's eod.package_from_product says the same. */
   packageFromProduct: [
     [/4M Mastermind \+ 6 Month Ignite/i, "4m_6mo_ignite"],

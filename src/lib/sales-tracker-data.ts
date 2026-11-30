@@ -8,12 +8,15 @@ import { classify, bookingRows, bookingsWithoutRecord, trackerPayments, packageF
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 
 /** Through serial (db.ts), like the webinar page: it shares the one connection with every other request on this server. */
-export function loadSalesTracker(o: { now: Date; basis: Basis; shows: ShowSource; bookings: boolean; dayStart: (d: Date) => Date }) {
+/** `closers`: whose calls, by CALL_HOSTS key (the page's toggle); a subset of SALES_TRACKER.closers. */
+export function loadSalesTracker(o: { now: Date; closers: ReadonlyArray<string>; basis: Basis; shows: ShowSource; bookings: boolean; dayStart: (d: Date) => Date }) {
   return serial(() => loadSalesTrackerNow(o));
 }
 
-async function loadSalesTrackerNow(o: { now: Date; basis: Basis; shows: ShowSource; bookings: boolean; dayStart: (d: Date) => Date }) {
+async function loadSalesTrackerNow(o: { now: Date; closers: ReadonlyArray<string>; basis: Basis; shows: ShowSource; bookings: boolean; dayStart: (d: Date) => Date }) {
   const sql = db();
+  const closers = o.closers.filter((k) => SALES_TRACKER.closers.includes(k));
+  if (!closers.length) throw new Error(`no tracker closer in ${JSON.stringify(o.closers)}`);
   const calendarIds = SALES_TRACKER.calendars.map((k) => k.id);
   // One query at a time on the one connection (db.ts): queries sent together on it make the pooler stop answering (2026-11-20:
   // this page sent six at once and hung the whole dashboard).
@@ -21,7 +24,7 @@ async function loadSalesTrackerNow(o: { now: Date; basis: Basis; shows: ShowSour
       select id, external_id, appointment_id, contact_id, slot_at, closer, outcome, disposition, objection, call_type, package, pitched,
              cash_collected, contract_value, payment_terms, recording_url, duration_min, to_char(next_step_date, 'YYYY-MM-DD') as next_step_date,
              created_at, updated_at
-      from trc.sales_calls where closer in ${sql(SALES_TRACKER.closers as string[])}`;
+      from trc.sales_calls where closer in ${sql(closers)}`;
   const apptRows = await sql<Appt[]>`
       select a.id, a.contact_id, a.calendar_id, a.start_at, a.host_user_id, a.appointment_status from trc.appointments a
       where a.calendar_id in ${sql(calendarIds)} or a.id in (select appointment_id from trc.sales_calls)`;
@@ -53,14 +56,14 @@ async function loadSalesTrackerNow(o: { now: Date; basis: Basis; shows: ShowSour
     return !held && prospects.length ? [] : [{ appointment_id: z.appointment_id, start_at: z.start_at, prospect: held }];
   });
   // "Bookings with no Sales Call: count": the closer's bookings the engine never made a Sales Call for, as calls (flagged)
-  const hostIdsFor = CALL_HOSTS.filter((h) => SALES_TRACKER.closers.includes(h.key));
+  const hostIdsFor = CALL_HOSTS.filter((h) => closers.includes(h.key));
   const extra = o.bookings ? hostIdsFor.flatMap((h) => bookingRows(apptRows, rows, { calendars: calendarIds, hostIds: [h.ghlUserId], closer: h.key }))
     .filter((r) => { const p = r.contact_id ? people.get(r.contact_id) : null; return !p || !isTestOrTeam(p.email, p.name, teamSet); }) : [];
-  const calls = classify([...prospects, ...extra], appts, people, { now: o.now, closers: SALES_TRACKER.closers, calendars: calendarIds, basis: o.basis, shows: o.shows, zoomSeen });
+  const calls = classify([...prospects, ...extra], appts, people, { now: o.now, closers, calendars: calendarIds, basis: o.basis, shows: o.shows, zoomSeen });
 
   const emails = [...new Set(calls.flatMap((c) => (c.person?.email ? [c.person.email.toLowerCase()] : [])))];
   const payRows = emails.length ? await sql<Array<{ id: string; email: string; paid_at: Date; net_usd: string; product_title: string | null; method: string | null }>>`
-    select id, email_key as email, paid_at, net_usd, product_title, method from trc.paid_payments where email_key in ${sql(emails)}` : [];
+    select id, email_key as email, paid_at, net_usd, product_title, method from trc.paid_payments where source = 'whop' and email_key in ${sql(emails)}` : [];
   const payments: WhopPayment[] = payRows.map((p) => ({ ...p, net_usd: Number(p.net_usd) }));
   const pays = trackerPayments(calls, payments, o.dayStart);
   // a close, deposit or pending with no package on its Sales Call takes the one its person's Whop products say, marked as from Whop
@@ -73,7 +76,7 @@ async function loadSalesTrackerNow(o: { now: Date; basis: Basis; shows: ShowSour
     if (fromWhop) { c.package = fromWhop; c.packageFrom = "whop"; }
   }
 
-  const hostIds = CALL_HOSTS.filter((h) => SALES_TRACKER.closers.includes(h.key)).map((h) => h.ghlUserId);
+  const hostIds = CALL_HOSTS.filter((h) => closers.includes(h.key)).map((h) => h.ghlUserId);
   const firstSlot = calls.reduce<Date | null>((m, c) => (!m || c.slot_at! < m ? c.slot_at : m), null);
   const missing = firstSlot ? bookingsWithoutRecord(apptRows, rows, { now: o.now, calendars: calendarIds, hostIds, since: firstSlot }) : [];
   const zoomNoRecord = zoomWithoutRecord(zoomSeen, rows, appts, { calendars: calendarIds, hostIds });
