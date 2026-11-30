@@ -1,4 +1,4 @@
-// Reading the team's tracker sheet ("Webinar KPI Dashboard Main Final", an .xlsx kept in Google Drive). The sheet is link-shared, so no API key: the sheet's tab list
+// Reading the team's tracker sheet (Jay's "Webinar KPI Dashboard - Dec 2026 LATEST", see config.ts). The sheet is link-shared, so no API key: the sheet's tab list
 // (name -> tab id) is read from its public view, and each tab is downloaded as CSV with the full export, which keeps every row and
 // header. (Google's by-name CSV endpoint blanks text in mostly-numeric columns, headers included, so it is not used.) A new
 // month's tab is found by its name. Read only. A month tab is still only used when its rows' dates fall in that month.
@@ -63,6 +63,38 @@ export function parseFbStats(rows: string[][], block = "Tiffany Rose Standout"):
 
 export type WebinarDay = { date: string; showUps: number | null; purchases: number | null; cash: number | null };
 
+/**
+ * One day row of a month tab, every column the daily check compares (sheet-check-core.ts). null = the cell is blank or holds the
+ * sheet's own flag text ("NO DATA", "PARTIAL: ...", "CHECK >100%"): not recorded, never zero.
+ */
+export type SheetDay = {
+  date: string;
+  spend: number | null;        // Ad Spend
+  registered: number | null;   // Registered GHL: sign-ups that day
+  sessionRegs: number | null;  // Session Regs (GHL): registrants for that day's webinar
+  attend: number | null;       // Attend (called "Show Ups" until Nov 2026)
+  booked: number | null;       // Booked (GHL): welcome calls that day
+  callShows: number | null;    // Call Show Ups
+  purchases: number | null;    // $97 front-end purchases
+  upsells: number | null;      // high-ticket sales
+  cash: number | null;         // Cash Collected (high-ticket)
+  contract: number | null;     // Contract (called "Upsell Full Amount" in some blocks)
+};
+
+/** Each SheetDay field and the header names it has had. A block that lacks a column leaves that field null. */
+const DAY_COLUMNS: ReadonlyArray<[Exclude<keyof SheetDay, "date">, readonly string[]]> = [
+  ["spend", ["Ad Spend", "Ads Spend"]],
+  ["registered", ["Registered GHL", "Reg GHL", "Registered"]],
+  ["sessionRegs", ["Session Regs (GHL)"]],
+  ["attend", ["Attend", "Show Ups"]],
+  ["booked", ["Booked (GHL)"]],
+  ["callShows", ["Call Show Ups"]],
+  ["purchases", ["Purchases"]],
+  ["upsells", ["Upsells"]],
+  ["cash", ["Cash Collected"]],
+  ["contract", ["Contract", "Upsell Full Amount"]],
+];
+
 export const monthTabName = (year: number, month0: number) => `Tiffany Rose LEAP - ${MONTHS[month0]} ${year}`;
 
 /** A month's tab id. The sheet is an .xlsx file, whose tab names Excel cuts at 31 characters ("Tiffany Rose LEAP - November 20"). */
@@ -72,19 +104,26 @@ export function monthTabId(tabs: Map<string, string>, year: number, month0: numb
 }
 
 /**
- * A monthly tab ("Tiffany Rose LEAP - October 2026"): week blocks whose header row names the columns ("Date", "Attend" (called
- * "Show Ups" until Nov 2026), "Purchases", "Grand Total", ...), then one row per day ("Tue, Oct 6"). Columns are found by their header, not position.
- * Only days with a show-up or a purchase are returned. Rows from any other month are refused (see the note at the top).
+ * A monthly tab ("Tiffany Rose LEAP - November 2026"): week blocks whose header row names the columns ("Date", "Attend", "Purchases",
+ * ...), then one row per day ("Tue, Nov 3"). Columns are found by their header in each block, not by position, and the first
+ * matching header wins (the sheet's helper columns further right repeat some words). Every day row of the month is returned, blank
+ * or not. Rows from any other month are refused (see the note at the top).
  */
-export function parseMonthTab(rows: string[][], year: number, month0: number): WebinarDay[] {
-  let cols: { date: number; show: number; buys: number; total: number } | null = null;
-  const out: WebinarDay[] = [];
+export function parseMonthDays(rows: string[][], year: number, month0: number): SheetDay[] {
+  let cols: { date: number; at: Partial<Record<Exclude<keyof SheetDay, "date">, number>> } | null = null;
+  const out: SheetDay[] = [];
   let foreign = 0;
   for (const r of rows) {
     const di = r.findIndex((c) => c.trim() === "Date");
     if (di >= 0 && r.some((c) => c.trim() === "Show Ups" || c.trim() === "Attend")) {
-      const at = (name: string) => r.findIndex((c) => c.trim() === name);
-      cols = { date: di, show: at("Attend") >= 0 ? at("Attend") : at("Show Ups"), buys: at("Purchases"), total: at("Grand Total") };
+      const at: Partial<Record<Exclude<keyof SheetDay, "date">, number>> = {};
+      for (const [field, names] of DAY_COLUMNS) {
+        for (const name of names) {
+          const i = r.findIndex((c) => c.trim() === name);
+          if (i >= 0) { at[field] = i; break; }
+        }
+      }
+      cols = { date: di, at };
       continue;
     }
     if (!cols) continue;
@@ -92,17 +131,27 @@ export function parseMonthTab(rows: string[][], year: number, month0: number): W
     if (!m) continue;
     const mi = MON3.indexOf(m[1]!);
     if (mi !== month0) { foreign++; continue; }
-    const showUps = cols.show >= 0 ? num(r[cols.show]) : null;
-    const purchases = cols.buys >= 0 ? num(r[cols.buys]) : null;
-    if (!showUps && !purchases) continue;
     const date = `${year}-${String(month0 + 1).padStart(2, "0")}-${m[2]!.padStart(2, "0")}`;
-    // Grand Total is a formula that goes wrong on days with high-ticket rows ($1.00 on a $15,554 day): it counts as the $97 cash
-    // only when it is at least $1 per purchase
-    const total = cols.total >= 0 ? num(r[cols.total]) : null;
-    out.push({ date, showUps, purchases, cash: total !== null && purchases && total >= purchases ? total : null });
+    const day = { date } as SheetDay;
+    for (const [field] of DAY_COLUMNS) {
+      const i = cols.at[field];
+      day[field] = i === undefined ? null : num(r[i]);
+    }
+    out.push(day);
   }
   if (!out.length && foreign) return []; // Google handed back another tab: this month's tab does not exist yet
   return out;
+}
+
+/**
+ * The webinar days of a month tab: days with an attendance or a $97 purchase. Their cash is purchases x the front-end price
+ * (`price`, the sheet's own LEAP_PRICE). The sheet's Grand Total is not used: it adds the high-ticket cash in (Y + T x 97) and
+ * shows "PARTIAL: ..." text when either side is blank.
+ */
+export function parseMonthTab(rows: string[][], year: number, month0: number, price = 97): WebinarDay[] {
+  return parseMonthDays(rows, year, month0)
+    .filter((d) => d.attend || d.purchases)
+    .map((d) => ({ date: d.date, showUps: d.attend, purchases: d.purchases, cash: d.purchases ? d.purchases * price : null }));
 }
 
 async function getText(url: string, what: string): Promise<string> {

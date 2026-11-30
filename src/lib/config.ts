@@ -53,12 +53,21 @@ export const EXCLUDED_WHOP_PAYMENT_IDS: ReadonlyArray<{ id: string; reason: stri
 ];
 
 /**
- * The team's tracker ("Webinar KPI Dashboard Main Final", an .xlsx in Google Drive that the team updates daily; Tyler, 2026-11-12),
- * read daily and never written to. Link-shared, so no key. FB Stats → daily webinar ad spend, clicks, impressions, outbound CTR
- * (the "Tiffany Rose Standout" block); monthly tabs → attendance ("Attend") and $97 sales per webinar. Meta and Zoom take over
- * spend and attendance once connected. Replaced the native "Tiffany Rose LEAP - 2026" sheet (1o9qEt…), which has no sales columns.
+ * The team's tracker: Jay's "Webinar KPI Dashboard - Dec 2026 LATEST", a native Google Sheet typed in by hand, read every sync and
+ * never written to. Link-shared, so no key. Jay made it on 2026-11-28 and renamed the .xlsx the dashboard read before
+ * (1k5905vPyc-0l3WAyf5p3Ps2M8CdTphE5, "Webinar KPI Dashboard Main - Oct 2026 OLDER"), so the team types into this one now.
+ *
+ * Tyler, 2026-11-30: the dashboard owns every number an API gives; the sheet owns only what is typed. So the sheet feeds the
+ * dashboard only where no API exists (the $97 sales; attendance and ad spend on days Zoom or Meta lack), and everything else on it is
+ * checked against the dashboard every day (sheet-check.ts), never copied in.
  */
-export const TRACKER_SHEET_ID = "1k5905vPyc-0l3WAyf5p3Ps2M8CdTphE5";
+export const TRACKER_SHEET_ID = "1ffdVK8vLqMna7MN4F2kxH7Ede3cPkArQOuywTDmQTZU";
+
+/** The $97 front-end price (the sheet's own Config LEAP_PRICE): a webinar day's $97 cash is its purchases times this. */
+export const LEAP_PRICE = 97;
+
+/** First Pacific day the daily sheet check compares (sheet-check.ts). Earlier months were never reconciled and would only add noise. */
+export const SHEET_CHECK_FROM = "2026-11-01";
 
 /**
  * Zoom rooms the webinar runs in. Tiffany runs every webinar in her Personal Meeting Room (Tyler, 2026-11-12: "if it says her

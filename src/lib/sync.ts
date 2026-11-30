@@ -2,7 +2,7 @@ import "server-only";
 import type postgres from "postgres";
 import { db } from "./db";
 import { env } from "./env";
-import { APPOINTMENTS_FROM, BACKFILL_START, CALENDARS, EXCLUDED_WHOP_PAYMENT_IDS, REGISTRATION_FORMS, SALES_TRACKER, SESSION_FIELD_IDS, TRACKER_SHEET_ID } from "./config";
+import { APPOINTMENTS_FROM, BACKFILL_START, CALENDARS, EXCLUDED_WHOP_PAYMENT_IDS, REGISTRATION_FORMS, SALES_TRACKER, SESSION_FIELD_IDS, LEAP_PRICE, TRACKER_SHEET_ID } from "./config";
 import { salesCallRow } from "./sales-tracker";
 import * as sheet from "./sheet";
 import { parseSessionLabel } from "./session";
@@ -15,6 +15,7 @@ import { isTestOrTeam } from "./people";
 import { reconcilePartialTags, summarize } from "./partial-tags";
 import { rebuildDirty } from "./zoom-webhook";
 import { checkSyncHealth } from "./sync-health";
+import { runSheetCheck } from "./sheet-check";
 
 const DAY = 86_400_000;
 /** Webinar start can drift from the advertised time; match Zoom instances within this window. */
@@ -428,7 +429,8 @@ async function syncZoom(c: Ctx, creds: zoom.ZoomCreds): Promise<Result> {
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// The team's tracker sheet: webinar ad spend, show-ups, $97 lead-magnet sales
+// The team's tracker sheet: webinar ad spend, show-ups, $97 lead-magnet sales, and every day row as typed (trc.sheet_daily, which
+// the daily sheet check compares with the dashboard)
 // ---------------------------------------------------------------------------
 async function syncTrackerSheet(c: Ctx, sheetId: string): Promise<Result> {
   const tabs = await sheet.listTabs(sheetId);
@@ -452,12 +454,19 @@ async function syncTrackerSheet(c: Ctx, sheetId: string): Promise<Result> {
   for (let y = by, m0 = bm - 1; y < ny || (y === ny && m0 <= nm - 1); m0 === 11 ? (y++, m0 = 0) : m0++) {
     const tab = sheet.monthTabName(y, m0), gid = sheet.monthTabId(tabs, y, m0);
     if (!gid) { months.push({ year: y, month0: m0, tab, days: -1 }); continue; }
-    const days = sheet.parseMonthTab(await sheet.fetchTab(sheetId, gid, tab), y, m0);
+    const rows = await sheet.fetchTab(sheetId, gid, tab);
+    const days = sheet.parseMonthTab(rows, y, m0, LEAP_PRICE);
+    const all = sheet.parseMonthDays(rows, y, m0);
     const first = `${y}-${String(m0 + 1).padStart(2, "0")}-01`;
     await c.sql.begin(async (tx) => {
       await tx`delete from trc.sheet_webinar_day where date >= ${first}::date and date < (${first}::date + interval '1 month')`;
       if (days.length) {
         await tx`insert into trc.sheet_webinar_day ${tx(days.map((d) => ({ date: d.date, show_ups: d.showUps, lm_purchases: d.purchases, lm_cash: d.cash })))}`;
+      }
+      await tx`delete from trc.sheet_daily where date >= ${first}::date and date < (${first}::date + interval '1 month')`;
+      if (all.length) {
+        await tx`insert into trc.sheet_daily ${tx(all.map((d) => ({ date: d.date, spend: d.spend, registered: d.registered, session_regs: d.sessionRegs,
+          attend: d.attend, booked: d.booked, call_shows: d.callShows, purchases: d.purchases, upsells: d.upsells, cash: d.cash, contract: d.contract })))}`;
       }
     });
     months.push({ year: y, month0: m0, tab, days: days.length });
@@ -538,6 +547,12 @@ export async function runSync(trigger: "cron" | "hourly" | "manual", budgetMs = 
   // Attendance from the Zoom webhook's events: any meeting with events no rebuild has read yet (matches need the registrations and
   // appointments synced above).
   await step("zoom_webhook_rebuild", true, async () => ({ ok: true, detail: await rebuildDirty(sql, 200) }));
+  // The dashboard against the sheet, day by day (sheet-check.ts). After every source above. Not run when the sheet could not be read
+  // this time: every cell would look blank.
+  await step("sheet_check", TRACKER_SHEET_ID, async () => {
+    if (!results.tracker_sheet?.ok) return { ok: true, skipped: "the sheet was not read this run" };
+    return { ok: true, detail: await runSheetCheck(sql) };
+  });
   // The partial tag in GHL, from the same dataset the page reads (partial-tags.ts). Writes only with PARTIAL_TAGS=live; otherwise
   // a dry run that logs what it would change. Last, so it reads everything synced above; it stops at the run's time limit and
   // the next run carries on.

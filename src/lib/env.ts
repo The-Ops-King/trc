@@ -48,5 +48,7 @@ export const env = {
   slackWebhookUrl: () => read("SLACK_WEBHOOK_URL"),
   /** Where sync problems are posted (sync-health.ts); falls back to the daily report's webhook. */
   slackAlertWebhookUrl: () => read("SLACK_ALERT_WEBHOOK_URL") ?? read("SLACK_WEBHOOK_URL"),
+  /** Where the daily dashboard-vs-sheet check posts (sheet-check.ts); falls back to the alert webhook, then the daily report's. */
+  slackSheetCheckWebhookUrl: () => read("SLACK_SHEET_CHECK_WEBHOOK_URL") ?? read("SLACK_ALERT_WEBHOOK_URL") ?? read("SLACK_WEBHOOK_URL"),
   dashboardUrl: () => read("DASHBOARD_URL") ?? "https://trc.jtylerray.com",
 };

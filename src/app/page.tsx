@@ -260,6 +260,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
             </div>
             <div className="meta">
               <span>{lastOk ? `Updated ${dateTime(lastOk)}` : "Not synced yet"}</span>
+              <a href="/sheet-check">Sheet check</a>
               <form method="post" action="/api/sync"><button className="primary" type="submit">Sync now</button></form>
               <form method="post" action="/api/logout"><button type="submit">Log out</button></form>
             </div>
