@@ -1,10 +1,43 @@
 import "server-only";
 import type postgres from "postgres";
-import { PITCH_MINUTE, SALES_TRACKER, WEBINAR_ZOOM_IDS } from "./config";
+import { EXTRA_TEAM_EMAILS, PITCH_MINUTE, SALES_TRACKER, WEBINAR_ZOOM_IDS } from "./config";
 import { isTestOrTeam } from "./people";
+import { callShowed, isBot } from "./call-attendance";
 export { eventRow, urlValidationAnswer, zoomSignatureOk } from "./zoom-webhook-core";
 
 // Turning stored Zoom joined/left events into attendance per instance (the webhook itself is in zoom-webhook-core.ts).
+
+/**
+ * The attendance rule the rebuild applies. Raise it when the rule changes: every instance rebuilt under an older one is rebuilt again
+ * (rebuildDirty), so the numbers already stored follow the new rule. 1 = 2026-12-01: note-taker bots and EXTRA_TEAM_EMAILS are not
+ * attendees, and a call showed only when a prospect stayed 5 minutes (call-attendance.ts).
+ */
+export const ATTENDANCE_RULE = 1;
+
+/** The team's emails, lower case: trc.team (the GHL users, synced) and the addresses GHL doesn't have (config.ts). */
+async function team(sql: postgres.Sql | postgres.TransactionSql): Promise<Set<string>> {
+  return new Set([...(await sql<{ email: string }[]>`select email from trc.team`).map((r) => r.email), ...EXTRA_TEAM_EMAILS]);
+}
+
+/**
+ * A booking's zoom_attended from every Zoom meeting matched to it (callShowed), not only the one just rebuilt: a host who reopens the
+ * room alone after the call must not turn a held call into a no-show.
+ */
+export async function setCallAttendance(sql: postgres.Sql | postgres.TransactionSql, appointmentId: string, teamSet: ReadonlySet<string>): Promise<boolean | null> {
+  const rows = await sql<Array<{ uuid: string; name: string | null; email: string | null; minutes: string | number | null }>>`
+    select zi.uuid, za.name, za.email, za.minutes
+    from trc.zoom_instances zi left join trc.zoom_attendees za on za.instance_uuid = zi.uuid
+    where zi.appointment_id = ${appointmentId} and zi.kind = 'onboarding'`;
+  const meetings = new Map<string, { attendees: Array<{ name: string | null; email: string | null; minutes: string | number | null }> }>();
+  for (const r of rows) {
+    const m = meetings.get(r.uuid) ?? { attendees: [] };
+    if (r.name !== null || r.email !== null) m.attendees.push({ name: r.name, email: r.email, minutes: r.minutes });
+    meetings.set(r.uuid, m);
+  }
+  const showed = callShowed([...meetings.values()], (e, n) => isTestOrTeam(e, n, teamSet));
+  await sql`update trc.appointments set zoom_attended = ${showed} where id = ${appointmentId}`;
+  return showed;
+}
 
 /** Webinar start can drift from the advertised time: a Zoom instance belongs to the session starting within this window. */
 const MATCH_BEFORE_MS = 30 * 60_000, MATCH_AFTER_MS = 90 * 60_000, CALL_MATCH_MS = 60 * 60_000;
@@ -25,7 +58,7 @@ export async function rebuildInstance(sql: postgres.Sql, instanceUuid: string): 
     await sql.begin(async (tx) => {
       // an earlier rebuild (under an older rule) may have matched it: that match no longer stands
       const [was] = await tx<Array<{ appointment_id: string | null }>>`delete from trc.zoom_instances where uuid = ${instanceUuid} returning appointment_id`;
-      if (was?.appointment_id) await tx`update trc.appointments set zoom_attended = null where id = ${was.appointment_id}`;
+      if (was?.appointment_id) await setCallAttendance(tx, was.appointment_id, await team(tx));
       await tx`
         insert into trc.zoom_unmatched (instance_uuid, rebuilt_through) values (${instanceUuid}, ${through})
         on conflict (instance_uuid) do update set rebuilt_through = excluded.rebuilt_through, checked_at = now()`;
@@ -50,11 +83,11 @@ export async function rebuildInstance(sql: postgres.Sql, instanceUuid: string): 
     order by abs(extract(epoch from start_at - ${start}::timestamptz)) limit 1`;
   if (!session && !call) return unmatched();
 
-  // the host and the team are not attendees (and test joins are not either): the same rule as every other number
-  const team = new Set((await sql<{ email: string }[]>`select email from trc.team`).map((r) => r.email));
+  // the host, the team and note-taker bots are not attendees (and test joins are not either): the same rule as every other number
+  const teamSet = await team(sql);
   const people = new Map<string, { email: string | null; name: string | null; first: number; last: number; ms: number; open: number | null }>();
   for (const e of evs) {
-    if (isTestOrTeam(e.email, e.name, team)) continue;
+    if (isTestOrTeam(e.email, e.name, teamSet) || isBot(e.name) || isBot(e.email)) continue;
     const p = people.get(e.participant_key) ?? { email: e.email, name: e.name, first: Infinity, last: -Infinity, ms: 0, open: null };
     const t = e.at.getTime();
     if (e.event.endsWith("joined")) { p.first = Math.min(p.first, t); if (p.open === null) p.open = t; }
@@ -74,17 +107,22 @@ export async function rebuildInstance(sql: postgres.Sql, instanceUuid: string): 
   });
 
   await sql.begin(async (tx) => {
+    const [prev] = await tx<Array<{ appointment_id: string | null }>>`select appointment_id from trc.zoom_instances where uuid = ${instanceUuid}`;
+    const wasCall = prev?.appointment_id ?? null;
     await tx`
-      insert into trc.zoom_instances (uuid, zoom_id, zoom_type, kind, topic, start_at, session_at, appointment_id, participants_fetched, rebuilt_through)
+      insert into trc.zoom_instances (uuid, zoom_id, zoom_type, kind, topic, start_at, session_at, appointment_id, participants_fetched, rebuilt_through, attendance_rule)
       values (${instanceUuid}, ${first.zoom_id}, ${first.zoom_type}, ${session ? "webinar" : "onboarding"}, ${first.topic}, ${start},
-              ${session?.session_at ?? null}, ${call?.id ?? null}, true, ${through})
+              ${session?.session_at ?? null}, ${call?.id ?? null}, true, ${through}, ${ATTENDANCE_RULE})
       on conflict (uuid) do update set session_at = excluded.session_at, appointment_id = excluded.appointment_id,
-        start_at = excluded.start_at, participants_fetched = true, rebuilt_through = excluded.rebuilt_through, synced_at = now()`;
+        start_at = excluded.start_at, participants_fetched = true, rebuilt_through = excluded.rebuilt_through,
+        attendance_rule = excluded.attendance_rule, synced_at = now()`;
     await tx`delete from trc.zoom_unmatched where instance_uuid = ${instanceUuid}`;
     await tx`delete from trc.zoom_attendees where instance_uuid = ${instanceUuid}`;
     if (rows.length) await tx`insert into trc.zoom_attendees ${tx(rows)}`;
-    // someone other than the team joined: the prospect showed
-    if (call) await tx`update trc.appointments set zoom_attended = ${people.size >= 1} where id = ${call.id}`;
+    // a prospect stayed: the call showed; only the team or bots: a no-show (callShowed, over every meeting matched to the booking)
+    if (call) await setCallAttendance(tx, call.id, teamSet);
+    // an earlier rebuild matched this meeting to another booking: that booking no longer has it
+    if (wasCall && wasCall !== call?.id) await setCallAttendance(tx, wasCall, teamSet);
   });
   return session ? "webinar" : "onboarding";
 }
@@ -99,7 +137,13 @@ export const stayedToPitch = (start: Date, lastLeave: Date | null) => !!lastLeav
  * result stands, so no lock is needed.
  */
 export async function rebuildDirty(sql: postgres.Sql, limit = 50): Promise<{ rebuilt: number; left: number }> {
-  const dirty = await sql<Array<{ instance_uuid: string }>>`select instance_uuid from trc.zoom_dirty order by last_event_id limit ${limit + 1}`;
+  // instances with events no rebuild has read, then instances last rebuilt under an older attendance rule (ATTENDANCE_RULE)
+  const dirty = await sql<Array<{ instance_uuid: string }>>`
+    (select instance_uuid from trc.zoom_dirty order by last_event_id limit ${limit + 1})
+    union
+    (select i.uuid from trc.zoom_instances i
+     where i.attendance_rule < ${ATTENDANCE_RULE} and exists (select 1 from trc.zoom_events e where e.instance_uuid = i.uuid)
+     order by i.start_at limit ${limit + 1})`;
   let rebuilt = 0;
   for (const d of dirty.slice(0, limit)) {
     try { await rebuildInstance(sql, d.instance_uuid); rebuilt++; }

@@ -98,15 +98,8 @@ export type Appt = { id: string; contact_id?: string | null; calendar_id: string
  * whether a prospect was in it: anyone but the team and note-taker bots ("Nick's Fathom Notetaker" is not a person on the call).
  */
 export type ZoomSeen = { appointment_id: string; start_at: Date; prospect: boolean };
-const BOT = /notetaker|note taker|fathom|otter|fireflies|read\.ai|tl;dv|tldv|recorder|\bbot\b/i;
-/** Whether one Zoom attendee was a prospect: not the team (by email or the internal rule), not a note-taker bot. */
-export const isProspect = (a: { name: string | null; email: string | null }, isTeam: (email: string | null, name: string | null) => boolean) =>
-  !BOT.test(a.name ?? "") && !BOT.test(a.email ?? "") && !isTeam(a.email, a.name);
-/**
- * A prospect in the meeting long enough for it to be the call: 5 minutes (the engine's rule for a phone call, D308). Anthony Monreal
- * joined for 2 minutes on Nov 20 and was rebooked: that is not a held call.
- */
-export const HELD_MINUTES = 5;
+// The prospect and held-call rules are shared with the show rate (call-attendance.ts).
+export { isProspect, HELD_MINUTES } from "./call-attendance.ts";
 export type Person = { contact_id: string; name: string | null; email: string | null };
 
 export type Basis = "evidence" | "filed";
