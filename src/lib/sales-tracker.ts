@@ -3,14 +3,16 @@
 // loads rows, this file decides what each call was and every number, so the rules are tested in one place (sales-tracker.test.ts).
 //
 // Rules (Tyler, 2026-11-20):
-// - Nick's calls only. A record for any other closer (Tiffany) is left out of every number.
+// - The tracker's closers only (SALES_TRACKER.closers: Nick, Tiffany and Daniel), both or one of them as the page's toggle says. A record
+//   for any other closer is left out of every number.
 // - One call per slot. A slot the engine marked "rescheduled" is not a call, unless something shows the call happened on it
 //   (a recording, a call length, an objection, a disposition): then it is a call that showed and was moved afterwards.
 // - Calls on calendar = showed + no-show + cancelled + not filed (past slots nobody filed). Cancels count (James's definition).
 // - A blank is flagged, never counted as zero: a past call with no outcome is "not filed", not a no-show.
 // - Close = closed_won only. Deposit and close pending are counted on their own.
 // - Cash: the Sales Call's Cash Collected and Whop's paid payments, side by side; they should match, and every person where
-//   they do not is listed.
+//   they do not is listed. A Shop Pay sale (Payment Terms say Shop Pay: Tiffany's closes) is never on Whop, so it is counted on
+//   its own and left out of that comparison (Tyler, 2026-11-29).
 // Toggles, where the data can be read two ways: shows from the Sales Call or from Zoom; filed only or filed plus evidence.
 import type { ObjectRecord } from "./ghl.ts";
 
@@ -42,6 +44,12 @@ export const packageKey = (v: string | null): string | null => {
 export function packageFromProducts(products: string[], rules: ReadonlyArray<readonly [RegExp, string]>): string | null {
   return rules.find(([re]) => products.some((p) => re.test(p)))?.[1] ?? null;
 }
+
+/**
+ * A Sales Call paid through Shop Pay, by its Payment Terms. The same rule as trc.paid_payments' Shop Pay branch
+ * (db/migrations/009_shop_pay_sales.sql), which counts these sales on the webinar tab: change both together.
+ */
+export const isShopPay = (terms: string | null): boolean => /shop\s*pay/i.test(terms ?? "");
 
 /** Dispositions that mean an offer was made, when the Pitched field is blank. */
 const OFFER_DISPOSITIONS = new Set(["closed_won", "deposit", "close_pending", "follow_up", "lost", "financing_denied"]);
@@ -231,7 +239,7 @@ export type Numbers = {
   closes: number; deposits: number; pending: number; followUpDisp: number; lost: number; financingDenied: number; dq: number; noOffer: number;
   closeRate: number | null;           // closes ÷ calls on calendar (James: every call on the calendar, not just shows)
   closeRateShows: number | null;      // closes ÷ shows
-  cashSalesCall: number; contract: number; cashPerCall: number | null;
+  cashSalesCall: number; cashShopPay: number; contract: number; cashPerCall: number | null;   // cashShopPay: the part of cashSalesCall paid through Shop Pay
   objections: Record<string, number>; objectionBlank: number;
   packages: Record<string, number>;   // closes, deposits and pending by package; "" = not recorded
 };
@@ -267,7 +275,7 @@ export function numbers(calls: Call[], from: Date, to: Date): Numbers {
     closes, deposits: d("deposit"), pending: d("close_pending"), followUpDisp: d("follow_up"), lost: d("lost"),
     financingDenied: d("financing_denied"), dq: d("dq"), noOffer: d("no_offer"),
     closeRate: onCalendar ? closes / onCalendar : null, closeRateShows: showed ? closes / showed : null,
-    cashSalesCall: cash, contract: counted.reduce((a, c) => a + (c.contract_value ?? 0), 0), cashPerCall: onCalendar ? cash / onCalendar : null,
+    cashSalesCall: cash, cashShopPay: counted.filter((c) => isShopPay(c.payment_terms)).reduce((a, c) => a + (c.cash_collected ?? 0), 0), contract: counted.reduce((a, c) => a + (c.contract_value ?? 0), 0), cashPerCall: onCalendar ? cash / onCalendar : null,
     objections, objectionBlank, packages,
   };
 }
@@ -289,13 +297,13 @@ export function trackerPayments(calls: Call[], payments: WhopPayment[], dayStart
   });
 }
 
-/** Per person: Cash Collected on their Sales Calls against Whop's paid payments, all time. Only the ones that differ. */
+/** Per person: Cash Collected on their Sales Calls against Whop's paid payments, all time. Only the ones that differ. Shop Pay sales are not on Whop, so they are left out. */
 export function cashMismatches(calls: Call[], pays: Array<WhopPayment & { contact_id: string }>) {
   const sc = new Map<string, number>(), wh = new Map<string, number>(), who = new Map<string, Person | null>();
   for (const c of calls) {
     if (!c.contact_id || !COUNTED.has(c.status)) continue;
     who.set(c.contact_id, c.person);
-    if (c.cash_collected !== null) sc.set(c.contact_id, (sc.get(c.contact_id) ?? 0) + c.cash_collected);
+    if (c.cash_collected !== null && !isShopPay(c.payment_terms)) sc.set(c.contact_id, (sc.get(c.contact_id) ?? 0) + c.cash_collected);
   }
   for (const p of pays) wh.set(p.contact_id, (wh.get(p.contact_id) ?? 0) + p.net_usd);
   const ids = new Set([...sc.keys(), ...wh.keys()]);

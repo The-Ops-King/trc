@@ -8,8 +8,11 @@ import { judge, type Targets } from "@/lib/targets";
 import { GROUP_LABEL, TYPE_LABEL, dateTime, div, num, pct, sessionLabel, usd } from "@/lib/format";
 import { laWallTimeToUtc } from "@/lib/session";
 import { CALL_HOSTS } from "@/lib/config";
+import { db, serial } from "@/lib/db";
+import { openCounts } from "@/lib/sheet-check";
 import { Card, DailyChart, Delta, Info, Section } from "./ui";
 import { Tabs } from "./tabs";
+import { DRILL, FunnelDrills } from "./drills";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -19,6 +22,9 @@ const RANGES = [1, 2, 7, 30, 60, 90] as const;
 const rangeName = (n: number) => (n === 1 ? "Today" : n === 2 ? "Today and yesterday" : `${n} days`);
 const DAY = 86_400_000;
 /** Show a warning when the last successful sync is older than this (it runs every hour). */
+/** Shop Pay sales come from the GHL Sales Calls until Shop Pay itself is connected. */
+const SHOP_PAY_NOTE = <p>Shop Pay sales come from GHL&apos;s Sales Call records (closed won, Cash Collected, Payment Terms &quot;Shop Pay&quot;) until Shop Pay is connected.</p>;
+
 const STALE_AFTER_MS = 3 * 60 * 60 * 1000;
 /** Give up well before Vercel's 60s limit, so a stalled database shows a message instead of a timeout page. */
 const PAGE_DEADLINE_MS = 25_000;
@@ -167,6 +173,8 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
       </main>
     );
   }
+  // Open differences with Jay's sheet (sheet-check.ts), for the header's badge. A failure here never takes the page down.
+  const sheetOpen = await serial(() => openCounts(db())).catch(() => null);
   const { totals, funnel, sessions, sync, lastOk, pTotals, pFunnel, pSessions, weekSessions, thisWeekPeople, lastWeekPeople, lastWeekAsOf, targets: t, ads, days: dayRows, buyers, ltv, pLtv, funnelPeople } = data;
   const pc = countPartials(funnelPeople.people, from, to, funnelPeople.adDays, laDay);
   const ppc = countPartials(funnelPeople.people, prevFrom, from, funnelPeople.adDays, laDay);
@@ -231,7 +239,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   if (fromTracker) warnings.push(`${fromTracker} of ${withAtt.length} webinars in this period take attendance from the team's tracker (typed in), not Zoom. Stayed to pitch and attendee → buyer count Zoom webinars only (from Nov 12).`);
   if (onbUnknown) warnings.push(`${num(onbUnknown)} welcome call${onbUnknown === 1 ? " has" : "s have"} no showed / no-show mark in GHL and no Zoom match, so the show rate leaves ${onbUnknown === 1 ? "it" : "them"} out.`);
   if (funnelPeople.bookingsIncomplete) warnings.push(`Partials are too high for now: ${funnelPeople.bookingsIncomplete} (the hourly sync finishes this within a few hours), so some people who booked still count as partials.`);
-  warnings.push("Churn needs Kajabi, which isn't connected. LTV is the cash a high-ticket buyer has paid on Whop so far; it will rise as payment plans and financing pay out.");
+  warnings.push("Churn needs Kajabi, which isn't connected. LTV is the cash a high-ticket buyer has paid so far (Whop, and Shop Pay from the Sales Calls); it will rise as payment plans and financing pay out.");
   if (!Object.keys(t).some((k) => !["minSample", "show", "close", "costPerCloseMax", "roasMin"].includes(k)))
     warnings.push("No webinar targets are set yet. Add them in GHL → Settings → Custom Values (\"KPI Max Cost Per Registrant\", \"KPI Attendance Rate\", …, listed under How each number is calculated); show rate, close rate, cost per high-ticket buyer and ROAS use PMU's defaults until then.");
 
@@ -256,6 +264,11 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
             </div>
             <div className="meta">
               <span>{lastOk ? `Updated ${dateTime(lastOk)}` : "Not synced yet"}</span>
+              <a href="/sheet-check" title="Days where Jay's KPI sheet and this dashboard disagree">
+                Sheet check{sheetOpen && sheetOpen.differs > 0
+                  ? <> <span className="pill warn">{sheetOpen.differs} difference{sheetOpen.differs === 1 ? "" : "s"}</span></>
+                  : sheetOpen ? <> <span className="pill">matches</span></> : null}
+              </a>
               <form method="post" action="/api/sync"><button className="primary" type="submit">Sync now</button></form>
               <form method="post" action="/api/logout"><button type="submit">Log out</button></form>
             </div>
@@ -298,13 +311,13 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
             warn={onbUnknown ? `${num(onbUnknown)} without a result` : undefined}
             info={<p>Leap Welcome calls (and their reschedules) in this period: showed ÷ calls with a result. A call is showed when it&apos;s marked so in GHL or someone other than the team joined its Zoom meeting.</p>}
             delta={<Delta cur={cur.showRate} prev={prev.showRate} kind="rate" label={vsLabel} />} />
-          <Card big title={hostPick ? `${hostPick.name}'s high ticket purchase rate` : "High ticket purchase rate"} value={pctOf(cur.callToHt)} target={tgt(t.close, "%")} flag={f.close}
+          <Card big title={hostPick ? `${hostPick.name}'s high ticket purchase rate` : "High ticket purchase rate"} value={pctOf(cur.callToHt)} target={tgt(t.close, "%")} flag={f.close} drill={DRILL.rate}
             sub={`${num(funnel.ht_after_onb_attended)} high-ticket buyers of ${num(funnel.onb_attended)} who showed`}
-            info={<><p>People who bought Ignite or Mastermind on Whop after showing to a welcome call, ÷ people who showed to one, in this period.</p><p>Sales paid through Shop Pay are not counted: the dashboard has no access to them.</p></>}
+            info={<><p>People who bought Ignite or Mastermind (on Whop, or through Shop Pay) after showing to a welcome call, ÷ people who showed to one, in this period.</p>{SHOP_PAY_NOTE}</>}
             delta={<Delta cur={cur.callToHt} prev={prev.callToHt} kind="rate" label={vsLabel} />} />
-          <Card big title="High-ticket cash" value={usd(funnel.ht_cash)} target={tgt(t.roasMin, "x")} flag={f.roas}
+          <Card big title="High-ticket cash" value={usd(funnel.ht_cash)} target={tgt(t.roasMin, "x")} flag={f.roas} drill={DRILL.cash}
             sub={`${times(cur.roas)} per $1 of ad spend`}
-            info={<><p>Whop cash for Ignite and Mastermind, net of refunds, by payment date. Its target is cash per $1 of ad spend (&quot;KPI Min ROAS&quot;).</p><p>Sales paid through Shop Pay are not in it: the dashboard has no access to them.</p></>}
+            info={<><p>Cash for Ignite and Mastermind, net of refunds, by payment date: Whop, plus Shop Pay. Its target is cash per $1 of ad spend (&quot;KPI Min ROAS&quot;).</p>{SHOP_PAY_NOTE}</>}
             delta={<Delta cur={cur.htCash} prev={prev.htCash} kind="count" label={vsLabel} money />} />
         </div>
 
@@ -420,14 +433,14 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
               needs={withZoom.length ? undefined : "a Zoom webinar in these dates (from Nov 12)"}
               info={<p>Attendees still in Tiffany&apos;s Zoom room {PITCH_MINUTE} minutes after the start ÷ attendees. Zoom only: the tracker has counts, not who stayed.</p>}
               delta={<Delta cur={cur.stayed} prev={prev.stayed} kind="rate" label={vsLabel} />} />
-            <Card n={5} title="Buyers from webinar" value={num(cur.buyers)} sub={`of ${num(cur.registered)} registered · Whop`}
-              info={<p>People who paid on Whop after registering for one of these webinars (any product), each counted once.</p>}
+            <Card n={5} title="Buyers from webinar" value={num(cur.buyers)} sub={`of ${num(cur.registered)} registered · Whop + Shop Pay`}
+              info={<p>People who paid (on Whop, or through Shop Pay) after registering for one of these webinars (any product), each counted once.</p>}
               delta={<Delta cur={cur.buyers} prev={prev.buyers} kind="count" label={vsLabel} />} />
-            <Card n={6} title="$ from webinar" value={usd(cur.cash)} sub="Whop cash from those buyers, net of refunds"
+            <Card n={6} title="$ from webinar" value={usd(cur.cash)} sub="cash from those buyers (Whop + Shop Pay), net of refunds"
               delta={<Delta cur={cur.cash} prev={prev.cash} kind="count" label={vsLabel} money />} />
             <Card n={7} title="Attendee → buyer" value={pctOf(cur.attBuyer)} target={tgt(t.webinarConversion, "%")} flag={f.attBuyer}
-              sub="attended in Zoom, then bought on Whop" needs={withZoom.length ? undefined : "a Zoom webinar in these dates (from Nov 12)"}
-              info={<p>Attendees (Zoom, matched by email) who bought on Whop ÷ attendees. Zoom only: the tracker&apos;s show-ups have no names.</p>}
+              sub="attended in Zoom, then bought" needs={withZoom.length ? undefined : "a Zoom webinar in these dates (from Nov 12)"}
+              info={<p>Attendees (Zoom, matched by email) who bought (Whop or Shop Pay) ÷ attendees. Zoom only: the tracker&apos;s show-ups have no names.</p>}
               delta={<Delta cur={cur.attBuyer} prev={prev.attBuyer} kind="rate" label={vsLabel} />} />
             <Card title="$97 sales on the webinar" value={usd(cur.lmCash)} sub={`${num(cur.lmBuys)} sales · ${pctOf(rate(cur.lmBuys, cur.attendees))} of attendees · tracker`}
               info={<p>The $97 offer sold on the webinar, as the team records it in the tracker (it&apos;s processed in an account this dashboard can&apos;t reach). Not part of $ from webinar.</p>}
@@ -446,25 +459,25 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
               {CALL_HOSTS.map((h) => <a key={h.key} href={link({ host: h.key })} className={hostPick?.key === h.key ? "active" : ""}>{h.name}</a>)}
             </nav>
           )}
-          intro={<>Leap Welcome calls (and reschedules) by the day of the call, {hostPick ? <><b>{hostPick.name}&apos;s calls only</b> (the calls GHL assigned to {hostPick.name})</> : <>everyone&apos;s (including bookings from before the calendar assigned a host, through Oct 29)</>}; high-ticket sales (Ignite, Mastermind) from Whop by payment date, every buyer{hostPick ? `, with "from calls" meaning ${hostPick.name}'s calls` : ""}.</>}>
+          intro={<>Leap Welcome calls (and reschedules) by the day of the call, {hostPick ? <><b>{hostPick.name}&apos;s calls only</b> (the calls GHL assigned to {hostPick.name})</> : <>everyone&apos;s (including bookings from before the calendar assigned a host, through Oct 29)</>}; high-ticket sales (Ignite, Mastermind) from Whop and Shop Pay by payment date, every buyer{hostPick ? `, with "from calls" meaning ${hostPick.name}'s calls` : ""}.</>}>
           <div className="grid g4">
-            <Card n={8} title="Welcome calls attended" value={num(funnel.onb_attended)} sub={`of ${num(funnel.onb_booked)} booked`}
+            <Card n={8} title="Welcome calls attended" value={num(funnel.onb_attended)} drill={DRILL.attended} sub={`of ${num(funnel.onb_booked)} booked`}
               warn={onbUnknown ? `${num(onbUnknown)} without a result` : undefined}
               delta={<Delta cur={cur.onbAttended} prev={prev.onbAttended} kind="count" label={vsLabel} />} />
             <Card n={9} title="Welcome call show rate" value={pctOf(cur.showRate)} target={tgt(t.show, "%")} flag={f.show}
               sub={`of ${num(cur.onbKnown)} calls with a result`}
               delta={<Delta cur={cur.showRate} prev={prev.showRate} kind="rate" label={vsLabel} />} />
-            <Card n={10} title="High-ticket buyers from calls" value={num(funnel.ht_after_onb_attended)} sub={`of ${num(funnel.ht_buyers)} high-ticket buyers`}
-              info={<p>Ignite or Mastermind buyers in this period who showed to a welcome call before paying. Shop Pay sales are not counted: the dashboard has no access to them.</p>}
+            <Card n={10} title="High-ticket buyers from calls" value={num(funnel.ht_after_onb_attended)} drill={DRILL.fromCalls} sub={`of ${num(funnel.ht_buyers)} high-ticket buyers`}
+              info={<><p>Ignite or Mastermind buyers in this period (Whop or Shop Pay) who showed to a welcome call before paying (a Shop Pay sale is dated at its call, so that call counts).</p>{SHOP_PAY_NOTE}</>}
               delta={<Delta cur={cur.htFromCalls} prev={prev.htFromCalls} kind="count" label={vsLabel} />} />
-            <Card n={11} title="High ticket purchase rate" value={pctOf(cur.callToHt)} target={tgt(t.close, "%")} flag={f.close}
+            <Card n={11} title="High ticket purchase rate" value={pctOf(cur.callToHt)} target={tgt(t.close, "%")} flag={f.close} drill={DRILL.rate}
               sub="of people who showed to a call"
               delta={<Delta cur={cur.callToHt} prev={prev.callToHt} kind="rate" label={vsLabel} />} />
-            <Card n={12} title="High-ticket cash collected" value={usd(funnel.ht_cash)} sub={`all Whop: ${usd(totals.cash_all)}`}
+            <Card n={12} title="High-ticket cash collected" value={usd(funnel.ht_cash)} drill={DRILL.cash} sub={`all cash: ${usd(totals.cash_all)}`}
               delta={<Delta cur={cur.htCash} prev={prev.htCash} kind="count" label={vsLabel} money />} />
             <Card n={13} title="Paid in full" value={pctOf(cur.pif)} target={tgt(t.pifRate, "%")} flag={f.pif}
               sub={`${num(funnel.ht_pif)} PIF · ${num(funnel.ht_financing)} third-party financing · ${num(funnel.ht_plan)} payment plan`}
-              info={<p>High-ticket purchases paid in full (card or PayPal, all within 7 days of the first payment; deposit + balance counts) ÷ all high-ticket purchases. Third-party financing = Sezzle, Klarna, Afterpay, ClarityPay, Splitit. Payment plan = Whop splits it.</p>}
+              info={<p>High-ticket purchases paid in full (card or PayPal, all within 7 days of the first payment; deposit + balance counts) ÷ all high-ticket purchases. Third-party financing = Sezzle, Klarna, Afterpay, ClarityPay, Splitit, Shop Pay Installments. Payment plan = Whop splits it, or a Shop Pay sale with a balance still owed.</p>}
               delta={<Delta cur={cur.pif} prev={prev.pif} kind="rate" label={vsLabel} />} />
             <Card title="Failed / abandoned checkouts" value={num(totals.failed.people)}
               sub={`${usd(totals.failed.attempted_usd)} attempted · ${num(totals.failed.recovered_people)} paid later`}
@@ -490,7 +503,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
             <Card n={14} title="Churn" value="—" needs="Kajabi" target={tgt(t.churnMax, "%", true)} />
             <Card n={15} title="LTV : CAC" value={cur.ltvCac === null ? "—" : `${cur.ltvCac.toFixed(1)} : 1`} target={tgt(t.ltvCacMin, "x")} flag={f.ltvCac}
               sub={`LTV ${usd(ltv.ltv)} · CAC ${usd(ltv.cac)}`}
-              info={<><p><b>LTV</b>: the Whop cash a high-ticket buyer has paid so far, on average ({num(ltv.ltv_buyers)} buyers to date).</p><p><b>CAC</b>: ad spend in this period ÷ new high-ticket buyers in this period ({num(ltv.new_buyers)}).</p><p>Churn (Kajabi) isn&apos;t in it yet.</p></>}
+              info={<><p><b>LTV</b>: the cash a high-ticket buyer has paid so far (Whop and Shop Pay), on average ({num(ltv.ltv_buyers)} buyers to date).</p><p><b>CAC</b>: ad spend in this period ÷ new high-ticket buyers in this period ({num(ltv.new_buyers)}).</p><p>Churn (Kajabi) isn&apos;t in it yet.</p></>}
               delta={<Delta cur={cur.ltvCac} prev={prev.ltvCac} kind="count" label={vsLabel} />} />
             <Card title="Cost per high-ticket buyer" value={usd(cur.cac)} target={tgt(t.costPerCloseMax, "$", true)} flag={f.cac}
               sub={`${usd(totals.ad_spend)} ÷ ${num(ltv.new_buyers)} new buyers`} warn={adWarn}
@@ -514,7 +527,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
               <thead>
                 <tr>
                   <th>Ad</th><th>Verdict</th><th>Spend</th><th>Webinar registrants</th><th>Partials</th><th>Booked a call</th><th>Cost / contact captured</th><th>Attended</th><th>Stayed to pitch</th>
-                  <th>Bought (Whop)</th><th>High-ticket buyers</th><th>High-ticket cash</th><th>Cost / HT buyer</th><th>Cash per $1</th><th>CTR</th><th>Views / person (7d)</th>
+                  <th>Bought</th><th>High-ticket buyers</th><th>High-ticket cash</th><th>Cost / HT buyer</th><th>Cash per $1</th><th>CTR</th><th>Views / person (7d)</th>
                 </tr>
               </thead>
               <tbody>
@@ -586,7 +599,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
           </div>
         </Section>
 
-        <Section title="High-ticket buyers" intro="Everyone whose first Ignite or Mastermind payment on Whop falls in these dates. Click a name to open them in GHL.">
+        <Section title="High-ticket buyers" intro="Everyone whose first Ignite or Mastermind payment (Whop or Shop Pay) falls in these dates. Click a name to open them in GHL.">
           <div className="table-wrap">
             <table>
               <thead><tr><th>Buyer</th><th>Offer</th><th>First paid</th><th>Cash so far</th><th>How they paid</th><th>Webinar</th><th>Onboarding call</th></tr></thead>
@@ -600,7 +613,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
                       <td>{GROUP_LABEL[b.product_group] ?? b.product_group}</td>
                       <td>{shortDate(b.first_paid_at)}</td>
                       <td>{usd(b.cash)}</td>
-                      <td>{TYPE_LABEL[b.payment_type] ?? b.payment_type}</td>
+                      <td>{TYPE_LABEL[b.payment_type] ?? b.payment_type}{b.shop_pay ? " · Shop Pay" : ""}</td>
                       <td>{b.session_at ? sessionLabel(b.session_at) : <span className="muted">none before buying</span>}</td>
                       <td>{b.onboarding_attended === true ? "Showed" : b.onboarding_attended === false ? "No-show" : <span className="muted">none or unknown</span>}</td>
                     </tr>
@@ -611,14 +624,17 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
           </div>
         </Section>
 
+        <FunnelDrills rows={funnel.rows} funnel={funnel} periodLabel={periodLabel} hostName={hostPick?.name ?? null} contactUrl={contactUrl} />
+
         <details className="more">
           <summary>How each number is calculated</summary>
           <ul className="defs">
             <li><b>Numbered cards (1–16)</b> follow the KPI list. Webinar numbers cover webinars held in the selected dates; a purchase belongs to the most recent webinar the buyer registered for before paying (matched by email).</li>
             <li><b>Webinar registrants</b> = people who registered for a webinar in the dates (name plus email or phone), each counted once however many registrations or GHL contacts they have (same name and email, or same name and phone, is one person). <b>Partials</b> = registrants who have never booked a call on any of TRC&apos;s calendars, with anyone on the team. <b>Booked a call</b> = the rest; a cancelled or missed booking still counts as booked. Registrants = partials + booked a call. <b>Cost per reg</b> = ad spend ÷ webinar registrants (not ÷ partials: that would rise exactly when booking improves). Test entries and the team (GHL users, TRC and agency addresses) are left out of every number on the page.</li>
             <li><b>Attendance</b> = people who showed up ÷ people registered. From Zoom (Tiffany&apos;s Personal Meeting Room is the webinar) when it has the webinar; before Nov 12, the show-ups the team types into the tracker. <b>Stayed to pitch</b> = still in the room {PITCH_MINUTE} minutes after it started (Zoom only).</li>
-            <li><b>Onboarding</b> = Leap Welcome Calls, including reschedules. Showed = marked so in GHL, otherwise someone other than the team joined the call&apos;s Zoom meeting.</li>
-            <li><b>High ticket</b> = Ignite and Mastermind on Whop. <b>Cash</b> = Whop payments net of refunds; failed checkouts never count. <b>Paid in full</b> = card/PayPal, all within 7 days of the first payment. <b>Third-party financing</b> = Sezzle, Klarna, Afterpay, ClarityPay or Splitit. <b>Payment plan</b> = Whop splits it.</li>
+            <li><b>Onboarding</b> = Leap Welcome Calls (both calendars, including Nick&apos;s own), including reschedules. Showed = marked so in GHL; otherwise the call&apos;s Sales Call (outcome showed, or any disposition; no-show when filed no-show); otherwise someone other than the team joined the call&apos;s Zoom meeting.</li>
+            <li><b>Popups</b>: click the number on Welcome calls attended, High-ticket buyers from calls, High ticket purchase rate or High-ticket cash to see the people behind it. Each list is made from the same rows the number is counted from, with the same dates and Calls toggle, so its total is the card&apos;s number.</li>
+            <li><b>High ticket</b> = Ignite and Mastermind, on Whop or through Shop Pay. <b>Cash</b> = Whop payments net of refunds, plus Shop Pay sales; failed checkouts never count. <b>Shop Pay</b>: the dashboard can&apos;t read Shop Pay yet, so a sale counts from its GHL Sales Call: closed won (or a deposit) with Cash Collected and Payment Terms saying Shop Pay, paid on the day of the call, for its Cash Collected. A close with no package filed shows as &quot;High ticket (package not filed)&quot;. <b>Paid in full</b> = card/PayPal, all within 7 days of the first payment. <b>Third-party financing</b> = Sezzle, Klarna, Afterpay, ClarityPay or Splitit. <b>Payment plan</b> = Whop splits it.</li>
             <li><b>Ad spend, clicks, CPC, outbound CTR</b> = the webinar campaigns: from Meta once connected, until then the tracker&apos;s FB Stats (Standout campaigns). <b>Opt-in rate</b> = sign-ups ÷ link clicks (landing page views once Meta is in).</li>
             <li><b>Targets</b> come from GHL → Settings → Custom Values, named as on PMU&apos;s dashboard: &quot;KPI Show Rate&quot;, &quot;KPI Close Rate&quot;, &quot;KPI Max Cost Per Close&quot;, &quot;KPI Min ROAS&quot;, &quot;KPI Min Sample&quot;, plus TRC&apos;s own: &quot;KPI Max Cost Per Registrant&quot;, &quot;KPI Registration Rate&quot;, &quot;KPI Attendance Rate&quot;, &quot;KPI Stayed To Pitch Rate&quot;, &quot;KPI Webinar Conversion Rate&quot;, &quot;KPI PIF Rate&quot;, &quot;KPI Max Churn Rate&quot;, &quot;KPI Min LTV CAC&quot;. Rates are percents. A group smaller than the minimum sample is marked &quot;Too few to judge&quot;.</li>
           </ul>
