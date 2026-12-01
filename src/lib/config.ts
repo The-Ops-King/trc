@@ -40,6 +40,7 @@ export type CalendarKind = "onboarding" | "sales";
 export const CALENDARS: ReadonlyArray<{ id: string; name: string; kind: CalendarKind }> = [
   { id: "7ZrKZZSaU9VvDxZ5X1h6", name: "Leap Welcome Calls", kind: "onboarding" },
   { id: "3gEXPQqCm2HLzC3FikYL", name: "Reschedule Leap Welcome Calls", kind: "onboarding" },
+  { id: "5MeZEY27oEjbwfR7yEnL", name: "Leap Welcome Call - Daniel", kind: "onboarding" }, // Daniel's own, made 2026-12-01
   { id: "8kPJriAVj2KqMyWqamjZ", name: "Ignite 1-on-1 Meeting", kind: "sales" },
   { id: "fPSfnzEuQACl09MVcy3I", name: "Game Changer Call", kind: "sales" },
 ];
