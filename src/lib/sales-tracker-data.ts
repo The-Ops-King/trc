@@ -2,7 +2,7 @@
 import "server-only";
 import { db, serial } from "./db";
 import { lastDataSyncAt } from "./sync-health";
-import { CALL_HOSTS, SALES_TRACKER } from "./config";
+import { CALL_HOSTS, EXTRA_TEAM_EMAILS, SALES_TRACKER } from "./config";
 import { isTestOrTeam } from "./people";
 import { classify, bookingRows, bookingsWithoutRecord, trackerPayments, packageFromProducts, isProspect, HELD_MINUTES, zoomWithoutRecord, type ZoomSeen, type Appt, type Basis, type Person, type SalesCallRow, type ShowSource, type WhopPayment } from "./sales-tracker";
 
@@ -38,7 +38,7 @@ async function loadSalesTrackerNow(o: { now: Date; closers: ReadonlyArray<string
   const lastOk = [{ at: await lastDataSyncAt(sql) }];
   const rows: SalesCallRow[] = rawRows.map((r) => ({ ...r, cash_collected: num(r.cash_collected), contract_value: num(r.contract_value), duration_min: num(r.duration_min) }));
   const people = new Map<string, Person>(contactRows.map((c) => [c.contact_id, { contact_id: c.contact_id, name: c.full_name, email: c.email }]));
-  const teamSet = new Set(team.map((t) => t.email));
+  const teamSet = new Set([...team.map((t) => t.email), ...EXTRA_TEAM_EMAILS]);
   // Test and team bookings are never prospects, the same rule as the rest of the dashboard.
   const prospects = rows.filter((r) => { const p = r.contact_id ? people.get(r.contact_id) : null; return !p || !isTestOrTeam(p.email, p.name, teamSet); });
   const appts = new Map(apptRows.map((a) => [a.id, a]));

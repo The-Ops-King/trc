@@ -132,3 +132,25 @@ export async function listObjectRecords(c: GhlCreds, schemaKey: string, max = 20
     if (out.length > max) throw new Error(`GHL record search for ${schemaKey} passed ${max} records; stopped`);
   }
 }
+
+/**
+ * Sets one appointment's status (showed / noshow). Read then write: a PUT that leaves a field out resets it (GHL resets
+ * appointmentStatus to "confirmed" when it is omitted, and the engine re-sends every field for the same reason), so the current
+ * record is read and every field it has is sent back with only the status changed. Returns the status GHL held before the write;
+ * the caller refuses to overwrite anything but "confirmed".
+ */
+export async function setAppointmentStatus(c: GhlCreds, id: string, status: "showed" | "noshow", expect = "confirmed"): Promise<{ before: string | null; written: boolean }> {
+  const h = { ...headers(c), Version: "2021-04-15" };
+  const cur = await fetchJson<{ appointment?: Record<string, unknown>; event?: Record<string, unknown> }>(`${BASE}/calendars/events/appointments/${id}`, { headers: h });
+  const a = (cur.appointment ?? cur.event ?? {}) as Record<string, unknown>;
+  const before = typeof a.appointmentStatus === "string" ? a.appointmentStatus : null;
+  // someone set it since the dashboard last read it: theirs stands
+  if (before !== expect) return { before, written: false };
+  const body = {
+    calendarId: a.calendarId, startTime: a.startTime, endTime: a.endTime, title: a.title, assignedUserId: a.assignedUserId,
+    ...(a.address ? { address: a.address } : {}),
+    appointmentStatus: status, ignoreFreeSlotValidation: true,
+  };
+  await fetchJson(`${BASE}/calendars/events/appointments/${id}`, { method: "PUT", headers: { ...h, "Content-Type": "application/json" }, body: JSON.stringify(body) }, 1);
+  return { before, written: true };
+}

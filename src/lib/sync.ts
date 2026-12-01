@@ -2,7 +2,7 @@ import "server-only";
 import type postgres from "postgres";
 import { db } from "./db";
 import { env } from "./env";
-import { APPOINTMENTS_FROM, BACKFILL_START, CALENDARS, EXCLUDED_WHOP_PAYMENT_IDS, REGISTRATION_FORMS, SALES_TRACKER, SESSION_FIELD_IDS, LEAP_PRICE, TRACKER_SHEET_ID } from "./config";
+import { APPOINTMENTS_FROM, BACKFILL_START, CALENDARS, EXCLUDED_WHOP_PAYMENT_IDS, EXTRA_TEAM_EMAILS, REGISTRATION_FORMS, SALES_TRACKER, SESSION_FIELD_IDS, LEAP_PRICE, TRACKER_SHEET_ID } from "./config";
 import { salesCallRow } from "./sales-tracker";
 import * as sheet from "./sheet";
 import { parseSessionLabel } from "./session";
@@ -13,7 +13,8 @@ import * as zoom from "./zoom";
 import { parseTarget } from "./targets";
 import { isTestOrTeam } from "./people";
 import { reconcilePartialTags, summarize } from "./partial-tags";
-import { rebuildDirty } from "./zoom-webhook";
+import { rebuildDirty, setCallAttendance } from "./zoom-webhook";
+import { reconcileWelcomeStatus, summarizeStatus } from "./welcome-status";
 import { checkSyncHealth } from "./sync-health";
 import { runSheetCheck } from "./sheet-check";
 
@@ -40,9 +41,9 @@ async function setCursor(sql: postgres.Sql, source: string, cursor: unknown) {
     on conflict (source) do update set cursor = excluded.cursor, updated_at = now()`;
 }
 
-/** The team's emails (GHL users), lower case: never prospects. */
+/** The team's emails (GHL users, and the addresses GHL doesn't have), lower case: never prospects. */
 async function teamEmails(sql: postgres.Sql): Promise<Set<string>> {
-  return new Set((await sql<{ email: string }[]>`select email from trc.team`).map((r) => r.email));
+  return new Set([...(await sql<{ email: string }[]>`select email from trc.team`).map((r) => r.email), ...EXTRA_TEAM_EMAILS]);
 }
 
 // ---------------------------------------------------------------------------
@@ -54,8 +55,10 @@ async function syncTeam(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
   await c.sql.begin(async (tx) => {
     await tx`delete from trc.team`;
     await tx`insert into trc.team ${tx(users.map((u) => ({ email: u.email, name: u.name })))} on conflict (email) do nothing`;
+    // team addresses GHL doesn't have (config.ts)
+    await tx`insert into trc.team ${tx(EXTRA_TEAM_EMAILS.map((email) => ({ email, name: null })))} on conflict (email) do nothing`;
   });
-  return { ok: true, detail: { users: users.length } };
+  return { ok: true, detail: { users: users.length, extra: EXTRA_TEAM_EMAILS.length } };
 }
 
 // ---------------------------------------------------------------------------
@@ -377,6 +380,7 @@ async function syncZoom(c: Ctx, creds: zoom.ZoomCreds): Promise<Result> {
   }
 
   // Participant reports for instances not fetched yet (reports exist once the meeting has ended).
+  const team = await teamEmails(c.sql);
   const pending = await c.sql<{ uuid: string; zoom_id: string; zoom_type: "meeting" | "webinar"; kind: string; topic: string; start_at: Date; appointment_id: string | null }[]>`
     select uuid, zoom_id, zoom_type, kind, topic, start_at, appointment_id from trc.zoom_instances
     where not participants_fetched and start_at < now() - interval '3 hours'`;
@@ -415,8 +419,8 @@ async function syncZoom(c: Ctx, creds: zoom.ZoomCreds): Promise<Result> {
       if (rows.length) await tx`insert into trc.zoom_attendees ${tx(rows)}`;
       await tx`update trc.zoom_instances set participants_fetched = true, synced_at = now() where uuid = ${p.uuid}`;
       if (p.kind === "onboarding" && p.appointment_id) {
-        // The host is always present, so a 1:1 call happened if at least two people joined.
-        await tx`update trc.appointments set zoom_attended = ${people.size >= 2} where id = ${p.appointment_id}`;
+        // the same rule as the webhook's rebuild: a prospect (not the team, not a bot) stayed 5 minutes (call-attendance.ts)
+        await setCallAttendance(tx, p.appointment_id, team);
       }
     });
     fetched++;
@@ -556,6 +560,16 @@ export async function runSync(trigger: "cron" | "hourly" | "manual", budgetMs = 
   // The partial tag in GHL, from the same dataset the page reads (partial-tags.ts). Writes only with PARTIAL_TAGS=live; otherwise
   // a dry run that logs what it would change. Last, so it reads everything synced above; it stops at the run's time limit and
   // the next run carries on.
+  // Showed / no-show into GHL's welcome call appointments, from the Sales Call or Zoom (welcome-status.ts): the show rate reads GHL's
+  // status. After Zoom (its rebuild above) and the Sales Calls. Writes only with WELCOME_STATUS=live; otherwise a dry run that lists
+  // what it would mark.
+  await step("welcome_status", g, async () => {
+    const plan = await reconcileWelcomeStatus(sql, g!, { live: process.env.WELCOME_STATUS?.trim() === "live", maxWrites: 100, deadline: c.deadline });
+    const failed = plan.failed ?? [];
+    const error = plan.aborted ? `not run: ${plan.aborted}`
+      : failed.length ? `${failed.length} status write${failed.length === 1 ? "" : "s"} failed, e.g. ${failed[0]!.appointment_id}: ${failed[0]!.error}` : undefined;
+    return { ok: !plan.aborted && !failed.length, ...(error ? { error } : {}), detail: summarizeStatus(plan) };
+  });
   await step("partial_tags", g, async () => {
     const plan = await reconcilePartialTags(sql, g!, { live: process.env.PARTIAL_TAGS?.trim() === "live", deadline: c.deadline });
     const failed = plan.failed ?? [];

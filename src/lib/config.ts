@@ -9,6 +9,13 @@ export const BACKFILL_START = "2026-08-01";
 export const APPOINTMENTS_FROM = "2024-01-01";
 
 /**
+ * Team addresses that are not GHL users of the location, so the GHL team sync cannot know them. Added to trc.team at every sync and
+ * kept out of every number like the GHL users. Tiffany joins Zoom as tiffrose1111@gmail.com (her GHL user is another address): left
+ * out, every welcome call she opened counted as showed (2026-12-01, the 100% show rate). Lower case.
+ */
+export const EXTRA_TEAM_EMAILS: ReadonlyArray<string> = ["tiffrose1111@gmail.com"];
+
+/**
  * Who hosts calls, by GHL user id, for the dashboard's host toggle (Tyler, 2026-11-16: Nick's numbers on their own, Tiffany's on
  * hers, or both). A booking with no host (made before the round robin assigned anyone) counts under "All" only.
  */
