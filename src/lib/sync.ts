@@ -14,6 +14,7 @@ import { parseTarget } from "./targets";
 import { isTestOrTeam } from "./people";
 import { reconcilePartialTags, summarize } from "./partial-tags";
 import { rebuildDirty, setCallAttendance } from "./zoom-webhook";
+import { reconcileWelcomeStatus, summarizeStatus } from "./welcome-status";
 import { checkSyncHealth } from "./sync-health";
 import { runSheetCheck } from "./sheet-check";
 
@@ -559,6 +560,16 @@ export async function runSync(trigger: "cron" | "hourly" | "manual", budgetMs = 
   // The partial tag in GHL, from the same dataset the page reads (partial-tags.ts). Writes only with PARTIAL_TAGS=live; otherwise
   // a dry run that logs what it would change. Last, so it reads everything synced above; it stops at the run's time limit and
   // the next run carries on.
+  // Showed / no-show into GHL's welcome call appointments, from the Sales Call or Zoom (welcome-status.ts): the show rate reads GHL's
+  // status. After Zoom (its rebuild above) and the Sales Calls. Writes only with WELCOME_STATUS=live; otherwise a dry run that lists
+  // what it would mark.
+  await step("welcome_status", g, async () => {
+    const plan = await reconcileWelcomeStatus(sql, g!, { live: process.env.WELCOME_STATUS?.trim() === "live", maxWrites: 100, deadline: c.deadline });
+    const failed = plan.failed ?? [];
+    const error = plan.aborted ? `not run: ${plan.aborted}`
+      : failed.length ? `${failed.length} status write${failed.length === 1 ? "" : "s"} failed, e.g. ${failed[0]!.appointment_id}: ${failed[0]!.error}` : undefined;
+    return { ok: !plan.aborted && !failed.length, ...(error ? { error } : {}), detail: summarizeStatus(plan) };
+  });
   await step("partial_tags", g, async () => {
     const plan = await reconcilePartialTags(sql, g!, { live: process.env.PARTIAL_TAGS?.trim() === "live", deadline: c.deadline });
     const failed = plan.failed ?? [];

@@ -54,7 +54,6 @@ function sum<K extends keyof SessionRow>(rows: SessionRow[], k: K): number {
 function figures(t: PeriodTotals, f: PeriodFunnel, held: SessionRow[], ltv: LtvCac, pc: PartialCounts) {
   const a = held.filter((s) => s.attendees !== null);              // attendance from Zoom or the tracker
   const z = held.filter((s) => s.attendance_source === "zoom");    // stayed to pitch and attendee → buyer need Zoom
-  const known = f.onb_booked - f.onb_unknown;
   const clicks = t.landing_page_views || t.link_clicks;
   return {
     adSpend: t.ad_spend,
@@ -84,8 +83,10 @@ function figures(t: PeriodTotals, f: PeriodFunnel, held: SessionRow[], ltv: LtvC
     attBuyer: z.length ? rate(sum(z, "attendee_buyers"), sum(z, "attendees")) : null,
     onbBooked: f.onb_booked,
     onbAttended: f.onb_attended,
-    onbKnown: known,
-    showRate: known > 0 ? f.onb_attended / known : null,
+    // the show rate is GHL's appointment status only (Tyler, 2026-12-01); welcome-status.ts fills it in from the Sales Call or Zoom
+    onbKnown: f.onb_ghl_marked,
+    onbShowed: f.onb_ghl_showed,
+    showRate: f.onb_ghl_marked > 0 ? f.onb_ghl_showed / f.onb_ghl_marked : null,
     htFromCalls: f.ht_after_onb_attended,
     callToHt: rate(f.ht_after_onb_attended, f.onb_attended),
     htCash: f.ht_cash,
@@ -210,6 +211,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   const withZoom = held.filter((s) => s.attendance_source === "zoom");
   const fromTracker = withAtt.filter((s) => s.attendance_source === "tracker").length;
   const onbUnknown = funnel.onb_unknown;
+  const onbUnmarked = funnel.onb_ghl_unmarked;
 
   // targets → ok / miss / thin
   const f = {
@@ -237,7 +239,8 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   if (!metaOn) warnings.push(`Meta isn't connected: ad spend, clicks, CPC and outbound CTR come from the team's tracker (FB Stats), and Results by ad has no spend per ad yet.`);
   if (adStale) warnings.push(`The tracker has no ad spend after ${shortDay(adStale)}, so spend for later days is missing and costs after that date aren't shown.`);
   if (fromTracker) warnings.push(`${fromTracker} of ${withAtt.length} webinars in this period take attendance from the team's tracker (typed in), not Zoom. Stayed to pitch and attendee → buyer count Zoom webinars only (from Nov 12).`);
-  if (onbUnknown) warnings.push(`${num(onbUnknown)} welcome call${onbUnknown === 1 ? " has" : "s have"} no showed / no-show mark in GHL and no Zoom match, so the show rate leaves ${onbUnknown === 1 ? "it" : "them"} out.`);
+  if (onbUnmarked) warnings.push(`${num(onbUnmarked)} welcome call${onbUnmarked === 1 ? " that was held is" : "s that were held are"} still "confirmed" in GHL, so the show rate leaves ${onbUnmarked === 1 ? "it" : "them"} out. The dashboard marks a call showed or no-show in GHL from its Sales Call or Zoom 3 hours after it starts; one with neither needs a host to mark it.`);
+  if (onbUnknown) warnings.push(`${num(onbUnknown)} welcome call${onbUnknown === 1 ? " has" : "s have"} no showed / no-show mark in GHL, no Sales Call result and no Zoom match, so welcome calls attended leaves ${onbUnknown === 1 ? "it" : "them"} out.`);
   if (funnelPeople.bookingsIncomplete) warnings.push(`Partials are too high for now: ${funnelPeople.bookingsIncomplete} (the hourly sync finishes this within a few hours), so some people who booked still count as partials.`);
   warnings.push("Churn needs Kajabi, which isn't connected. LTV is the cash a high-ticket buyer has paid so far (Whop, and Shop Pay from the Sales Calls); it will rise as payment plans and financing pay out.");
   if (!Object.keys(t).some((k) => !["minSample", "show", "close", "costPerCloseMax", "roasMin"].includes(k)))
@@ -307,9 +310,9 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
             info={<p>People who showed up ÷ people registered for that webinar, for webinars held in this period. From Zoom (Tiffany&apos;s room) when it has the webinar, otherwise the show-ups the team types into the tracker.</p>}
             delta={<Delta cur={cur.attendance} prev={prev.attendance} kind="rate" label={vsLabel} />} />
           <Card big title={hostPick ? `${hostPick.name}'s welcome call show rate` : "Welcome call show rate"} value={pctOf(cur.showRate)} target={tgt(t.show, "%")} flag={f.show}
-            sub={`${num(funnel.onb_attended)} of ${num(cur.onbKnown)} calls with a result`}
-            warn={onbUnknown ? `${num(onbUnknown)} without a result` : undefined}
-            info={<p>Leap Welcome calls (and their reschedules) in this period: showed ÷ calls with a result. A call is showed when it&apos;s marked so in GHL or on its Sales Call, otherwise when the prospect stayed 5 minutes in its Zoom meeting; a meeting with only the team and note-taker bots is a no-show. Calls with no result (no meeting seen, or the prospect only popped in) are left out.</p>}
+            sub={`${num(cur.onbShowed)} of ${num(cur.onbKnown)} marked in GHL`}
+            warn={onbUnmarked ? `${num(onbUnmarked)} not marked in GHL` : undefined}
+            info={<><p>Leap Welcome calls (and their reschedules) in this period, from GHL&apos;s appointment status only: showed ÷ showed or no-show. Calls GHL still has as confirmed are left out.</p><p>The dashboard fills the status in 3 hours after each call: from its Sales Call (the Fathom review or the closer&apos;s end of day) if it has a result, otherwise from Zoom (the prospect stayed 5 minutes = showed; only the team and note-taker bots = no-show). It never changes a status someone set, so a host can correct it in GHL.</p></>}
             delta={<Delta cur={cur.showRate} prev={prev.showRate} kind="rate" label={vsLabel} />} />
           <Card big title={hostPick ? `${hostPick.name}'s high ticket purchase rate` : "High ticket purchase rate"} value={pctOf(cur.callToHt)} target={tgt(t.close, "%")} flag={f.close} drill={DRILL.rate}
             sub={`${num(funnel.ht_after_onb_attended)} high-ticket buyers of ${num(funnel.onb_attended)} who showed`}
@@ -465,7 +468,8 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
               warn={onbUnknown ? `${num(onbUnknown)} without a result` : undefined}
               delta={<Delta cur={cur.onbAttended} prev={prev.onbAttended} kind="count" label={vsLabel} />} />
             <Card n={9} title="Welcome call show rate" value={pctOf(cur.showRate)} target={tgt(t.show, "%")} flag={f.show}
-              sub={`of ${num(cur.onbKnown)} calls with a result`}
+              sub={`${num(cur.onbShowed)} of ${num(cur.onbKnown)} marked in GHL`}
+              warn={onbUnmarked ? `${num(onbUnmarked)} not marked in GHL` : undefined}
               delta={<Delta cur={cur.showRate} prev={prev.showRate} kind="rate" label={vsLabel} />} />
             <Card n={10} title="High-ticket buyers from calls" value={num(funnel.ht_after_onb_attended)} drill={DRILL.fromCalls} sub={`of ${num(funnel.ht_buyers)} high-ticket buyers`}
               info={<><p>Ignite or Mastermind buyers in this period (Whop or Shop Pay) who showed to a welcome call before paying (a Shop Pay sale is dated at its call, so that call counts).</p>{SHOP_PAY_NOTE}</>}
@@ -632,7 +636,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
             <li><b>Numbered cards (1–16)</b> follow the KPI list. Webinar numbers cover webinars held in the selected dates; a purchase belongs to the most recent webinar the buyer registered for before paying (matched by email).</li>
             <li><b>Webinar registrants</b> = people who registered for a webinar in the dates (name plus email or phone), each counted once however many registrations or GHL contacts they have (same name and email, or same name and phone, is one person). <b>Partials</b> = registrants who have never booked a call on any of TRC&apos;s calendars, with Tiffany or Nick. <b>Booked a call</b> = the rest; a cancelled or missed booking still counts as booked. Registrants = partials + booked a call. <b>Cost per reg</b> = ad spend ÷ webinar registrants (not ÷ partials: that would rise exactly when booking improves). Test entries and the team (GHL users, TRC and agency addresses) are left out of every number on the page.</li>
             <li><b>Attendance</b> = people who showed up ÷ people registered. From Zoom (Tiffany&apos;s Personal Meeting Room is the webinar) when it has the webinar; before Nov 12, the show-ups the team types into the tracker. <b>Stayed to pitch</b> = still in the room {PITCH_MINUTE} minutes after it started (Zoom only).</li>
-            <li><b>Onboarding</b> = Leap Welcome Calls (both calendars, including Nick&apos;s own), including reschedules. Showed = marked so in GHL; otherwise the call&apos;s Sales Call (outcome showed, or any disposition; no-show when filed no-show); otherwise the call&apos;s Zoom meeting: showed when the prospect stayed 5 minutes, no-show when only the team and note-taker bots came.</li>
+            <li><b>Onboarding</b> = Leap Welcome Calls (both calendars, including Nick&apos;s own), including reschedules. Show rate = GHL&apos;s appointment status only (showed ÷ showed or no-show), which the dashboard fills in 3 hours after each call from the call&apos;s Sales Call (outcome showed, or any disposition; no-show when filed no-show), otherwise its Zoom meeting (the prospect stayed 5 minutes = showed; only the team and note-taker bots = no-show), never over a status someone set. Welcome calls attended and the high-ticket numbers use the same evidence directly, so they don&apos;t wait for the mark.</li>
             <li><b>Popups</b>: click the number on Welcome calls attended, High-ticket buyers from calls, High ticket purchase rate or High-ticket cash to see the people behind it. Each list is made from the same rows the number is counted from, with the same dates and Calls toggle, so its total is the card&apos;s number.</li>
             <li><b>High ticket</b> = Ignite and Mastermind, on Whop or through Shop Pay. <b>Cash</b> = Whop payments net of refunds, plus Shop Pay sales; failed checkouts never count. <b>Shop Pay</b>: the dashboard can&apos;t read Shop Pay yet, so a sale counts from its GHL Sales Call: closed won (or a deposit) with Cash Collected and Payment Terms saying Shop Pay, paid on the day of the call, for its Cash Collected. A close with no package filed shows as &quot;High ticket (package not filed)&quot;. <b>Paid in full</b> = card/PayPal, all within 7 days of the first payment. <b>Third-party financing</b> = Sezzle, Klarna, Afterpay, ClarityPay or Splitit. <b>Payment plan</b> = Whop splits it.</li>
             <li><b>Ad spend, clicks, CPC, outbound CTR</b> = the webinar campaigns: from Meta once connected, until then the tracker&apos;s FB Stats (Standout campaigns). <b>Opt-in rate</b> = sign-ups ÷ link clicks (landing page views once Meta is in).</li>

@@ -31,7 +31,7 @@ const contactOf = (sql: Sql) => sql`
 /** Welcome calls in [from, to), not cancelled, of `host` (a GHL user id; null = everyone's), each with what was bought after it. */
 export function welcomeCalls(sql: Sql, from: Date, to: Date, host: string | null): Promise<WelcomeCall[]> {
   return named(sql, sql`
-    select x.id, x.email_key, x.contact_id, x.start_at, x.attended, x.host_user_id,
+    select x.id, x.email_key, x.contact_id, x.start_at, x.attended, x.appointment_status as ghl_status, x.host_user_id,
            b.product_group as bought_group, b.first_paid_at as bought_at, b.cash_usd as bought_cash
     from trc.onboarding_attribution x
     left join lateral (

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { attendedPeople, buyersFromCalls, funnelFromRows, type HtPayment, type HtPurchase, type WelcomeCall } from "./funnel.ts";
 
 const call = (o: Partial<WelcomeCall>): WelcomeCall => ({ id: "a", email_key: "a@x.com", contact_id: null, name: null, start_at: new Date("2026-11-05T17:00Z"),
-  attended: true, host_user_id: null, bought_group: null, bought_at: null, bought_cash: null, ...o });
+  attended: true, ghl_status: "confirmed", host_user_id: null, bought_group: null, bought_at: null, bought_cash: null, ...o });
 const buy = (o: Partial<HtPurchase>): HtPurchase => ({ email_key: "a@x.com", contact_id: null, name: null, product_group: "ignite",
   first_paid_at: new Date("2026-11-06T00:00Z"), cash_usd: 5000, payment_type: "pif", shop_pay: false, call_at: null, call_host_user_id: null, ...o });
 const pay = (o: Partial<HtPayment>): HtPayment => ({ id: "p", email_key: "a@x.com", contact_id: null, name: null, product_group: "ignite",
@@ -11,9 +11,9 @@ const pay = (o: Partial<HtPayment>): HtPayment => ({ id: "p", email_key: "a@x.co
 
 test("funnel: each person once, a call with no email nowhere, the popups' rows are the cards' counts", () => {
   const calls = [
-    call({ id: "1", email_key: "ann", attended: true, start_at: new Date("2026-11-07T17:00Z") }),
+    call({ id: "1", email_key: "ann", attended: true, ghl_status: "showed", start_at: new Date("2026-11-07T17:00Z") }),
     call({ id: "2", email_key: "ann", attended: true, start_at: new Date("2026-11-05T17:00Z"), name: "Ann", bought_group: "ignite", bought_at: new Date("2026-11-06T00:00Z"), bought_cash: 5000 }),
-    call({ id: "3", email_key: "bo", attended: false }),
+    call({ id: "3", email_key: "bo", attended: false, ghl_status: "noshow" }),
     call({ id: "4", email_key: "cy", attended: null }),
     call({ id: "5", email_key: null, attended: true }),
   ];
@@ -23,8 +23,9 @@ test("funnel: each person once, a call with no email nowhere, the popups' rows a
     buy({ email_key: "hal", payment_type: "third_party_financing" }),
   ];
   const payments = [pay({ net_usd: 0.1 }), pay({ net_usd: 0.2 }), pay({ net_usd: 2999.7 })];
-  const f = funnelFromRows({ calls, purchases, payments });
-  assert.deepEqual(f, { onb_booked: 3, onb_attended: 1, onb_unknown: 1, ht_buyers: 2, ht_after_onb_attended: 1, ht_cash: 3000,
+  const f = funnelFromRows({ calls, purchases, payments }, new Date("2026-12-01T00:00Z"));
+  // the show rate is GHL's: ann showed (one of her two calls is marked), bo no-show, cy held and still "confirmed"
+  assert.deepEqual(f, { onb_booked: 3, onb_attended: 1, onb_unknown: 1, onb_ghl_showed: 1, onb_ghl_marked: 2, onb_ghl_unmarked: 2, ht_buyers: 2, ht_after_onb_attended: 1, ht_cash: 3000,
     ht_purchases: 3, ht_pif: 1, ht_financing: 1, ht_plan: 1 });
   const [ann] = attendedPeople(calls);
   assert.equal(ann!.calls[0]!.id, "2");                 // earliest first
@@ -33,6 +34,8 @@ test("funnel: each person once, a call with no email nowhere, the popups' rows a
   const [b] = buyersFromCalls(purchases);
   assert.equal(b!.purchases.length, 2);
   assert.equal(b!.cash, 10000);
-  assert.deepEqual(funnelFromRows({ calls: [], purchases: [], payments: [] }), { onb_booked: 0, onb_attended: 0, onb_unknown: 0, ht_buyers: 0,
+  assert.deepEqual(funnelFromRows({ calls: [], purchases: [], payments: [] }), { onb_booked: 0, onb_attended: 0, onb_unknown: 0, onb_ghl_showed: 0, onb_ghl_marked: 0, onb_ghl_unmarked: 0, ht_buyers: 0,
     ht_after_onb_attended: 0, ht_cash: 0, ht_purchases: 0, ht_pif: 0, ht_financing: 0, ht_plan: 0 });
+  // a call not held yet is not "unmarked"
+  assert.equal(funnelFromRows({ calls: [call({ start_at: new Date("2026-12-05T17:00Z") })], purchases: [], payments: [] }, new Date("2026-12-01T00:00Z")).onb_ghl_unmarked, 0);
 });
