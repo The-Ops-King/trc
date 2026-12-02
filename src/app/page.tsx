@@ -10,6 +10,7 @@ import { laWallTimeToUtc } from "@/lib/session";
 import { CALL_HOSTS } from "@/lib/config";
 import { db, serial } from "@/lib/db";
 import { openCounts } from "@/lib/sheet-check";
+import { webinarMatches } from "@/lib/webinar-tags";
 import { Card, DailyChart, Delta, Info, Section } from "./ui";
 import { Tabs } from "./tabs";
 import { DRILL, FunnelDrills } from "./drills";
@@ -178,6 +179,8 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   }
   // Open differences with Jay's sheet (sheet-check.ts), for the header's badge. A failure here never takes the page down.
   const sheetOpen = await serial(() => openCounts(db())).catch(() => null);
+  // Webinar attendees since Dec 1 who could not be matched to a registrant, so get no attended tag (webinar-tags.ts). Never fatal.
+  const webinarUnmatched = await serial(() => webinarMatches(db())).then((w) => w.matches.filter((m) => !m.contact_id), () => null);
   const { totals, funnel, sessions, sync, lastOk, pTotals, pFunnel, pSessions, weekSessions, thisWeekPeople, lastWeekPeople, lastWeekAsOf, targets: t, ads, days: dayRows, buyers, ltv, pLtv, funnelPeople } = data;
   const pc = countPartials(funnelPeople.people, from, to, funnelPeople.adDays, laDay);
   const ppc = countPartials(funnelPeople.people, prevFrom, from, funnelPeople.adDays, laDay);
@@ -240,6 +243,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   if (!metaOn) warnings.push(`Meta isn't connected: ad spend, clicks, CPC and outbound CTR come from the team's tracker (FB Stats), and Results by ad has no spend per ad yet.`);
   if (adStale) warnings.push(`The tracker has no ad spend after ${shortDay(adStale)}, so spend for later days is missing and costs after that date aren't shown.`);
   if (fromTracker) warnings.push(`${fromTracker} of ${withAtt.length} webinars in this period take attendance from the team's tracker (typed in), not Zoom. Stayed to pitch and attendee → buyer count Zoom webinars only (from Nov 12).`);
+  if (webinarUnmatched?.length) warnings.push(`${num(webinarUnmatched.length)} webinar attendee${webinarUnmatched.length === 1 ? "" : "s"} since Dec 1 couldn't be matched to a registrant (Zoom gives a display name, no email), so ${webinarUnmatched.length === 1 ? "doesn't" : "don't"} get the "attended" tag in GHL: ${webinarUnmatched.slice(0, 12).map((m) => m.name ?? "(no name)").join(", ")}${webinarUnmatched.length > 12 ? ", …" : ""}. Only an exact full name of one registrant of that session is matched.`);
   if (onbUnknown) warnings.push(`${num(onbUnknown)} welcome call${onbUnknown === 1 ? " has" : "s have"} no result yet: not held yet, or no Zoom meeting matched to the booking and no Fathom review on its Sales Call. The show rate leaves ${onbUnknown === 1 ? "it" : "them"} out.`);
   if (funnelPeople.bookingsIncomplete) warnings.push(`Partials are too high for now: ${funnelPeople.bookingsIncomplete} (the hourly sync finishes this within a few hours), so some people who booked still count as partials.`);
   warnings.push("Churn needs Kajabi, which isn't connected. LTV is the cash a high-ticket buyer has paid so far (Whop, and Shop Pay from the Sales Calls); it will rise as payment plans and financing pay out.");
