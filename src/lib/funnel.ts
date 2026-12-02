@@ -11,8 +11,6 @@ export type WelcomeCall = {
   name: string | null;
   start_at: Date;
   attended: boolean | null;      // GHL's showed / no-show mark, else the Sales Call, else Zoom; null = unknown
-  /** GHL's own status (showed, noshow, confirmed, …): the show rate reads only this (welcome-status.ts fills it in). */
-  ghl_status: string | null;
   host_user_id: string | null;
   /** The first high-ticket purchase paid on or after this call, by anyone's call (informational: which calls closed). */
   bought_group: string | null;
@@ -58,11 +56,6 @@ export type PeriodFunnel = {
   onb_booked: number;
   onb_attended: number;
   onb_unknown: number;
-  /** The show rate, from GHL's status only: people marked showed, and people with a showed or no-show mark. */
-  onb_ghl_showed: number;
-  onb_ghl_marked: number;
-  /** People with a call already held (started before `now`) that GHL still has as confirmed: not in the show rate yet. */
-  onb_ghl_unmarked: number;
   ht_buyers: number;
   ht_after_onb_attended: number;
   ht_cash: number;
@@ -76,15 +69,11 @@ const distinct = (keys: Array<string | null>) => new Set(keys.filter((k): k is s
 const cents = (n: number) => Math.round(n * 100) / 100;
 
 /** Every number of the section from its rows. */
-export function funnelFromRows({ calls, purchases, payments }: FunnelRows, now = new Date()): PeriodFunnel {
-  const marked = calls.filter((c) => c.ghl_status === "showed" || c.ghl_status === "noshow");
+export function funnelFromRows({ calls, purchases, payments }: FunnelRows): PeriodFunnel {
   return {
     onb_booked: distinct(calls.map((c) => c.email_key)),
     onb_attended: attendedPeople(calls).length,
     onb_unknown: distinct(calls.filter((c) => c.attended === null).map((c) => c.email_key)),
-    onb_ghl_showed: distinct(marked.filter((c) => c.ghl_status === "showed").map((c) => c.email_key)),
-    onb_ghl_marked: distinct(marked.map((c) => c.email_key)),
-    onb_ghl_unmarked: distinct(calls.filter((c) => c.ghl_status === "confirmed" && c.start_at < now).map((c) => c.email_key)),
     ht_buyers: distinct(purchases.map((p) => p.email_key)),
     ht_after_onb_attended: buyersFromCalls(purchases).length,
     ht_cash: cents(payments.reduce((a, p) => a + p.net_usd, 0)),

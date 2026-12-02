@@ -24,6 +24,13 @@ export const isProspect = (a: { name: string | null; email: string | null }, isT
  */
 export const HELD_MINUTES = 5;
 
+/**
+ * A Zoom meeting belongs to a booking when it is on the booking's meeting link and starts within this long of the booked time,
+ * nearest first. 3 hours, the engine's rule (D365). It was 1 hour until 2026-12-02: Nick opened Luis Moreno's Dec 1 call 61 minutes
+ * after the booked start, so that no-show was never seen.
+ */
+export const CALL_MATCH_MS = 3 * 60 * 60_000;
+
 export type CallMeeting = { attendees: Array<{ name: string | null; email: string | null; minutes: number | string | null }> };
 
 /**

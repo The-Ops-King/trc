@@ -15,6 +15,7 @@ import { isTestOrTeam } from "./people";
 import { reconcilePartialTags, summarize } from "./partial-tags";
 import { rebuildDirty, setCallAttendance } from "./zoom-webhook";
 import { reconcileWelcomeStatus, summarizeStatus } from "./welcome-status";
+import { CALL_MATCH_MS } from "./call-attendance";
 import { checkSyncHealth } from "./sync-health";
 import { runSheetCheck } from "./sheet-check";
 
@@ -22,7 +23,6 @@ const DAY = 86_400_000;
 /** Webinar start can drift from the advertised time; match Zoom instances within this window. */
 const WEBINAR_MATCH_BEFORE_MS = 30 * 60_000;
 const WEBINAR_MATCH_AFTER_MS = 90 * 60_000;
-const CALL_MATCH_MS = 60 * 60_000;
 
 type Result = { ok: boolean; skipped?: string; detail?: Record<string, unknown>; error?: string };
 type Ctx = { sql: postgres.Sql; deadline: number };
