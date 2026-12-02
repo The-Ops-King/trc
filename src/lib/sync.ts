@@ -15,6 +15,7 @@ import { isTestOrTeam } from "./people";
 import { reconcilePartialTags, summarize } from "./partial-tags";
 import { rebuildDirty, setCallAttendance } from "./zoom-webhook";
 import { reconcileWelcomeStatus, summarizeStatus } from "./welcome-status";
+import { reconcileWebinarTags, summarizeWebinarTags } from "./webinar-tags";
 import { CALL_MATCH_MS } from "./call-attendance";
 import { checkSyncHealth } from "./sync-health";
 import { runSheetCheck } from "./sheet-check";
@@ -569,6 +570,14 @@ export async function runSync(trigger: "cron" | "hourly" | "manual", budgetMs = 
     const error = plan.aborted ? `not run: ${plan.aborted}`
       : failed.length ? `${failed.length} status write${failed.length === 1 ? "" : "s"} failed, e.g. ${failed[0]!.appointment_id}: ${failed[0]!.error}` : undefined;
     return { ok: !plan.aborted && !failed.length, ...(error ? { error } : {}), detail: summarizeStatus(plan) };
+  });
+  // GHL's "attended" / "stayed till pitch" tags on webinar attendees matched by name (webinar-tags.ts). After the Zoom rebuild. Writes
+  // only with WEBINAR_TAGS=live; otherwise a dry run that lists what it would add and who it could not match.
+  await step("webinar_tags", g, async () => {
+    const plan = await reconcileWebinarTags(sql, g!, { live: process.env.WEBINAR_TAGS?.trim() === "live", maxWrites: 200, deadline: c.deadline });
+    const failed = plan.failed ?? [];
+    const error = failed.length ? `${failed.length} tag write${failed.length === 1 ? "" : "s"} failed, e.g. ${failed[0]!.contactId}: ${failed[0]!.error}` : undefined;
+    return { ok: !failed.length, ...(error ? { error } : {}), detail: summarizeWebinarTags(plan) };
   });
   await step("partial_tags", g, async () => {
     const plan = await reconcilePartialTags(sql, g!, { live: process.env.PARTIAL_TAGS?.trim() === "live", deadline: c.deadline });
