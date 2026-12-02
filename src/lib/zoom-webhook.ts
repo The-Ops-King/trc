@@ -2,7 +2,7 @@ import "server-only";
 import type postgres from "postgres";
 import { EXTRA_TEAM_EMAILS, PITCH_MINUTE, SALES_TRACKER, WEBINAR_ZOOM_IDS } from "./config";
 import { isTestOrTeam } from "./people";
-import { callShowed, isBot } from "./call-attendance";
+import { CALL_MATCH_MS, callShowed, isBot } from "./call-attendance";
 export { eventRow, urlValidationAnswer, zoomSignatureOk } from "./zoom-webhook-core";
 
 // Turning stored Zoom joined/left events into attendance per instance (the webhook itself is in zoom-webhook-core.ts).
@@ -40,7 +40,7 @@ export async function setCallAttendance(sql: postgres.Sql | postgres.Transaction
 }
 
 /** Webinar start can drift from the advertised time: a Zoom instance belongs to the session starting within this window. */
-const MATCH_BEFORE_MS = 30 * 60_000, MATCH_AFTER_MS = 90 * 60_000, CALL_MATCH_MS = 60 * 60_000;
+const MATCH_BEFORE_MS = 30 * 60_000, MATCH_AFTER_MS = 90 * 60_000;
 
 /**
  * Rebuild one instance's attendance from its stored events: each person's first join, last leave and minutes in the room
