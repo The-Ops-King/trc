@@ -2,14 +2,15 @@
 // GHL"; he chose "Auto-fill from Zoom, hosts fix"). GHL's appointment status is the one record of whether a welcome call happened, and
 // the show rate reads only it. Nobody marked it after Sep 3, so the dashboard marks it from what it knows: the call's Sales Call
 // (the engine's Fathom review or the closer's end of day: showed, a disposition, or no_show for this slot), else Zoom (a prospect
-// stayed 5 minutes = showed; only the team and note-taker bots = no-show; call-attendance.ts). A call with neither is left for a
-// person and counted on the dashboard as not marked.
+// stayed 5 minutes = showed; only the team and note-taker bots = no-show; call-attendance.ts), else no Zoom meeting opened at all =
+// no-show (2026-12-03, Tyler: "no-show means they scheduled a call, and didn't show up"). The rule is the show rate's: this reads
+// onboarding_attribution. A call with no evidence is left for a person.
 //
 // Only ever confirmed → showed / noshow, never over a status someone set, and each booking at most once (trc.welcome_status_writes),
 // so a host's correction in GHL always stands. Writes only when WELCOME_STATUS=live; otherwise a dry run that lists what it would mark.
 import type postgres from "postgres";
 import * as ghl from "./ghl";
-import { markFor } from "./welcome-status-core";
+import { markFor, type Evidence } from "./welcome-status-core";
 export { markFor };
 
 /** Only calls from this day on are marked (Pacific). Calls before it have no Zoom record (the webhook started Nov 11). */
@@ -17,7 +18,7 @@ export const WELCOME_STATUS_FROM = new Date("2026-11-01T07:00:00Z");   // 2026-1
 /** A call is marked this long after its start: the meeting has ended and Zoom's events have been rebuilt. */
 export const SETTLE_HOURS = 3;
 
-export type StatusMark = { appointment_id: string; start_at: Date; email: string | null; status: "showed" | "noshow"; evidence: "sales_call" | "zoom" };
+export type StatusMark = { appointment_id: string; start_at: Date; email: string | null; status: "showed" | "noshow"; evidence: Evidence };
 export type StatusPlan = {
   mode: "dry-run" | "live";
   aborted?: string;
@@ -36,19 +37,15 @@ export async function reconcileWelcomeStatus(sql: postgres.Sql, creds: ghl.GhlCr
     select (select (cursor->>'backfilled')::boolean from trc.sync_state where source = 'ghl_appointments') as appts_done`;
   if (!state?.appts_done) return { mode, aborted: "the calendars have not been read in full yet", unmarked: 0, toMark: [], noEvidence: 0 };
 
-  // the same Sales Call rule as onboarding_attribution (migration 010), without GHL's own mark, which is what this fills in
-  const rows = await sql<Array<{ id: string; start_at: Date; email: string | null; sc_showed: boolean | null; sc_no_show: boolean | null; zoom_attended: boolean | null }>>`
-    select a.id, a.start_at, lower(a.email) as email, sc.showed as sc_showed, sc.no_show as sc_no_show, a.zoom_attended
-    from trc.appointments a
-    left join lateral (
-      select bool_or(s.outcome = 'showed' or s.disposition is not null) as showed,
-             bool_or(s.outcome = 'no_show' and s.slot_at = a.start_at) as no_show
-      from trc.sales_calls s where s.appointment_id = a.id
-    ) sc on true
-    where a.kind = 'onboarding' and a.appointment_status = 'confirmed'
-      and a.start_at >= ${WELCOME_STATUS_FROM} and a.start_at < now() - make_interval(hours => ${SETTLE_HOURS})
-      and not exists (select 1 from trc.welcome_status_writes w where w.appointment_id = a.id)
-    order by a.start_at`;
+  // the show rate's own rule (onboarding_attribution.attended / attended_by, migrations 017-018), read from the view so the two can't
+  // differ; GHL's own mark is excluded by the "confirmed" filter, since that is what this fills in
+  const rows = await sql<Array<{ id: string; start_at: Date; email: string | null; attended: boolean | null; attended_by: string | null }>>`
+    select x.id, x.start_at, x.email_key as email, x.attended, x.attended_by
+    from trc.onboarding_attribution x
+    where x.appointment_status = 'confirmed'
+      and x.start_at >= ${WELCOME_STATUS_FROM} and x.start_at < now() - make_interval(hours => ${SETTLE_HOURS})
+      and not exists (select 1 from trc.welcome_status_writes w where w.appointment_id = x.id)
+    order by x.start_at`;
   const toMark: StatusMark[] = rows.flatMap((r) => {
     const m = markFor(r);
     return m ? [{ appointment_id: r.id, start_at: r.start_at, email: r.email, ...m }] : [];
