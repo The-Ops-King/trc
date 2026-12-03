@@ -60,6 +60,8 @@ export type SalesCallRow = {
   outcome: string | null; disposition: string | null; objection: string | null; call_type: string | null; package: string | null;
   pitched: string | null; cash_collected: number | null; contract_value: number | null; payment_terms: string | null;
   recording_url: string | null; duration_min: number | null; next_step_date: string | null; created_at: Date | null; updated_at: Date | null;
+  /** The prospect's own words (fields added 2026-12-03): the main objection, and what they want most. */
+  objection_words?: string | null; want_most?: string | null;
 };
 
 const text = (v: unknown): string | null => {
@@ -77,6 +79,13 @@ const money = (v: unknown): number | null => {
 };
 const date = (v: unknown): Date | null => { const s = text(v); if (!s) return null; const d = new Date(s); return Number.isNaN(d.getTime()) ? null : d; };
 
+/** A large-text field as written, line breaks kept; null when blank. */
+const longText = (v: unknown): string | null => {
+  if (v === null || v === undefined) return null;
+  const s = String(Array.isArray(v) ? v.join("\n") : v).replace(/\r\n?/g, "\n").trim();
+  return s ? s : null;
+};
+
 /** One GHL record as a stored row. */
 export function salesCallRow(r: ObjectRecord): SalesCallRow {
   const p = r.properties ?? {};
@@ -89,6 +98,7 @@ export function salesCallRow(r: ObjectRecord): SalesCallRow {
     cash_collected: money(p.cash_collected), contract_value: money(p.contract_value), payment_terms: text(p.payment_terms),
     recording_url: text(p.recording_url), duration_min: money(p.duration_min), next_step_date: text(p.next_step_date)?.slice(0, 10) ?? null,
     created_at: date(r.createdAt), updated_at: date(r.updatedAt),
+    objection_words: longText(p.objection_words), want_most: longText(p.want_most),
   };
 }
 

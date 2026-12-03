@@ -268,3 +268,9 @@ dialog.drill::backdrop { background: rgba(29, 25, 19, 0.45); }
 .drill-body tfoot td { font-weight: 600; border-top: 1px solid var(--border); border-bottom: none; background: var(--surface-2); }
 .drill-body tfoot td:first-child { background: var(--surface-2); }
 @media (max-width: 640px) { dialog.drill { max-height: calc(100vh - 16px); width: calc(100vw - 16px); } .drill-head, .drill-body { padding-left: 12px; padding-right: 12px; } }
+
+/* Their words (2026-12-03): one card per call, the prospect's quotes */
+.words-list { display: grid; gap: 10px; }
+.card.words header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
+.card.words .eyebrow { font-family: var(--sans); font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); margin-top: 6px; }
+.card.words blockquote { margin: 4px 0 0; padding: 2px 0 2px 12px; border-left: 3px solid var(--gold-fill); white-space: pre-wrap; overflow-wrap: anywhere; }
