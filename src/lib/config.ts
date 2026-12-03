@@ -17,11 +17,13 @@ export const EXTRA_TEAM_EMAILS: ReadonlyArray<string> = ["tiffrose1111@gmail.com
 
 /**
  * Who hosts calls, by GHL user id, for the dashboard's host toggle (Tyler, 2026-11-16: Nick's numbers on their own, Tiffany's on
- * hers, or both). A booking with no host (made before the round robin assigned anyone) counts under "All" only.
+ * hers, or both). A booking with no host (made before the round robin assigned anyone) counts under "All" only. A new closer is one
+ * more entry here (their GHL user id); the toggle and their numbers follow.
  */
 export const CALL_HOSTS: ReadonlyArray<{ key: string; name: string; ghlUserId: string }> = [
   { key: "nick", name: "Nick", ghlUserId: "H8UbUee6hajfvonGAHOS" },
   { key: "tiffany", name: "Tiffany", ghlUserId: "mnOeNUNPmTiuwZSH890N" },
+  { key: "daniel", name: "Daniel", ghlUserId: "GIVtc6kZTyR1yriH6KNe" }, // Daniel Reidy, closer from 2026-11-28
 ];
 
 /** GHL forms whose submissions are webinar registrations. */
@@ -47,6 +49,7 @@ export const CALENDARS: ReadonlyArray<{ id: string; name: string; kind: Calendar
   { id: "3gEXPQqCm2HLzC3FikYL", name: "Reschedule Leap Welcome Calls", kind: "onboarding" },
   // Nick's own welcome call calendar; left out by mistake until 2026-11-30 (db/migrations/010)
   { id: "klCwMLcf8vWsWTMOJyL6", name: "Leap Welcome Call - Nick", kind: "onboarding" },
+  { id: "5MeZEY27oEjbwfR7yEnL", name: "Leap Welcome Call - Daniel", kind: "onboarding" }, // Daniel's own, made 2026-12-01
   { id: "8kPJriAVj2KqMyWqamjZ", name: "Ignite 1-on-1 Meeting", kind: "sales" },
   { id: "fPSfnzEuQACl09MVcy3I", name: "Game Changer Call", kind: "sales" },
 ];
@@ -93,13 +96,13 @@ export const DISPLAY_TZ = "America/Los_Angeles";
  * The sales tracker tab (Tyler, 2026-11-20). Its calls are the GHL "TRC Sales Call" records the engine writes, for the closers
  * listed here. Tiffany was left out at first ("Tiffany's calls don't get a sales call record, or maybe they get a record, but are
  * excluded from the rest"); since Nick came off the roster she takes the calls, so she is counted too (Tyler, 2026-11-29: "We need
- * to update the dashboard to include her"). The page's closer toggle shows both, or one of them, by these keys (CALL_HOSTS). `calendars` are the calendars Nick is on ("any calendar
+ * to update the dashboard to include her"); Daniel joins as a closer from 2026-11-28 with his own calendar. The page's closer toggle shows both, or one of them, by these keys (CALL_HOSTS). `calendars` are the calendars Nick is on ("any calendar
  * that Nick is on is a sales call"), written in rather than read from GHL's team list so that taking Nick off a calendar later does
  * not take his past calls out of the numbers. A Sales Call whose appointment is on another calendar is listed on the data check.
  */
 export const SALES_TRACKER = {
   object: "custom_objects.trc_sales_call",
-  closers: ["nick", "tiffany"] as ReadonlyArray<string>,
+  closers: ["nick", "tiffany", "daniel"] as ReadonlyArray<string>,
   /** Whop product name → Sales Call package key, read in order (the bundles before their parts); the engine's eod.package_from_product says the same. */
   packageFromProduct: [
     [/4M Mastermind \+ 6 Month Ignite/i, "4m_6mo_ignite"],
@@ -111,5 +114,6 @@ export const SALES_TRACKER = {
   calendars: [
     { id: "7ZrKZZSaU9VvDxZ5X1h6", name: "Leap Welcome Calls" },
     { id: "klCwMLcf8vWsWTMOJyL6", name: "Leap Welcome Call - Nick" },
+    { id: "5MeZEY27oEjbwfR7yEnL", name: "Leap Welcome Call - Daniel" }, // Daniel Reidy, closer from 2026-11-28
   ] as ReadonlyArray<{ id: string; name: string }>,
 } as const;

@@ -146,7 +146,7 @@ test("sales tracker: bookings with no Sales Call count only with the toggle; a c
 });
 
 test("sales tracker: Nick and Tiffany are both on the tracker; the toggle narrows it to one", () => {
-  assert.deepEqual([...SALES_TRACKER.closers], ["nick", "tiffany"]);
+  assert.deepEqual([...SALES_TRACKER.closers], ["nick", "tiffany", "daniel"]);
   const base = rows.find((r: { closer: string | null; slot_at: Date | null }) => r.closer === "nick" && r.slot_at)!;
   const tiff = { ...base, id: "t1", appointment_id: "t1", contact_id: "tc1", closer: "tiffany", outcome: "showed", disposition: "closed_won",
     cash_collected: 9997, contract_value: 9997, payment_terms: "Shop Pay, paid in full" };

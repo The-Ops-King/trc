@@ -3,7 +3,7 @@
 // loads rows, this file decides what each call was and every number, so the rules are tested in one place (sales-tracker.test.ts).
 //
 // Rules (Tyler, 2026-11-20):
-// - The tracker's closers only (SALES_TRACKER.closers: Nick and Tiffany), both or one of them as the page's toggle says. A record
+// - The tracker's closers only (SALES_TRACKER.closers: Nick, Tiffany and Daniel), both or one of them as the page's toggle says. A record
 //   for any other closer is left out of every number.
 // - One call per slot. A slot the engine marked "rescheduled" is not a call, unless something shows the call happened on it
 //   (a recording, a call length, an objection, a disposition): then it is a call that showed and was moved afterwards.
