@@ -2,13 +2,17 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { markFor } from "./welcome-status-core.ts";
 
-test("welcome status: the Sales Call decides first, then Zoom, else nothing is written", () => {
-  // the Fathom review / end of day said showed, though Zoom saw no prospect (held on another link): showed
-  assert.deepEqual(markFor({ sc_showed: true, sc_no_show: null, zoom_attended: false }), { status: "showed", evidence: "sales_call" });
-  assert.deepEqual(markFor({ sc_showed: false, sc_no_show: true, zoom_attended: null }), { status: "noshow", evidence: "sales_call" });
-  // no Sales Call result: Zoom
-  assert.deepEqual(markFor({ sc_showed: null, sc_no_show: null, zoom_attended: true }), { status: "showed", evidence: "zoom" });
-  assert.deepEqual(markFor({ sc_showed: false, sc_no_show: false, zoom_attended: false }), { status: "noshow", evidence: "zoom" });
-  // neither: left "confirmed" for a person (a missing recording is not a no-show, D365)
-  assert.equal(markFor({ sc_showed: null, sc_no_show: null, zoom_attended: null }), null);
+test("welcome status: GHL gets the show rate's own verdict, with the evidence behind it", () => {
+  assert.deepEqual(markFor({ attended: true, attended_by: "sales_call" }), { status: "showed", evidence: "sales_call" });
+  assert.deepEqual(markFor({ attended: false, attended_by: "sales_call" }), { status: "noshow", evidence: "sales_call" });
+  assert.deepEqual(markFor({ attended: true, attended_by: "zoom" }), { status: "showed", evidence: "zoom" });
+  assert.deepEqual(markFor({ attended: false, attended_by: "zoom" }), { status: "noshow", evidence: "zoom" });
+  // 2026-12-03: nobody opened the Zoom room at all is a no-show too (migration 017)
+  assert.deepEqual(markFor({ attended: false, attended_by: "no_meeting" }), { status: "noshow", evidence: "no_meeting" });
+});
+
+test("welcome status: nothing is written when nothing says either way, or GHL already holds a mark", () => {
+  assert.equal(markFor({ attended: null, attended_by: null }), null);
+  assert.equal(markFor({ attended: true, attended_by: "ghl" }), null);
+  assert.equal(markFor({ attended: false, attended_by: "something new" }), null);
 });

@@ -177,6 +177,10 @@ test("a welcome call with no Zoom meeting at all is a no-show; moved, too early,
       await tx`insert into trc.zoom_events (event, zoom_type, zoom_id, instance_uuid, participant_key, at, received_at) values
         ('meeting.ended', 'meeting', '0', 'u0', '', now(), now())`;
       assert.deepEqual(await attended(), { n1: false, n2: null, n3: null, n4: null, n5: null, n6: null, n7: true, n8: true, n9: true });
+      // and what decided each (migration 018: the GHL marks read this)
+      const by = Object.fromEntries((await tx<{ id: string; attended_by: string | null }[]>`
+        select id, attended_by from trc.onboarding_attribution where id like 'n%' order by id`).map((r) => [r.id, r.attended_by]));
+      assert.deepEqual(by, { n1: "no_meeting", n2: null, n3: null, n4: null, n5: null, n6: null, n7: "sales_call", n8: "zoom", n9: "ghl" });
       throw new Rollback();
     }).catch((e) => { if (!(e instanceof Rollback)) throw e; });
   } finally {
