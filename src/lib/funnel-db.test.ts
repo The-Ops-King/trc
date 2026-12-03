@@ -143,3 +143,43 @@ test("popup rows count to exactly what the cards counted before, every window an
 });
 
 class Rollback extends Error {}
+
+// 2026-12-03 (Tyler: "no-show means they scheduled a call, and didn't show up to the call"): a past Zoom welcome call nobody opened a
+// meeting for, with no Sales Call result, is a no-show (db/migrations/017). Each other case keeps saying nothing.
+test("a welcome call with no Zoom meeting at all is a no-show; moved, too early, too recent or unseen calls say nothing", { skip: !url && "TEST_DATABASE_URL not set" }, async () => {
+  const sql = postgres(url!, { max: 1, onnotice: () => {} });
+  try {
+    await sql.begin(async (tx) => {
+      const zoom = (id: string) => `https://us02web.zoom.us/j/${id}?pwd=x`;
+      const recent = new Date(Date.now() - 60 * 60_000);   // 1 hour ago: the host can still open the room
+      await tx`insert into trc.appointments (id, calendar_id, kind, contact_id, email, start_at, appointment_status, meeting_url, zoom_attended) values
+        ('n1', 'c', 'onboarding', 'k1', 'n1@x.com', '2026-11-20T19:00Z', 'confirmed', ${zoom("1")}, null),   -- nobody opened it
+        ('n2', 'c', 'onboarding', 'k2', 'n2@x.com', '2026-11-20T19:00Z', 'confirmed', ${zoom("2")}, null),   -- prospect came briefly
+        ('n3', 'c', 'onboarding', 'k3', 'n3@x.com', '2026-11-20T19:00Z', 'confirmed', ${zoom("3")}, null),   -- moved before the call
+        ('n4', 'c', 'onboarding', 'k4', 'n4@x.com', '2026-11-05T19:00Z', 'confirmed', ${zoom("4")}, null),   -- before the webhook
+        ('n5', 'c', 'onboarding', 'k5', 'n5@x.com', ${recent}, 'confirmed', ${zoom("5")}, null),                -- too recent
+        ('n6', 'c', 'onboarding', 'k6', 'n6@x.com', '2026-11-20T19:00Z', 'confirmed', 'tel:+15555550100', null), -- not Zoom
+        ('n7', 'c', 'onboarding', 'k7', 'n7@x.com', '2026-11-20T19:00Z', 'confirmed', ${zoom("7")}, null),   -- Sales Call says held
+        ('n8', 'c', 'onboarding', 'k8', 'n8@x.com', '2026-11-20T19:00Z', 'confirmed', ${zoom("8")}, true),   -- Zoom says showed
+        ('n9', 'c', 'onboarding', 'k9', 'n9@x.com', '2026-11-20T19:00Z', 'showed', ${zoom("9")}, null)        -- GHL says showed`;
+      await tx`insert into trc.zoom_instances (uuid, zoom_id, zoom_type, kind, start_at, appointment_id) values
+        ('u2', '2', 'meeting', 'onboarding', '2026-11-20T19:02Z', 'n2')`;
+      await tx`insert into trc.sales_calls (id, external_id, appointment_id, contact_id, slot_at, outcome, disposition) values
+        ('m3', 'n3', 'n3', 'k3', '2026-11-20T19:00Z', 'rescheduled', null),
+        ('m7', 'n7', 'n7', 'k7', '2026-11-20T19:00Z', 'scheduled', 'follow_up')`;
+      const attended = async () => Object.fromEntries((await tx<{ id: string; attended: boolean | null }[]>`
+        select id, attended from trc.onboarding_attribution where id like 'n%' order by id`).map((r) => [r.id, r.attended]));
+
+      // the Zoom webhook has said nothing since: nothing can be concluded
+      await tx`delete from trc.zoom_events`;
+      assert.equal((await attended()).n1, null);
+
+      await tx`insert into trc.zoom_events (event, zoom_type, zoom_id, instance_uuid, participant_key, at, received_at) values
+        ('meeting.ended', 'meeting', '0', 'u0', '', now(), now())`;
+      assert.deepEqual(await attended(), { n1: false, n2: null, n3: null, n4: null, n5: null, n6: null, n7: true, n8: true, n9: true });
+      throw new Rollback();
+    }).catch((e) => { if (!(e instanceof Rollback)) throw e; });
+  } finally {
+    await sql.end();
+  }
+});
