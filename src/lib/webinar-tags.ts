@@ -18,6 +18,7 @@ export type WebinarTagPlan = {
   toAdd: Array<{ contactId: string; tag: string }>;
   added?: number;
   failed?: Array<{ contactId: string; tag: string; error: string }>;
+  gone?: string[];               // contacts GHL no longer has (deleted or merged): nothing to tag, not a failure
   left?: number;
 };
 
@@ -54,18 +55,25 @@ export async function reconcileWebinarTags(sql: postgres.Sql, creds: ghl.GhlCred
   const cap = opts.maxWrites ?? Infinity;
   let added = 0, done = 0;
   const failed: NonNullable<WebinarTagPlan["failed"]> = [];
+  const gone: string[] = [];
   for (const w of toAdd) {
     if (done >= cap || (opts.deadline && Date.now() > opts.deadline)) break;
     done++;
     try { await ghl.addTags(creds, w.contactId, [w.tag]); added++; }
-    catch (err) { failed.push({ ...w, error: err instanceof Error ? err.message.slice(0, 160) : String(err) }); }
+    catch (err) {
+      // A contact deleted or merged in GHL since it registered refuses every tag write (7fpJPMTTa5ZBxYQKcFLp, 2026-12-07). As in
+      // partial-tags.ts: asked again rather than read from the error's wording, and when GHL confirms it has no such contact there
+      // is nothing to tag.
+      if (await ghl.getContact(creds, w.contactId).then((k) => k === null, () => false)) { gone.push(w.contactId); continue; }
+      failed.push({ ...w, error: err instanceof Error ? err.message.slice(0, 160) : String(err) });
+    }
   }
-  return { ...plan, added, failed, left: toAdd.length - done };
+  return { ...plan, added, failed, gone, left: toAdd.length - done };
 }
 
 /** The plan for the sync log. */
 export const summarizeWebinarTags = (p: WebinarTagPlan) => ({
-  ...p, toAdd: p.toAdd.length, unmatched: p.unmatched.length,
+  ...p, toAdd: p.toAdd.length, unmatched: p.unmatched.length, gone: p.gone?.length ?? 0, sampleGone: (p.gone ?? []).slice(0, 5),
   sampleAdd: p.toAdd.slice(0, 20),
   sampleUnmatched: p.unmatched.slice(0, 20).map((m) => `${m.session_at.toISOString().slice(0, 10)} ${m.name ?? "(no name)"}: ${m.why}`),
   failures: (p.failed ?? []).slice(0, 5),
