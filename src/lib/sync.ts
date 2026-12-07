@@ -16,6 +16,7 @@ import { reconcilePartialTags, summarize } from "./partial-tags";
 import { rebuildDirty } from "./zoom-webhook";
 import { refreshWebinarMatches } from "./webinar-match";
 import { reportEvents, zoomMeetingId } from "./zoom-report";
+import { readZoomEvents } from "./zoom-ghl";
 import { reconcileWelcomeStatus, summarizeStatus } from "./welcome-status";
 import { reconcileWebinarTags, summarizeWebinarTags } from "./webinar-tags";
 import { CALL_MATCH_MS } from "./call-attendance";
@@ -467,6 +468,26 @@ async function syncTargets(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
   return { ok: true, detail: { targets: Object.fromEntries(rows.map((r) => [r.name, r.value])) } };
 }
 
+// ---------------------------------------------------------------------------
+// Zoom events kept in GHL (zoom-ghl.ts), into this store's trc.zoom_events, where the rebuild (the next step) reads them. GHL lists
+// records newest first, so after the first full read each run reads back only to the newest record it saw, less a margin for a
+// record GHL indexes late. The same event twice is one row (the unique index).
+// ---------------------------------------------------------------------------
+
+const ZOOM_GHL_MARGIN_MS = 60 * 60_000;
+
+async function syncZoomFromGhl(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
+  const cursor = await getCursor<{ newestMs?: number }>(c.sql, "zoom_ghl");
+  const sinceMs = cursor?.newestMs ? cursor.newestMs - ZOOM_GHL_MARGIN_MS : undefined;
+  const got = await readZoomEvents(creds, { sinceMs });
+  let inserted = 0;
+  for (let i = 0; i < got.rows.length; i += 500) {
+    inserted += (await c.sql`insert into trc.zoom_events ${c.sql(got.rows.slice(i, i + 500))} on conflict (event, instance_uuid, participant_key, at) do nothing`).count;
+  }
+  if (got.newestMs !== null) await setCursor(c.sql, "zoom_ghl", { newestMs: Math.max(got.newestMs, cursor?.newestMs ?? 0) });
+  return { ok: true, detail: { full: sinceMs === undefined, pages: got.pages, records: got.records, notEvents: got.skipped, inserted } };
+}
+
 export type SyncTrigger = "cron" | "hourly" | "manual" | "shadow";
 
 /**
@@ -474,7 +495,7 @@ export type SyncTrigger = "cron" | "hourly" | "manual" | "shadow";
  * reads every source and plans every write-back, but writes nothing to GHL and posts nothing to Slack: the shadow run, which must not
  * do twice what the live sync does.
  */
-export async function runSync(trigger: SyncTrigger, budgetMs = 270_000, opts: { writes?: boolean } = {}): Promise<{ ok: boolean; results: Record<string, Result>; skipped?: string }> {
+export async function runSync(trigger: SyncTrigger, budgetMs = 270_000, opts: { writes?: boolean; zoomEventsFromGhl?: boolean } = {}): Promise<{ ok: boolean; results: Record<string, Result>; skipped?: string }> {
   const writes = opts.writes ?? true;
   const sql = db();
   const c: Ctx = { sql, deadline: Date.now() + budgetMs };
@@ -510,6 +531,8 @@ export async function runSync(trigger: SyncTrigger, budgetMs = 270_000, opts: { 
   await step("tracker_sheet", TRACKER_SHEET_ID, () => syncTrackerSheet(c, TRACKER_SHEET_ID));
   // Zoom runs last: it matches against registrations and appointments synced above.
   await step("zoom", z, () => syncZoom(c, z!));
+  // Without a database of its own (memory mode) the webhook's events are in GHL; on Supabase the webhook writes them here itself.
+  if (opts.zoomEventsFromGhl) await step("zoom_ghl", g, () => syncZoomFromGhl(c, g!));
   // Attendance from the Zoom webhook's events: any meeting with events no rebuild has read yet (matches need the registrations and
   // appointments synced above).
   await step("zoom_webhook_rebuild", true, async () => ({ ok: true, detail: await rebuildDirty(sql, 200) }));

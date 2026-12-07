@@ -47,7 +47,7 @@ export function eventRow(body: ZoomPayload) {
   if (!key || !at) return null;
   return {
     event: body.event,
-    zoom_type: body.event.startsWith("webinar") ? "webinar" : "meeting",
+    zoom_type: body.event.startsWith("webinar") ? ("webinar" as const) : ("meeting" as const),
     zoom_id: String(o.id),
     instance_uuid: o.uuid,
     topic: o.topic ?? null,

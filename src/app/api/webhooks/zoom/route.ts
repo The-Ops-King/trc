@@ -2,6 +2,7 @@ import { after, NextResponse } from "next/server";
 import { db, serial, storeKind } from "@/lib/db";
 import { env } from "@/lib/env";
 import { eventRow, rebuildDirty, urlValidationAnswer, zoomSignatureOk } from "@/lib/zoom-webhook";
+import { saveZoomEvent } from "@/lib/zoom-ghl";
 
 export const maxDuration = 30;
 
@@ -25,13 +26,27 @@ export async function POST(request: Request) {
     return NextResponse.json(await urlValidationAnswer(secret, body.payload.plainToken));
   }
 
-  const row = eventRow(body as Parameters<typeof eventRow>[0]);
-  if (!row) return NextResponse.json({ ok: true, ignored: body.event ?? null });
-  // In memory mode (db.ts) an event has nowhere to be kept: attendance comes from Zoom's reports instead (sync.ts syncZoom, which
-  // needs the Server-to-Server app). Answered so Zoom doesn't retry; the webhook-only app can be deleted once the reports are in.
-  if (storeKind() === "memory") return NextResponse.json({ ok: true, ignored: "attendance is read from Zoom's reports" });
+  const parsed = eventRow(body as Parameters<typeof eventRow>[0]);
+  if (!parsed) return NextResponse.json({ ok: true, ignored: body.event ?? null });
+  const row = { ...parsed, received_at: new Date() };
+  const g = env.ghl();
+  // Without a database of its own (memory mode) GHL is where the event is kept (zoom-ghl.ts), and the hourly sync reads it from there.
+  // A failed save answers Zoom with an error, so Zoom sends the event again.
+  if (storeKind() === "memory") {
+    if (!g) return NextResponse.json({ error: "GHL is not configured" }, { status: 503 });
+    try {
+      await saveZoomEvent(g, row, 2);
+    } catch (err) {
+      console.error(`[zoom webhook] GHL save failed: ${err instanceof Error ? err.message : String(err)}`);
+      return NextResponse.json({ error: "could not save the event" }, { status: 503 });
+    }
+    return NextResponse.json({ ok: true });
+  }
+  // On Supabase: stored here as before, and in GHL too after the answer, so GHL has every event by the switch (the shadow run copies
+  // any it missed).
   const sql = db();
   await serial(() => sql`insert into trc.zoom_events ${sql(row)} on conflict (event, instance_uuid, participant_key, at) do nothing`);
   after(() => serial(() => rebuildDirty(sql, 5)).catch((err) => console.error(`[zoom webhook] rebuild: ${err instanceof Error ? err.message : String(err)}`)));
+  if (g) after(() => saveZoomEvent(g, row).then(() => {}, (err) => console.error(`[zoom webhook] GHL save failed (the shadow run copies it later): ${err instanceof Error ? err.message : String(err)}`)));
   return NextResponse.json({ ok: true });
 }
