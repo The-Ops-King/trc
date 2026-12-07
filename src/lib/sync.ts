@@ -273,34 +273,54 @@ async function syncWhop(c: Ctx, key: string): Promise<Result> {
 // ---------------------------------------------------------------------------
 // Meta Ads: daily campaign spend
 // ---------------------------------------------------------------------------
-async function syncMeta(c: Ctx, creds: meta.MetaCreds): Promise<Result> {
-  const cursor = await getCursor<{ backfilled?: boolean }>(c.sql, "meta_daily");
-  // Meta keeps revising recent days (attribution, late spend): re-read the last 7.
-  const since = cursor?.backfilled ? ymd(new Date(Date.now() - 7 * DAY)) : BACKFILL_START;
-  const until = ymd(new Date());
-  const ads = await meta.adDaily(creds, since, until);
-  if (ads.length) {
-    await c.sql.begin(async (tx) => {
-      await tx`delete from trc.meta_ad_daily where date between ${since}::date and ${until}::date`;
-      for (let i = 0; i < ads.length; i += 500) {
-        await tx`insert into trc.meta_ad_daily ${tx(ads.slice(i, i + 500).map((d) => ({
-          date: d.date, ad_id: d.adId, campaign_id: d.campaignId, campaign_name: d.campaignName, adset_name: d.adsetName, ad_name: d.adName,
-          spend_usd: d.spend, impressions: d.impressions, link_clicks: d.linkClicks, outbound_clicks: d.outboundClicks,
-        })))}`;
-      }
-    });
-    // campaign totals per day, the table every spend number reads (trc.ad_daily)
-    const byCampaign = new Map<string, { date: string; campaign_id: string; campaign_name: string | null; spend_usd: number; impressions: number; link_clicks: number; outbound_clicks: number; landing_page_views: number }>();
-    for (const d of ads) {
-      const k = `${d.date}|${d.campaignId}`;
-      const r = byCampaign.get(k) ?? { date: d.date, campaign_id: d.campaignId, campaign_name: d.campaignName, spend_usd: 0, impressions: 0, link_clicks: 0, outbound_clicks: 0, landing_page_views: 0 };
-      r.spend_usd += d.spend; r.impressions += d.impressions; r.link_clicks += d.linkClicks; r.outbound_clicks += d.outboundClicks; r.landing_page_views += d.landingPageViews;
-      byCampaign.set(k, r);
+/** Meta's ad rows for [since, until] into trc.meta_ad_daily and their campaign totals into trc.meta_daily, replacing those days. */
+async function writeMetaRange(c: Ctx, since: string, until: string, ads: meta.MetaAdDay[]) {
+  const byCampaign = new Map<string, { date: string; campaign_id: string; campaign_name: string | null; spend_usd: number; impressions: number; link_clicks: number; outbound_clicks: number; landing_page_views: number }>();
+  for (const d of ads) {
+    const k = `${d.date}|${d.campaignId}`;
+    const r = byCampaign.get(k) ?? { date: d.date, campaign_id: d.campaignId, campaign_name: d.campaignName, spend_usd: 0, impressions: 0, link_clicks: 0, outbound_clicks: 0, landing_page_views: 0 };
+    r.spend_usd += d.spend; r.impressions += d.impressions; r.link_clicks += d.linkClicks; r.outbound_clicks += d.outboundClicks; r.landing_page_views += d.landingPageViews;
+    byCampaign.set(k, r);
+  }
+  await c.sql.begin(async (tx) => {
+    await tx`delete from trc.meta_ad_daily where date between ${since}::date and ${until}::date`;
+    for (let i = 0; i < ads.length; i += 500) {
+      await tx`insert into trc.meta_ad_daily ${tx(ads.slice(i, i + 500).map((d) => ({
+        date: d.date, ad_id: d.adId, campaign_id: d.campaignId, campaign_name: d.campaignName, adset_name: d.adsetName, ad_name: d.adName,
+        spend_usd: d.spend, impressions: d.impressions, link_clicks: d.linkClicks, outbound_clicks: d.outboundClicks,
+      })))}`;
     }
-    await c.sql.begin(async (tx) => {
-      await tx`delete from trc.meta_daily where date between ${since}::date and ${until}::date`;
-      await tx`insert into trc.meta_daily ${tx([...byCampaign.values()])}`;
-    });
+    // campaign totals per day, the table every spend number reads (trc.ad_daily)
+    await tx`delete from trc.meta_daily where date between ${since}::date and ${until}::date`;
+    if (byCampaign.size) await tx`insert into trc.meta_daily ${tx([...byCampaign.values()])}`;
+  });
+}
+
+/** Days per Meta request while backfilling: the whole history in one request is refused ("Service temporarily unavailable"). */
+const META_CHUNK_DAYS = 28;
+
+async function syncMeta(c: Ctx, creds: meta.MetaCreds): Promise<Result> {
+  const cursor = await getCursor<{ backfilled?: boolean; through?: string }>(c.sql, "meta_daily");
+  const until = ymd(new Date());
+  let adRows = 0, complete = true;
+  if (cursor?.backfilled) {
+    // Meta keeps revising recent days (attribution, late spend): re-read the last 7.
+    const since = ymd(new Date(Date.now() - 7 * DAY));
+    const ads = await meta.adDaily(creds, since, until);
+    await writeMetaRange(c, since, until, ads);
+    adRows = ads.length;
+  } else {
+    // first read (a new store): the history month by month, carrying on next run from where it got to
+    let from = cursor?.through ? ymd(new Date(Date.parse(`${cursor.through}T00:00:00Z`) + DAY)) : BACKFILL_START;
+    while (from <= until) {
+      if (outOfTime(c)) { complete = false; break; }
+      const to = [ymd(new Date(Date.parse(`${from}T00:00:00Z`) + (META_CHUNK_DAYS - 1) * DAY)), until].sort()[0]!;
+      const ads = await meta.adDaily(creds, from, to);
+      await writeMetaRange(c, from, to, ads);
+      adRows += ads.length;
+      await setCursor(c.sql, "meta_daily", { backfilled: false, through: to });
+      from = ymd(new Date(Date.parse(`${to}T00:00:00Z`) + DAY));
+    }
   }
   // status and thumbnails are nice to have; never fail the spend over them
   let info = 0;
@@ -313,8 +333,8 @@ async function syncMeta(c: Ctx, creds: meta.MetaCreds): Promise<Result> {
     }
     info = rows.length;
   } catch { /* reported as 0 below */ }
-  await setCursor(c.sql, "meta_daily", { backfilled: true });
-  return { ok: true, detail: { adRows: ads.length, adsWithStatus: info, since, until } };
+  if (complete) await setCursor(c.sql, "meta_daily", { backfilled: true });
+  return { ok: true, detail: { adRows, adsWithStatus: info, complete, until } };
 }
 
 // ---------------------------------------------------------------------------
