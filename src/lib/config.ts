@@ -21,14 +21,11 @@ export const EXTRA_TEAM_EMAILS: ReadonlyArray<string> = ["tiffrose1111@gmail.com
  */
 export const EXTRA_TEAM_NAMES: ReadonlyArray<string> = ["Jay Crew"];
 
-/**
- * Who hosts calls, by GHL user id, for the dashboard's host toggle (Tyler, 2026-11-16: Nick's numbers on their own, Tiffany's on
- * hers, or both). A booking with no host (made before the round robin assigned anyone) counts under "All" only.
+/*
+ * Who closes and hosts calls is not written here: it is read from the Sales Calls (roster-core.ts), so a new closer (Daniel, Dec 1)
+ * shows on the toggles and the sales tracker at the next sync. Written here until 2026-12-07 as Nick and Tiffany, which left Daniel's
+ * calls, closes and cash off the sales tracker for his first week.
  */
-export const CALL_HOSTS: ReadonlyArray<{ key: string; name: string; ghlUserId: string }> = [
-  { key: "nick", name: "Nick", ghlUserId: "H8UbUee6hajfvonGAHOS" },
-  { key: "tiffany", name: "Tiffany", ghlUserId: "mnOeNUNPmTiuwZSH890N" },
-];
 
 /** GHL forms whose submissions are webinar registrations. */
 export const REGISTRATION_FORMS = [
@@ -106,13 +103,12 @@ export const DISPLAY_TZ = "America/Los_Angeles";
  * The sales tracker tab (Tyler, 2026-11-20). Its calls are the GHL "TRC Sales Call" records the engine writes, for the closers
  * listed here. Tiffany was left out at first ("Tiffany's calls don't get a sales call record, or maybe they get a record, but are
  * excluded from the rest"); since Nick came off the roster she takes the calls, so she is counted too (Tyler, 2026-11-29: "We need
- * to update the dashboard to include her"). The page's closer toggle shows both, or one of them, by these keys (CALL_HOSTS). `calendars` are the calendars Nick is on ("any calendar
+ * to update the dashboard to include her"). Daniel joined 2026-12-01; the closers are now read from the Sales Calls (roster-core.ts). `calendars` are the calendars Nick is on ("any calendar
  * that Nick is on is a sales call"), written in rather than read from GHL's team list so that taking Nick off a calendar later does
  * not take his past calls out of the numbers. A Sales Call whose appointment is on another calendar is listed on the data check.
  */
 export const SALES_TRACKER = {
   object: "custom_objects.trc_sales_call",
-  closers: ["nick", "tiffany"] as ReadonlyArray<string>,
   /** Whop product name → Sales Call package key, read in order (the bundles before their parts); the engine's eod.package_from_product says the same. */
   packageFromProduct: [
     [/4M Mastermind \+ 6 Month Ignite/i, "4m_6mo_ignite"],

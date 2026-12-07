@@ -2,22 +2,26 @@
 import "server-only";
 import { db, serial } from "./db";
 import { lastDataSyncAt } from "./sync-health";
-import { CALL_HOSTS, EXTRA_TEAM_EMAILS, SALES_TRACKER } from "./config";
+import { EXTRA_TEAM_EMAILS, SALES_TRACKER } from "./config";
+import { rosterIn } from "./roster";
+import { closerOf } from "./roster-core";
 import { isTestOrTeam } from "./people";
 import { classify, bookingRows, bookingsWithoutRecord, trackerPayments, packageFromProducts, isProspect, HELD_MINUTES, zoomWithoutRecord, type ZoomSeen, type Appt, type Basis, type Person, type SalesCallRow, type ShowSource, type WhopPayment } from "./sales-tracker";
 
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 
 /** Through serial (db.ts), like the webinar page: it shares the one connection with every other request on this server. */
-/** `closers`: whose calls, by CALL_HOSTS key (the page's toggle); a subset of SALES_TRACKER.closers. */
-export function loadSalesTracker(o: { now: Date; closers: ReadonlyArray<string>; basis: Basis; shows: ShowSource; bookings: boolean; dayStart: (d: Date) => Date }) {
+/** `closers`: whose calls, by closer key (the page's toggle); null = every closer on the roster (roster.ts). */
+export function loadSalesTracker(o: { now: Date; closers: ReadonlyArray<string> | null; basis: Basis; shows: ShowSource; bookings: boolean; dayStart: (d: Date) => Date }) {
   return serial(() => loadSalesTrackerNow(o));
 }
 
-async function loadSalesTrackerNow(o: { now: Date; closers: ReadonlyArray<string>; basis: Basis; shows: ShowSource; bookings: boolean; dayStart: (d: Date) => Date }) {
+async function loadSalesTrackerNow(o: { now: Date; closers: ReadonlyArray<string> | null; basis: Basis; shows: ShowSource; bookings: boolean; dayStart: (d: Date) => Date }) {
   const sql = db();
-  const closers = o.closers.filter((k) => SALES_TRACKER.closers.includes(k));
-  if (!closers.length) throw new Error(`no tracker closer in ${JSON.stringify(o.closers)}`);
+  // the closers are whoever the Sales Calls name (roster-core.ts), not a list in code
+  const roster = await rosterIn(sql);
+  const closers = o.closers === null ? roster.map((c) => c.key) : o.closers.filter((k) => roster.some((c) => c.key === k));
+  if (!closers.length) throw new Error(`no closer on the roster in ${JSON.stringify(o.closers)}`);
   const calendarIds = SALES_TRACKER.calendars.map((k) => k.id);
   // One query at a time on the one connection (db.ts): queries sent together on it make the pooler stop answering (2026-11-20:
   // this page sent six at once and hung the whole dashboard).
@@ -25,7 +29,7 @@ async function loadSalesTrackerNow(o: { now: Date; closers: ReadonlyArray<string
       select id, external_id, appointment_id, contact_id, slot_at, closer, outcome, disposition, objection, call_type, package, pitched,
              cash_collected, contract_value, payment_terms, recording_url, duration_min, to_char(next_step_date, 'YYYY-MM-DD') as next_step_date,
              created_at, updated_at
-      from trc.sales_calls where closer in ${sql(closers)}`;
+      from trc.sales_calls`;
   const apptRows = await sql<Appt[]>`
       select a.id, a.contact_id, a.calendar_id, a.start_at, a.host_user_id, a.appointment_status from trc.appointments a
       where a.calendar_id in ${sql(calendarIds)} or a.id in (select appointment_id from trc.sales_calls)`;
@@ -36,7 +40,13 @@ async function loadSalesTrackerNow(o: { now: Date; closers: ReadonlyArray<string
   const sync = await sql<Array<{ finished_at: Date | null; detail: Record<string, { ok: boolean; error?: string; detail?: Record<string, unknown> }> | null }>>`
       select finished_at, detail from trc.sync_runs where finished_at is not null order by id desc limit 1`;
   const lastOk = [{ at: await lastDataSyncAt(sql) }];
-  const rows: SalesCallRow[] = rawRows.map((r) => ({ ...r, cash_collected: num(r.cash_collected), contract_value: num(r.contract_value), duration_min: num(r.duration_min) }));
+  const hostOf = new Map(apptRows.map((a) => [a.id, a.host_user_id]));
+  // a record with no closer counts under the closer who hosts its booking, and says so (closer_from_booking)
+  const rows: SalesCallRow[] = rawRows.flatMap((r) => {
+    const who = closerOf(r.closer, hostOf.get(r.appointment_id) ?? null, roster);
+    if (!who.key || !closers.includes(who.key)) return [];
+    return [{ ...r, closer: who.key, closer_inferred: who.inferred, cash_collected: num(r.cash_collected), contract_value: num(r.contract_value), duration_min: num(r.duration_min) }];
+  });
   const people = new Map<string, Person>(contactRows.map((c) => [c.contact_id, { contact_id: c.contact_id, name: c.full_name, email: c.email }]));
   const teamSet = new Set([...team.map((t) => t.email), ...EXTRA_TEAM_EMAILS]);
   // Test and team bookings are never prospects, the same rule as the rest of the dashboard.
@@ -57,8 +67,8 @@ async function loadSalesTrackerNow(o: { now: Date; closers: ReadonlyArray<string
     return !held && prospects.length ? [] : [{ appointment_id: z.appointment_id, start_at: z.start_at, prospect: held }];
   });
   // "Bookings with no Sales Call: count": the closer's bookings the engine never made a Sales Call for, as calls (flagged)
-  const hostIdsFor = CALL_HOSTS.filter((h) => closers.includes(h.key));
-  const extra = o.bookings ? hostIdsFor.flatMap((h) => bookingRows(apptRows, rows, { calendars: calendarIds, hostIds: [h.ghlUserId], closer: h.key }))
+  const hostIdsFor = roster.filter((c) => closers.includes(c.key) && c.ghlUserId);
+  const extra = o.bookings ? hostIdsFor.flatMap((h) => bookingRows(apptRows, rows, { calendars: calendarIds, hostIds: [h.ghlUserId!], closer: h.key }))
     .filter((r) => { const p = r.contact_id ? people.get(r.contact_id) : null; return !p || !isTestOrTeam(p.email, p.name, teamSet); }) : [];
   const calls = classify([...prospects, ...extra], appts, people, { now: o.now, closers, calendars: calendarIds, basis: o.basis, shows: o.shows, zoomSeen });
 
@@ -77,10 +87,10 @@ async function loadSalesTrackerNow(o: { now: Date; closers: ReadonlyArray<string
     if (fromWhop) { c.package = fromWhop; c.packageFrom = "whop"; }
   }
 
-  const hostIds = CALL_HOSTS.filter((h) => closers.includes(h.key)).map((h) => h.ghlUserId);
+  const hostIds = hostIdsFor.map((h) => h.ghlUserId!);
   const firstSlot = calls.reduce<Date | null>((m, c) => (!m || c.slot_at! < m ? c.slot_at : m), null);
   const missing = firstSlot ? bookingsWithoutRecord(apptRows, rows, { now: o.now, calendars: calendarIds, hostIds, since: firstSlot }) : [];
   const zoomNoRecord = zoomWithoutRecord(zoomSeen, rows, appts, { calendars: calendarIds, hostIds });
   const step = sync[0]?.detail?.ghl_sales_calls ?? null;
-  return { calls, pays, missing, zoomNoRecord, people, step, lastOk: lastOk[0]?.at ?? null, recordCount: rows.length };
+  return { calls, pays, missing, zoomNoRecord, people, step, lastOk: lastOk[0]?.at ?? null, recordCount: rows.length, roster };
 }

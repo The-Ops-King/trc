@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { bookingRows, bookingsWithoutRecord, cashMismatches, classify, isProspect, isShopPay, numbers, packageFromProducts, packageKey, salesCallRow, trackerPayments, zoomWithoutRecord, type Appt, type Person, type ZoomSeen } from "./sales-tracker.ts";
 import { SALES_TRACKER } from "./config.ts";
+import { bookingRows, bookingsWithoutRecord, cashMismatches, classify, isProspect, isShopPay, numbers, packageFromProducts, packageKey, salesCallRow, trackerPayments, zoomWithoutRecord, type Appt, type Person, type ZoomSeen } from "./sales-tracker.ts";
 
 // The live TRC Sales Call records on 2026-11-20 (names, notes and links taken out), Nick's and one of Tiffany's.
 const raw = JSON.parse(readFileSync(new URL("./fixtures/sales-calls-2026-11-20.json", import.meta.url), "utf8"));
@@ -146,7 +146,6 @@ test("sales tracker: bookings with no Sales Call count only with the toggle; a c
 });
 
 test("sales tracker: Nick and Tiffany are both on the tracker; the toggle narrows it to one", () => {
-  assert.deepEqual([...SALES_TRACKER.closers], ["nick", "tiffany"]);
   const base = rows.find((r: { closer: string | null; slot_at: Date | null }) => r.closer === "nick" && r.slot_at)!;
   const tiff = { ...base, id: "t1", appointment_id: "t1", contact_id: "tc1", closer: "tiffany", outcome: "showed", disposition: "closed_won",
     cash_collected: 9997, contract_value: 9997, payment_terms: "Shop Pay, paid in full" };

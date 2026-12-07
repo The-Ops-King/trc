@@ -7,7 +7,8 @@ import { adKey, countPartials, partialsByAd, partialsBySession, type PartialCoun
 import { judge, type Targets } from "@/lib/targets";
 import { GROUP_LABEL, TYPE_LABEL, dateTime, div, num, pct, sessionLabel, usd } from "@/lib/format";
 import { laWallTimeToUtc } from "@/lib/session";
-import { CALL_HOSTS } from "@/lib/config";
+import { loadRoster } from "@/lib/roster";
+import type { Closer } from "@/lib/roster-core";
 import { db, ready, serial } from "@/lib/db";
 import { openCounts } from "@/lib/sheet-check";
 import { webinarMatches } from "@/lib/webinar-tags";
@@ -143,8 +144,16 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
     : days === 2 ? `today and yesterday (${shortDay(fromYmd)} – ${shortDay(toYmd)})`
     : `the last ${days} days (${shortDay(fromYmd)} – ${shortDay(toYmd)})`;
   const vsLabel = "vs before";
-  // The call numbers for everyone, Nick only or Tiffany only (Tyler, 2026-11-16); the rest of the page is everyone's either way.
-  const hostPick = CALL_HOSTS.find((h) => h.key === sp.host) ?? null;
+  // The call numbers for everyone or one host (Tyler, 2026-11-16); the rest of the page is everyone's either way. The hosts are the
+  // closers the Sales Calls name, each with the GHL user who hosts their bookings (roster-core.ts), so a new closer appears on their own.
+  let roster: Closer[] = [];
+  let rosterFailed = false;
+  try { roster = await loadRoster(); } catch (err) {
+    rosterFailed = true;
+    console.error(`[dashboard] roster failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const hosts = roster.flatMap((c) => (c.ghlUserId ? [{ key: c.key, name: c.name, ghlUserId: c.ghlUserId }] : []));
+  const hostPick = hosts.find((h) => h.key === sp.host) ?? null;
   const link = (o: { days?: number; cmp?: string; keepCustom?: boolean; host?: string | null }) => {
     const c = (o.cmp ?? cmp) === "final" ? "&cmp=final" : "";
     const hk = o.host === undefined ? hostPick?.key ?? null : o.host;
@@ -466,7 +475,8 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
             <nav className="seg small-seg" aria-label="Whose calls">
               <span className="muted small">Calls</span>
               <a href={link({ host: null })} className={!hostPick ? "active" : ""}>All</a>
-              {CALL_HOSTS.map((h) => <a key={h.key} href={link({ host: h.key })} className={hostPick?.key === h.key ? "active" : ""}>{h.name}</a>)}
+              {hosts.map((h) => <a key={h.key} href={link({ host: h.key })} className={hostPick?.key === h.key ? "active" : ""}>{h.name}</a>)}
+              {rosterFailed && <span className="muted small">(closers couldn&apos;t load: see the Vercel logs under &quot;[dashboard]&quot;)</span>}
             </nav>
           )}
           intro={<>Leap Welcome calls (and reschedules) by the day of the call, {hostPick ? <><b>{hostPick.name}&apos;s calls only</b> (the calls GHL assigned to {hostPick.name})</> : <>everyone&apos;s (including bookings from before the calendar assigned a host, through Oct 29)</>}; high-ticket sales (Ignite, Mastermind) from Whop and Shop Pay by payment date, every buyer{hostPick ? `, with "from calls" meaning ${hostPick.name}'s calls` : ""}.</>}>
@@ -634,7 +644,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
           </div>
         </Section>
 
-        <FunnelDrills rows={funnel.rows} funnel={funnel} periodLabel={periodLabel} hostName={hostPick?.name ?? null} contactUrl={contactUrl} />
+        <FunnelDrills rows={funnel.rows} funnel={funnel} periodLabel={periodLabel} hostName={hostPick?.name ?? null} contactUrl={contactUrl} roster={roster} />
 
         <details className="more">
           <summary>How each number is calculated</summary>

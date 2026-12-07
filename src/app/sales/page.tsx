@@ -3,7 +3,8 @@ import { hasSession } from "@/lib/guard";
 import { env } from "@/lib/env";
 import { laWallTimeToUtc } from "@/lib/session";
 import { dateTime, usd } from "@/lib/format";
-import { CALL_HOSTS, SALES_TRACKER } from "@/lib/config";
+import { SALES_TRACKER } from "@/lib/config";
+import { loadRoster } from "@/lib/roster";
 import { loadSalesTracker } from "@/lib/sales-tracker-data";
 import { ready } from "@/lib/db";
 import { cashMismatches, numbers, DISPOSITION_LABEL, OBJECTION_LABEL, OBJECTIONS, PACKAGE_LABEL, type Basis, type Call, type Flag, type ShowSource } from "@/lib/sales-tracker";
@@ -41,12 +42,10 @@ const FLAG_LABEL: Record<Flag, string> = {
   no_appointment: "The booking is not in GHL's calendars any more (deleted or moved off them)",
   no_sales_call: "A booking with the closer that has no Sales Call (counted because of the toggle)",
   two_closes: "The same person is closed won or deposit on two calls within 30 days: one sale filed twice counts its close and cash twice",
+  closer_from_booking: "The Sales Call has no closer filed: counted under the closer who hosts the booking",
 };
 
 type SP = { week?: string; all?: string; basis?: string; shows?: string; bookings?: string; closer?: string };
-
-/** The closer toggle: everyone on the tracker, or one closer by key. */
-const CLOSERS = CALL_HOSTS.filter((h) => SALES_TRACKER.closers.includes(h.key));
 
 export default async function SalesTracker({ searchParams }: { searchParams: Promise<SP> }) {
   if (!(await hasSession())) redirect("/login");
@@ -58,10 +57,17 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
   const bookings = sp.bookings === "count";
   const shows: ShowSource = sp.shows === "zoom" ? "zoom" : "salescall";
   const all = sp.all === "1";
+  // The closer toggle: every closer the Sales Calls name (roster-core.ts), or one of them by key.
+  let CLOSERS;
+  try { CLOSERS = await loadRoster(); } catch (err) {
+    console.error(`[sales] roster failed: ${err instanceof Error ? err.message : String(err)}`);
+    return <main><Tabs active="sales" /><div className="notice err"><b>The sales tracker couldn&apos;t load.</b> The cause is in the Vercel logs under &quot;[sales]&quot;.</div></main>;
+  }
   const closerPick = CLOSERS.find((h) => h.key === sp.closer) ?? null;
-  const closers = closerPick ? [closerPick.key] : CLOSERS.map((h) => h.key);
-  const whose = closerPick ? `${closerPick.name}'s` : CLOSERS.map((h) => h.name).join(" and ") + "'s";
-  const withWhom = closerPick ? closerPick.name : CLOSERS.map((h) => h.name).join(" or ");
+  const closers = closerPick ? [closerPick.key] : null;
+  const names = (word: string) => { const n = CLOSERS.map((h) => h.name); return n.length > 1 ? `${n.slice(0, -1).join(", ")} ${word} ${n.at(-1)}` : n[0] ?? "no closer"; };
+  const whose = closerPick ? `${closerPick.name}'s` : `${names("and")}'s`;
+  const withWhom = closerPick ? closerPick.name : names("or");
   const weekMon = /^\d{4}-\d{2}-\d{2}$/.test(sp.week ?? "") ? mondayOf(sp.week!) : mondayOf(today);
   const from = all ? new Date(0) : startOfLaDay(weekMon);
   const to = all ? new Date(8.64e15) : startOfLaDay(shiftDays(weekMon, 7));
@@ -285,7 +291,7 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
         <details className="more">
           <summary>How every number is counted</summary>
           <ul className="defs">
-            <li><b>Calls</b>: GHL&apos;s TRC Sales Call records with closer {CLOSERS.map((h) => h.name).join(" or ")}; the closer toggle shows one of them. Calendars: {SALES_TRACKER.calendars.map((k) => k.name).join(", ")}.</li>
+            <li><b>Calls</b>: GHL&apos;s TRC Sales Call records with closer {withWhom}; the closer toggle shows one of them. The closers are whoever the Sales Calls name, so a new closer appears at the next sync. A record with no closer filed counts under the closer who hosts its booking, and is flagged. Calendars: {SALES_TRACKER.calendars.map((k) => k.name).join(", ")}.</li>
             <li><b>One call per slot</b>: when a booking moves, the engine opens a record for the new slot and marks the old one rescheduled. A rescheduled slot is not a call, unless a recording, call length, objection or disposition is on it (then it showed and was moved afterwards). <b>Filed only</b> turns that off and reads every outcome as GHL has it.</li>
             <li><b>Zoom</b> is read per call: the meeting on the booking's link that started within an hour of the call's time. A prospect in it for 5 minutes or more (not the team, not a note-taker bot) means the call happened; a shorter join (a quick rebook) says nothing either way, which counts as evidence like a recording; only the team or a bot in it means nobody came. No meeting seen says nothing. <b>Shows: Zoom</b> lets Zoom decide showed / no-show wherever it saw the call.</li>
             <li><b>Follow-up</b>: Call Type is follow-up, or the person already showed for an earlier call on the tracker (with {withWhom}).</li>
