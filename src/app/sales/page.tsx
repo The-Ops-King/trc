@@ -3,7 +3,6 @@ import { hasSession } from "@/lib/guard";
 import { env } from "@/lib/env";
 import { laWallTimeToUtc } from "@/lib/session";
 import { dateTime, usd } from "@/lib/format";
-import { SALES_TRACKER } from "@/lib/config";
 import { loadRoster } from "@/lib/roster";
 import { loadSalesTracker } from "@/lib/sales-tracker-data";
 import { ready } from "@/lib/db";
@@ -95,7 +94,8 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
     console.error(`[sales] page data failed: ${err instanceof Error ? err.message : String(err)}`);
     return <main><Tabs active="sales" /><div className="notice err"><b>The sales tracker couldn&apos;t load.</b> The cause is in the Vercel logs under &quot;[sales]&quot;.</div></main>;
   }
-  const { calls, pays, missing, zoomNoRecord, people, step, lastOk, recordCount } = data;
+  const { calls, pays, missing, zoomNoRecord, people, step, lastOk, recordCount, calendars } = data;
+  const calendarName = (id: string) => calendars.find((k) => k.id === id)?.name ?? id;
   const n = numbers(calls, from, to);
   const inRange = calls.filter((c) => c.slot_at! >= from && c.slot_at! < to);
   const whopInRange = pays.filter((p) => p.paid_at >= from && p.paid_at < to);
@@ -251,7 +251,7 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
                 <thead><tr><th>Booked, no Sales Call</th><th>When</th><th>Calendar</th></tr></thead>
                 <tbody>{missingInRange.map((a) => { const href = contactUrl(a.contact_id ?? null); const nm = (a.contact_id && people.get(a.contact_id)?.name) || a.contact_id || a.id; return (
                   <tr key={a.id}><td>{href ? <a href={href} target="_blank" rel="noopener noreferrer">{nm}</a> : nm}</td><td>{slotText(a.start_at)}</td>
-                    <td>{SALES_TRACKER.calendars.find((k) => k.id === a.calendar_id)?.name ?? a.calendar_id}</td></tr>); })}</tbody>
+                    <td>{calendarName(a.calendar_id)}</td></tr>); })}</tbody>
               </table>
             </div>
           )}
@@ -291,7 +291,7 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
         <details className="more">
           <summary>How every number is counted</summary>
           <ul className="defs">
-            <li><b>Calls</b>: GHL&apos;s TRC Sales Call records with closer {withWhom}; the closer toggle shows one of them. The closers are whoever the Sales Calls name, so a new closer appears at the next sync. A record with no closer filed counts under the closer who hosts its booking, and is flagged. Calendars: {SALES_TRACKER.calendars.map((k) => k.name).join(", ")}.</li>
+            <li><b>Calls</b>: GHL&apos;s TRC Sales Call records with closer {withWhom}; the closer toggle shows one of them. The closers are whoever the Sales Calls name, so a new closer appears at the next sync. A record with no closer filed counts under the closer who hosts its booking, and is flagged. Calendars: every welcome call calendar in GHL (any calendar named "Leap Welcome Call"), now {calendars.map((k) => k.name).join(", ")}.</li>
             <li><b>One call per slot</b>: when a booking moves, the engine opens a record for the new slot and marks the old one rescheduled. A rescheduled slot is not a call, unless a recording, call length, objection or disposition is on it (then it showed and was moved afterwards). <b>Filed only</b> turns that off and reads every outcome as GHL has it.</li>
             <li><b>Zoom</b> is read per call: the meeting on the booking's link that started within an hour of the call's time. A prospect in it for 5 minutes or more (not the team, not a note-taker bot) means the call happened; a shorter join (a quick rebook) says nothing either way, which counts as evidence like a recording; only the team or a bot in it means nobody came. No meeting seen says nothing. <b>Shows: Zoom</b> lets Zoom decide showed / no-show wherever it saw the call.</li>
             <li><b>Follow-up</b>: Call Type is follow-up, or the person already showed for an earlier call on the tracker (with {withWhom}).</li>

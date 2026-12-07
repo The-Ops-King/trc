@@ -22,7 +22,10 @@ async function loadSalesTrackerNow(o: { now: Date; closers: ReadonlyArray<string
   const roster = await rosterIn(sql);
   const closers = o.closers === null ? roster.map((c) => c.key) : o.closers.filter((k) => roster.some((c) => c.key === k));
   if (!closers.length) throw new Error(`no closer on the roster in ${JSON.stringify(o.closers)}`);
-  const calendarIds = SALES_TRACKER.calendars.map((k) => k.id);
+  // the welcome call calendars, every closer's, as GHL names them (calendar-kind.ts), read by the sync into trc.calendars
+  const calendars = await sql<Array<{ id: string; name: string }>>`select id, name from trc.calendars where kind = 'onboarding' order by name`;
+  const calendarIds = calendars.map((k) => k.id);
+  if (!calendarIds.length) throw new Error("no welcome call calendars in trc.calendars (the sync reads them from GHL)");
   // One query at a time on the one connection (db.ts): queries sent together on it make the pooler stop answering (2026-11-20:
   // this page sent six at once and hung the whole dashboard).
   const rawRows = await sql<Array<Omit<SalesCallRow, "cash_collected" | "contract_value" | "duration_min" | "next_step_date"> & { cash_collected: string | null; contract_value: string | null; duration_min: string | null; next_step_date: string | null }>>`
@@ -92,5 +95,5 @@ async function loadSalesTrackerNow(o: { now: Date; closers: ReadonlyArray<string
   const missing = firstSlot ? bookingsWithoutRecord(apptRows, rows, { now: o.now, calendars: calendarIds, hostIds, since: firstSlot }) : [];
   const zoomNoRecord = zoomWithoutRecord(zoomSeen, rows, appts, { calendars: calendarIds, hostIds });
   const step = sync[0]?.detail?.ghl_sales_calls ?? null;
-  return { calls, pays, missing, zoomNoRecord, people, step, lastOk: lastOk[0]?.at ?? null, recordCount: rows.length, roster };
+  return { calls, pays, missing, zoomNoRecord, people, step, lastOk: lastOk[0]?.at ?? null, recordCount: rows.length, roster, calendars };
 }
