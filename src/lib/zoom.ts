@@ -45,7 +45,8 @@ async function paged<T>(token: string, path: string, key: string, params: Record
 export type ZoomUser = { id: string; email: string };
 export const listUsers = (t: string) => paged<ZoomUser>(t, "/users", "users", { status: "active" });
 
-export type ZoomInstance = { uuid: string; id: string; topic: string; start_time: string; type: "meeting" | "webinar" };
+import type { ZoomInstance, ZoomParticipant } from "./zoom-types";
+export type { ZoomInstance, ZoomParticipant };
 
 /** Past meetings for a user in [from, to] (YYYY-MM-DD, max ~1 month per call). */
 export async function pastMeetings(t: string, userId: string, from: string, to: string): Promise<ZoomInstance[]> {
@@ -66,7 +67,6 @@ export async function pastWebinars(t: string, userId: string): Promise<ZoomInsta
   return out;
 }
 
-export type ZoomParticipant = { name?: string; user_email?: string; join_time?: string; leave_time?: string; duration?: number };
 
 export function participants(t: string, inst: ZoomInstance) {
   const kind = inst.type === "webinar" ? "webinars" : "meetings";

@@ -1,6 +1,6 @@
 import { redirect } from "next/navigation";
 import { hasSession } from "@/lib/guard";
-import { db, serial } from "@/lib/db";
+import { db, ready, serial } from "@/lib/db";
 import { loadFlags } from "@/lib/sheet-check";
 import { METRICS, blankLines, shortDay, type Flag } from "@/lib/sheet-check-core";
 import { SHEET_CHECK_FROM, TRACKER_SHEET_ID } from "@/lib/config";
@@ -15,6 +15,7 @@ const value = (k: string, v: number | null) =>
 /** Every open disagreement between the dashboard and Jay's sheet, and what was fixed in the last two weeks (sheet-check.ts). */
 export default async function SheetCheckPage() {
   if (!(await hasSession())) redirect("/login");
+  await ready();
   const rows = await serial(() => loadFlags(db()));
   const open = rows.filter((r) => !r.resolved_at);
   const diffs = open.filter((r) => r.kind === "differs");

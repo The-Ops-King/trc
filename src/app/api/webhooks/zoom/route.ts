@@ -1,5 +1,5 @@
 import { after, NextResponse } from "next/server";
-import { db, serial } from "@/lib/db";
+import { db, serial, storeKind } from "@/lib/db";
 import { env } from "@/lib/env";
 import { eventRow, rebuildDirty, urlValidationAnswer, zoomSignatureOk } from "@/lib/zoom-webhook";
 
@@ -27,6 +27,9 @@ export async function POST(request: Request) {
 
   const row = eventRow(body as Parameters<typeof eventRow>[0]);
   if (!row) return NextResponse.json({ ok: true, ignored: body.event ?? null });
+  // In memory mode (db.ts) an event has nowhere to be kept: attendance comes from Zoom's reports instead (sync.ts syncZoom, which
+  // needs the Server-to-Server app). Answered so Zoom doesn't retry; the webhook-only app can be deleted once the reports are in.
+  if (storeKind() === "memory") return NextResponse.json({ ok: true, ignored: "attendance is read from Zoom's reports" });
   const sql = db();
   await serial(() => sql`insert into trc.zoom_events ${sql(row)} on conflict (event, instance_uuid, participant_key, at) do nothing`);
   after(() => serial(() => rebuildDirty(sql, 5)).catch((err) => console.error(`[zoom webhook] rebuild: ${err instanceof Error ? err.message : String(err)}`)));

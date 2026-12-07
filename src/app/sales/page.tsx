@@ -5,6 +5,7 @@ import { laWallTimeToUtc } from "@/lib/session";
 import { dateTime, usd } from "@/lib/format";
 import { CALL_HOSTS, SALES_TRACKER } from "@/lib/config";
 import { loadSalesTracker } from "@/lib/sales-tracker-data";
+import { ready } from "@/lib/db";
 import { cashMismatches, numbers, DISPOSITION_LABEL, OBJECTION_LABEL, OBJECTIONS, PACKAGE_LABEL, type Basis, type Call, type Flag, type ShowSource } from "@/lib/sales-tracker";
 import { Card, Section } from "../ui";
 import { Tabs } from "../tabs";
@@ -48,6 +49,7 @@ const CLOSERS = CALL_HOSTS.filter((h) => SALES_TRACKER.closers.includes(h.key));
 
 export default async function SalesTracker({ searchParams }: { searchParams: Promise<SP> }) {
   if (!(await hasSession())) redirect("/login");
+  await ready();
   const sp = await searchParams;
   const now = new Date();
   const today = laYmd(now);

@@ -1,0 +1,112 @@
+// The shadow run (2026-12-07, before the switch off Supabase): every hour, a second copy of the tables is built in memory from the
+// APIs alone (store.ts), with every write to GHL and Slack turned off, and every number the dashboard shows is computed from both
+// it and Supabase and compared. The switch happens once they agree. Its report goes to the logs ("[shadow]") and the runtime cache.
+import "server-only";
+import { getCache } from "@vercel/functions";
+import type postgres from "postgres";
+import { CALL_HOSTS, SALES_TRACKER } from "./config";
+import { SHADOW_COPY, memoryStore, saveMemoryStore, serial, supabaseDb, withSql } from "./db";
+import { env } from "./env";
+import { laDay, loadDashboard, type WeekBounds } from "./metrics";
+import { loadSalesTracker } from "./sales-tracker-data";
+import { openCounts } from "./sheet-check";
+import { laWallTimeToUtc } from "./session";
+import { runSync } from "./sync";
+import { webinarMatches } from "./webinar-tags";
+import { diffValues, type Difference } from "./shadow-core";
+
+const DAY = 86_400_000;
+const REPORT_KEY = "shadow:report";
+
+export type ShadowReport = {
+  at: string;
+  sync: { ok: boolean; failed: string[]; incomplete: string[]; skipped?: string };
+  copy: { id: string; kb: number; rows: Record<string, number> } | null;
+  zoom: "zoom reports" | "webhook events copied from Supabase";
+  compared: number;
+  differing: number;
+  differences: Difference[];
+  ms: number;
+};
+
+const startOfLaDay = (ymd: string) => { const [y, m, d] = ymd.split("-").map(Number) as [number, number, number]; return laWallTimeToUtc(y, m - 1, d, 0, 0); };
+const shiftYmd = (ymd: string, n: number) => new Date(Date.parse(`${ymd}T00:00:00Z`) + n * DAY).toISOString().slice(0, 10);
+
+/** What the pages show, for one store: the webinar tab for three ranges and every host, the sales tab, the sheet check. */
+async function everything(sql: postgres.Sql, now: Date): Promise<Record<string, unknown>> {
+  return withSql(sql, async () => {
+    const today = laDay(now);
+    const isoDow = ((new Date(`${today}T12:00:00Z`).getUTCDay() + 6) % 7) + 1;
+    const mon = shiftYmd(today, -(isoDow - 1));
+    const weeks: WeekBounds = { lastMon: startOfLaDay(shiftYmd(mon, -7)), thisMon: startOfLaDay(mon), nextMon: startOfLaDay(shiftYmd(mon, 7)) };
+    const out: Record<string, unknown> = {};
+    for (const days of [7, 30, 120]) {
+      const fromYmd = shiftYmd(today, -(days - 1));
+      const from = startOfLaDay(fromYmd), prevFrom = startOfLaDay(shiftYmd(fromYmd, -days));
+      for (const host of [null, ...CALL_HOSTS.map((h) => h.ghlUserId)]) {
+        const d = await loadDashboard(from, now, prevFrom, new Date(now.getTime() + 14 * DAY), weeks, undefined, host);
+        // when each store last synced is not a number on the page to compare
+        const { sync: _s, lastOk: _l, ...rest } = d;
+        out[`webinar ${days}d ${host ? CALL_HOSTS.find((h) => h.ghlUserId === host)!.key : "all"}`] = rest;
+      }
+    }
+    const sales = await loadSalesTracker({ now, closers: SALES_TRACKER.closers, basis: "evidence", shows: "salescall", bookings: true, dayStart: (d) => startOfLaDay(laDay(d)) });
+    const { lastOk: _l, step: _s, ...salesRest } = sales;
+    out.sales = salesRest;
+    out.sheetCheck = await serial(() => openCounts(sql));
+    out.webinarTags = await serial(() => webinarMatches(sql));
+    return out;
+  });
+}
+
+/**
+ * Until Zoom's Server-to-Server app exists the shadow can't read Zoom, so it takes the webhook's raw joined/left events from Supabase
+ * (inputs, never results: the rebuild in the shadow turns them into attendance itself). With ZOOM_* set it reads Zoom's reports, as
+ * the live store will.
+ */
+async function copyZoomEvents(mem: postgres.Sql): Promise<number> {
+  const rows = await serial(() => supabaseDb()<Array<Record<string, unknown>>>`
+    select event, zoom_type, zoom_id, instance_uuid, topic, instance_start, participant_key, email, name, at, received_at from trc.zoom_events`);
+  let n = 0;
+  for (let i = 0; i < rows.length; i += 500) {
+    n += (await mem`insert into trc.zoom_events ${mem(rows.slice(i, i + 500))} on conflict (event, instance_uuid, participant_key, at) do nothing`).count;
+  }
+  return n;
+}
+
+export async function runShadow(budgetMs: number): Promise<ShadowReport> {
+  const t0 = Date.now();
+  const { sql: mem } = await memoryStore(SHADOW_COPY);
+  const zoomFromReports = !!env.zoom();
+  if (!zoomFromReports) await copyZoomEvents(mem);
+  const sync = await withSql(mem, () => runSync("shadow", budgetMs, { writes: false }));
+  const meta = await saveMemoryStore(SHADOW_COPY);
+
+  const now = new Date();
+  const results = sync.results ?? {};
+  const live = await everything(supabaseDb(), now);
+  const shadow = await everything(mem, now);
+  const all = diffValues(live, shadow);
+  const report: ShadowReport = {
+    at: now.toISOString(),
+    sync: {
+      ok: sync.ok,
+      failed: Object.entries(results).filter(([, r]) => !r.ok).map(([k, r]) => `${k}: ${r.error ?? "failed"}`),
+      incomplete: Object.entries(results).filter(([, r]) => r.detail && (r.detail as { complete?: boolean }).complete === false).map(([k]) => k),
+      ...(sync.skipped ? { skipped: sync.skipped } : {}),
+    },
+    copy: { id: meta.id, kb: Math.round(meta.bytes / 1024), rows: meta.rows },
+    zoom: zoomFromReports ? "zoom reports" : "webhook events copied from Supabase",
+    compared: Object.keys(live).length,
+    differing: all.length,
+    differences: all.slice(0, 60),
+    ms: Date.now() - t0,
+  };
+  console.log(`[shadow] ${JSON.stringify(report)}`);
+  await getCache({ namespace: "trc-store" }).set(REPORT_KEY, report, { ttl: 30 * 86_400, name: "" }).catch(() => {});
+  return report;
+}
+
+export async function lastShadowReport(): Promise<ShadowReport | null> {
+  return ((await getCache({ namespace: "trc-store" }).get(REPORT_KEY).catch(() => null)) as ShadowReport | null) ?? null;
+}

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { env } from "@/lib/env";
 import { safeEqual } from "@/lib/auth";
-import { db, poolerMode } from "@/lib/db";
+import { db, poolerMode, ready } from "@/lib/db";
 import { lastSuccessfulSync, lastSync, loadDashboard, periodFunnel, periodTotals, sessionMetrics } from "@/lib/metrics";
 
 export const maxDuration = 300;
@@ -15,6 +15,7 @@ export async function GET(request: Request) {
   if (!secret || !safeEqual(request.headers.get("authorization") ?? "", `Bearer ${secret}`)) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
+  await ready();
   const days = Number(new URL(request.url).searchParams.get("days") ?? 30) || 30;
   const now = new Date();
   const from = new Date(now.getTime() - days * 86_400_000);

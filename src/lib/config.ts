@@ -83,6 +83,13 @@ export const SHEET_CHECK_FROM = "2026-11-01";
  */
 export const WEBINAR_ZOOM_IDS: ReadonlyArray<string> = ["9839354646"];
 
+/**
+ * First moment Zoom attendance counts from: when the Zoom webhook began reporting (2026-11-11 17:10 UTC, the first event). Zoom's
+ * reports (sync.ts syncZoom) go back further, but sessions before this have always used the tracker sheet's show-ups; reading Zoom
+ * for them would change numbers already reported. The welcome-call no-show rule (migration 017) starts at the same moment.
+ */
+export const ZOOM_FROM = "2026-11-11T17:10:00Z";
+
 /** Minutes after webinar start that count as "stayed until the pitch". */
 export const PITCH_MINUTE = 45;
 
