@@ -107,7 +107,9 @@ export async function sessionMetrics(from: Date, to: Date, host: string | null =
              count(distinct email_key) filter (
                where start_at < now() and coalesce(appointment_status, '') <> 'cancelled'
              )::int as past,
-             count(distinct email_key) filter (where attended)::int as attended,
+             -- a cancelled booking is out of every welcome call number, as in the period cards (funnel-sql.ts): counting its
+             -- attendance here showed 5 attended of 4 booked for Nov 19
+             count(distinct email_key) filter (where attended and coalesce(appointment_status, '') <> 'cancelled')::int as attended,
              count(distinct email_key) filter (
                where attended is null and start_at < now() and coalesce(appointment_status, '') <> 'cancelled'
              )::int as unknown
