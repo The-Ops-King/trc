@@ -4,6 +4,7 @@ import { EXTRA_TEAM_EMAILS, EXTRA_TEAM_NAMES, PITCH_MINUTE, SALES_TRACKER, WEBIN
 import { isTestOrTeam } from "./people";
 import { CALL_MATCH_MS, callShowed, isBot } from "./call-attendance";
 import { nameKey } from "./webinar-match-core";
+import { audienceMiddle } from "./zoom-audience";
 export { eventRow, urlValidationAnswer, zoomSignatureOk } from "./zoom-webhook-core";
 
 // Turning stored Zoom joined/left events into attendance per instance (the webhook itself is in zoom-webhook-core.ts).
@@ -79,10 +80,17 @@ export async function rebuildInstance(sql: postgres.Sql, instanceUuid: string): 
   // which session or call is this? The webinar room (or a Zoom Webinar) is only ever a webinar session; any other meeting only
   // ever an onboarding call.
   const webinarRoom = first.zoom_type === "webinar" || WEBINAR_ZOOM_IDS.includes(first.zoom_id);
+  // the host, the team and note-taker bots are not attendees (and test joins are not either): the same rule as every other number
+  const teamSet = await team(sql), teamNameSet = await teamNames(sql);
+  const isStaff = (e: { email: string | null; name: string | null }) =>
+    isTestOrTeam(e.email, e.name, teamSet) || isBot(e.name) || isBot(e.email) || (!!e.name && teamNameSet.has(nameKey(e.name)?.key ?? ""));
+  // The room can be open long before the webinar: on Nov 25 Tiffany opened it at 8:50 PT for the 11:00 webinar, and matching on when
+  // the room opened found no session. A webinar is found from when its audience came in: the middle of their first joins.
+  const matchAt = webinarRoom ? audienceMiddle(evs.filter((e) => !isStaff(e))) ?? start : start;
   const [session] = !webinarRoom ? [] : await sql<Array<{ session_at: Date }>>`
     select session_at from trc.registrations
-    where session_at between ${new Date(start.getTime() - MATCH_AFTER_MS)} and ${new Date(start.getTime() + MATCH_BEFORE_MS)}
-    group by session_at order by abs(extract(epoch from session_at - ${start}::timestamptz)) limit 1`;
+    where session_at between ${new Date(matchAt.getTime() - MATCH_AFTER_MS)} and ${new Date(matchAt.getTime() + MATCH_BEFORE_MS)}
+    group by session_at order by abs(extract(epoch from session_at - ${matchAt}::timestamptz)) limit 1`;
   const [call] = webinarRoom ? [] : await sql<Array<{ id: string }>>`
     select id from trc.appointments
     where (kind = 'onboarding' or calendar_id in ${sql(SALES_TRACKER.calendars.map((k) => k.id))}) and meeting_url like ${"%" + first.zoom_id + "%"}
@@ -90,11 +98,9 @@ export async function rebuildInstance(sql: postgres.Sql, instanceUuid: string): 
     order by abs(extract(epoch from start_at - ${start}::timestamptz)) limit 1`;
   if (!session && !call) return unmatched();
 
-  // the host, the team and note-taker bots are not attendees (and test joins are not either): the same rule as every other number
-  const teamSet = await team(sql), teamNameSet = await teamNames(sql);
   const people = new Map<string, { email: string | null; name: string | null; first: number; last: number; ms: number; open: number | null }>();
   for (const e of evs) {
-    if (isTestOrTeam(e.email, e.name, teamSet) || isBot(e.name) || isBot(e.email) || (e.name && teamNameSet.has(nameKey(e.name)?.key ?? ""))) continue;
+    if (isStaff(e)) continue;
     const p = people.get(e.participant_key) ?? { email: e.email, name: e.name, first: Infinity, last: -Infinity, ms: 0, open: null };
     const t = e.at.getTime();
     if (e.event.endsWith("joined")) { p.first = Math.min(p.first, t); if (p.open === null) p.open = t; }

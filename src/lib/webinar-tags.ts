@@ -25,7 +25,7 @@ export type WebinarTagPlan = {
 export async function webinarMatches(sql: postgres.Sql): Promise<{ sessions: number; matches: AttendeeMatch[] }> {
   const matches = await sql<AttendeeMatch[]>`
     select w.session_at, za.name, w.contact_id, w.why,
-           coalesce(za.last_leave_at >= zi.start_at + make_interval(mins => ${PITCH_MINUTE}), false) as stayed
+           coalesce(za.last_leave_at >= zi.session_at + make_interval(mins => ${PITCH_MINUTE}), false) as stayed
     from trc.webinar_attendee_contacts w
     join trc.zoom_attendees za on za.instance_uuid = w.instance_uuid and za.person_key = w.person_key
     join trc.zoom_instances zi on zi.uuid = w.instance_uuid
