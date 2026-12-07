@@ -21,7 +21,7 @@ export async function postDailyReport(syncOk: boolean) {
 
   const lines = (t: typeof day) => [
     `Ad spend ${usd(t.ad_spend)} · Registrants ${num(t.registrants)} · Cost/reg ${usd(div(t.ad_spend, t.registrants), 2)}`,
-    `Cash collected ${usd(t.cash_all)} (from webinar registrants ${usd(t.cash_webinar)})`,
+    `High-ticket cash ${usd(t.cash_all)} (from webinar registrants ${usd(t.cash_webinar)})`,
     `Failed/abandoned checkouts: ${num(t.failed.people)} people, ${usd(t.failed.attempted_usd)} attempted`,
   ].join("\n");
 

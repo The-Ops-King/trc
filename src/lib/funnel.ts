@@ -133,3 +133,19 @@ export function buyersFromCalls(purchases: HtPurchase[]): CallBuyer[] {
     };
   }).sort((a, b) => +b.purchases[0]!.first_paid_at - +a.purchases[0]!.first_paid_at);
 }
+
+/** The people behind high-ticket cash (Tyler, 2026-12-07: names under the number): one row per buyer, summed from the same
+ *  payments the card is, largest first, so the rows always add up to the card. */
+export type CashPerson = { email_key: string; contact_id: string | null; name: string | null; cash: number };
+
+export function cashByPerson(payments: HtPayment[]): CashPerson[] {
+  const by = new Map<string, CashPerson>();
+  for (const p of payments) {
+    const cur = by.get(p.email_key) ?? { email_key: p.email_key, contact_id: null, name: null, cash: 0 };
+    cur.cash = cents(cur.cash + p.net_usd);
+    cur.contact_id ??= p.contact_id;
+    cur.name ??= p.name;
+    by.set(p.email_key, cur);
+  }
+  return [...by.values()].filter((p) => p.cash !== 0).sort((a, b) => b.cash - a.cash || (a.name ?? a.email_key).localeCompare(b.name ?? b.email_key));
+}

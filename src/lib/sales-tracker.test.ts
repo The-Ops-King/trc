@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { SALES_TRACKER } from "./config.ts";
-import { bookingRows, bookingsWithoutRecord, cashMismatches, classify, isProspect, isShopPay, numbers, packageFromProducts, packageKey, salesCallRow, trackerPayments, zoomWithoutRecord, type Appt, type Person, type ZoomSeen } from "./sales-tracker.ts";
+import { bookingRows, bookingsWithoutRecord, cashMismatches, classify, moneyRows, isProspect, isShopPay, numbers, packageFromProducts, packageKey, salesCallRow, trackerPayments, zoomWithoutRecord, type Appt, type Person, type ZoomSeen } from "./sales-tracker.ts";
 
 // The live TRC Sales Call records on 2026-11-20 (names, notes and links taken out), Nick's and one of Tiffany's.
 const raw = JSON.parse(readFileSync(new URL("./fixtures/sales-calls-2026-11-20.json", import.meta.url), "utf8"));
@@ -182,4 +182,14 @@ test("sales tracker: one person closed on two calls within 30 days is flagged on
   const calls = classify([close("c1", "2026-12-01T19:00:00Z"), close("c2", "2026-12-01T22:00:00Z"), later], appts, none,
     { now: new Date("2027-03-01T00:00:00Z"), closers: ["daniel"], calendars: CAL, basis: "evidence", shows: "salescall" });
   assert.deepEqual(calls.map((c) => c.flags.includes("two_closes")), [true, true, false]);   // a purchase two months later is its own
+});
+
+test("sales tracker: moneyRows lists the calls behind Cash collected and Contracted, adding up to them", () => {
+  const calls = run();
+  const n = numbers(calls, WEEK[0], WEEK[1]);
+  const money = moneyRows(calls, WEEK[0], WEEK[1]);
+  assert.ok(money.length > 0);
+  assert.equal(money.reduce((a, c) => a + (c.cash_collected ?? 0), 0), n.cashSalesCall);
+  assert.equal(money.reduce((a, c) => a + (c.contract_value ?? 0), 0), n.contract);
+  assert.ok(money.every((c, i) => i === 0 || +c.slot_at! >= +money[i - 1]!.slot_at!));
 });

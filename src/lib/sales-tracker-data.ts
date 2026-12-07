@@ -77,7 +77,7 @@ async function loadSalesTrackerNow(o: { now: Date; closers: ReadonlyArray<string
 
   const emails = [...new Set(calls.flatMap((c) => (c.person?.email ? [c.person.email.toLowerCase()] : [])))];
   const payRows = emails.length ? await sql<Array<{ id: string; email: string; paid_at: Date; net_usd: string; product_title: string | null; method: string | null }>>`
-    select id, email_key as email, paid_at, net_usd, product_title, method from trc.paid_payments where source = 'whop' and email_key in ${sql(emails)}` : [];
+    select id, email_key as email, paid_at, net_usd, product_title, method from trc.paid_payments where source = 'whop' and trc.is_high_ticket(product_group) and email_key in ${sql(emails)}` : [];
   const payments: WhopPayment[] = payRows.map((p) => ({ ...p, net_usd: Number(p.net_usd) }));
   const pays = trackerPayments(calls, payments, o.dayStart);
   // a close, deposit or pending with no package on its Sales Call takes the one its person's Whop products say, marked as from Whop

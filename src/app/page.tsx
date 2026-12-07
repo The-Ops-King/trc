@@ -14,7 +14,7 @@ import { openCounts } from "@/lib/sheet-check";
 import { webinarMatches } from "@/lib/webinar-tags";
 import { Card, DailyChart, Delta, Info, Section } from "./ui";
 import { Tabs } from "./tabs";
-import { DRILL, FunnelDrills } from "./drills";
+import { CashNames, DRILL, FunnelDrills } from "./drills";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -335,7 +335,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
             info={<><p>People who bought Ignite or Mastermind (on Whop, or through Shop Pay) after showing to a welcome call, ÷ people who showed to one, in this period.</p>{SHOP_PAY_NOTE}</>}
             delta={<Delta cur={cur.callToHt} prev={prev.callToHt} kind="rate" label={vsLabel} />} />
           <Card big title="High-ticket cash" value={usd(funnel.ht_cash)} target={tgt(t.roasMin, "x")} flag={f.roas} drill={DRILL.cash}
-            sub={`${times(cur.roas)} per $1 of ad spend`}
+            sub={<>{`${times(cur.roas)} per $1 of ad spend`}<CashNames rows={funnel.rows} contactUrl={contactUrl} /></>}
             info={<><p>Cash for Ignite and Mastermind, net of refunds, by payment date: Whop, plus Shop Pay. Its target is cash per $1 of ad spend (&quot;KPI Min ROAS&quot;).</p>{SHOP_PAY_NOTE}</>}
             delta={<Delta cur={cur.htCash} prev={prev.htCash} kind="count" label={vsLabel} money />} />
         </div>
@@ -454,9 +454,9 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
               info={<p>Attendees still in Tiffany&apos;s Zoom room {PITCH_MINUTE} minutes after the webinar's advertised start (not when the room opened) ÷ attendees. Zoom only: the tracker has counts, not who stayed.</p>}
               delta={<Delta cur={cur.stayed} prev={prev.stayed} kind="rate" label={vsLabel} />} />
             <Card n={5} title="Buyers from webinar" value={num(cur.buyers)} sub={`of ${num(cur.registered)} registered · Whop + Shop Pay`}
-              info={<p>People who paid (on Whop, or through Shop Pay) after registering for one of these webinars (any product), each counted once.</p>}
+              info={<p>People who bought a high-ticket offer (Ignite or Mastermind, on Whop or through Shop Pay) after registering for one of these webinars, each counted once. The $97 sales are counted on their own.</p>}
               delta={<Delta cur={cur.buyers} prev={prev.buyers} kind="count" label={vsLabel} />} />
-            <Card n={6} title="$ from webinar" value={usd(cur.cash)} sub="cash from those buyers (Whop + Shop Pay), net of refunds"
+            <Card n={6} title="$ from webinar" value={usd(cur.cash)} sub="high-ticket cash from those buyers (Whop + Shop Pay), net of refunds"
               delta={<Delta cur={cur.cash} prev={prev.cash} kind="count" label={vsLabel} money />} />
             <Card n={7} title="Attendee → buyer" value={pctOf(cur.attBuyer)} target={tgt(t.webinarConversion, "%")} flag={f.attBuyer}
               sub={`attended in Zoom, then bought · ${num(cur.zoomMatched)} of ${num(cur.zoomAttendees)} attendees matched`} needs={withZoom.length ? undefined : "a Zoom webinar in these dates (from Nov 12)"}
@@ -494,7 +494,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
             <Card n={11} title="High ticket purchase rate" value={pctOf(cur.callToHt)} target={tgt(t.close, "%")} flag={f.close} drill={DRILL.rate}
               sub="of people who showed to a call"
               delta={<Delta cur={cur.callToHt} prev={prev.callToHt} kind="rate" label={vsLabel} />} />
-            <Card n={12} title="High-ticket cash collected" value={usd(funnel.ht_cash)} drill={DRILL.cash} sub={`all cash: ${usd(totals.cash_all)}`}
+            <Card n={12} title="High-ticket cash collected" value={usd(funnel.ht_cash)} drill={DRILL.cash} sub={<>{`${num(funnel.ht_buyers)} high-ticket buyers · Whop + Shop Pay`}<CashNames rows={funnel.rows} contactUrl={contactUrl} /></>}
               delta={<Delta cur={cur.htCash} prev={prev.htCash} kind="count" label={vsLabel} money />} />
             <Card n={13} title="Paid in full" value={pctOf(cur.pif)} target={tgt(t.pifRate, "%")} flag={f.pif}
               sub={`${num(funnel.ht_pif)} PIF · ${num(funnel.ht_financing)} third-party financing · ${num(funnel.ht_plan)} payment plan`}

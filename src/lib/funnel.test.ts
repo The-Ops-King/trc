@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { attendedPeople, buyersFromCalls, funnelFromRows, type HtPayment, type HtPurchase, type WelcomeCall } from "./funnel.ts";
+import { attendedPeople, buyersFromCalls, cashByPerson, funnelFromRows, type HtPayment, type HtPurchase, type WelcomeCall } from "./funnel.ts";
 
 const call = (o: Partial<WelcomeCall>): WelcomeCall => ({ id: "a", email_key: "a@x.com", contact_id: null, name: null, start_at: new Date("2026-11-05T17:00Z"),
   attended: true, host_user_id: null, bought_group: null, bought_at: null, bought_cash: null, ...o });
@@ -35,4 +35,17 @@ test("funnel: each person once, a call with no email nowhere, the popups' rows a
   assert.equal(b!.cash, 10000);
   assert.deepEqual(funnelFromRows({ calls: [], purchases: [], payments: [] }), { onb_booked: 0, onb_attended: 0, onb_unknown: 0, ht_buyers: 0,
     ht_after_onb_attended: 0, ht_cash: 0, ht_purchases: 0, ht_pif: 0, ht_financing: 0, ht_plan: 0 });
+});
+
+test("cashByPerson: one row per buyer, adds up to ht_cash, refunded-to-zero buyers left out, largest first", () => {
+  const payments = [
+    pay({ id: "1", email_key: "jin", name: "Jin Yu", net_usd: 9997 }),
+    pay({ id: "2", email_key: "amy", contact_id: "c1", net_usd: 2000 }),
+    pay({ id: "3", email_key: "amy", name: "Amy", net_usd: 3000 }),
+    pay({ id: "4", email_key: "ref", name: "Refunded", net_usd: 500 }),
+    pay({ id: "5", email_key: "ref", name: "Refunded", net_usd: -500 }),
+  ];
+  const people = cashByPerson(payments);
+  assert.deepEqual(people.map((p) => [p.name, p.cash, p.contact_id]), [["Jin Yu", 9997, null], ["Amy", 5000, "c1"]]);
+  assert.equal(people.reduce((a, p) => a + p.cash, 0), funnelFromRows({ calls: [], purchases: [], payments }).ht_cash);
 });

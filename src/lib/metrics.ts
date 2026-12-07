@@ -92,13 +92,16 @@ export async function sessionMetrics(from: Date, to: Date, host: string | null =
       group by session_at
     ),
     pa as (select * from trc.purchase_attribution where session_at is not null),
+    -- high-ticket only (Tyler, 2026-12-07: "only count high ticket purchases in the dash for the cash and contract"); the $97 sales
+    -- have their own column
     buy as (
-      select session_at, count(distinct email_key)::int as buyers, sum(cash_usd) as cash from pa group by session_at
+      select session_at, count(distinct email_key)::int as buyers, sum(cash_usd) as cash from pa where trc.is_high_ticket(pa.product_group) group by session_at
     ),
     -- attendees matched to a contact (webinar-match.ts) who bought; the webinar room gives Zoom no emails, so this is by the match
     att_buy as (
       select pa.session_at, count(distinct pa.email_key)::int as n
       from pa join trc.webinar_people wp on wp.session_at = pa.session_at and wp.email_key = pa.email_key
+      where trc.is_high_ticket(pa.product_group)   -- the same buyers as "Buyers from webinar"
       group by pa.session_at
     ),
     onb as (
@@ -203,9 +206,10 @@ export async function periodTotals(from: Date, to: Date): Promise<PeriodTotals> 
         where (r.created_at at time zone 'America/Los_Angeles')::date between ${laDay(from)}::date and ${lastDay(to)}::date
           and r.email is not null
           and exists (select 1 from trc.ad_daily a where a.date = (r.created_at at time zone 'America/Los_Angeles')::date)) as registrants_on_ad_days,
-      (select coalesce(sum(net_usd), 0) from trc.paid_payments where paid_at >= ${from} and paid_at < ${to}) as cash_all,
+      -- high-ticket only (Tyler, 2026-12-07); the $97 sales are reported on their own
+      (select coalesce(sum(net_usd), 0) from trc.paid_payments where paid_at >= ${from} and paid_at < ${to} and trc.is_high_ticket(product_group)) as cash_all,
       (select coalesce(sum(p.net_usd), 0) from trc.paid_payments p
-        where p.paid_at >= ${from} and p.paid_at < ${to}
+        where p.paid_at >= ${from} and p.paid_at < ${to} and trc.is_high_ticket(p.product_group)
           and exists (select 1 from trc.registrations r where lower(r.email) = p.email_key and r.session_at <= p.paid_at)) as cash_webinar`;
 
   const by_group = await sql<PeriodTotals["by_group"]>`
