@@ -8,7 +8,7 @@ import { judge, type Targets } from "@/lib/targets";
 import { GROUP_LABEL, TYPE_LABEL, dateTime, div, num, pct, sessionLabel, usd } from "@/lib/format";
 import { laWallTimeToUtc } from "@/lib/session";
 import { CALL_HOSTS } from "@/lib/config";
-import { db, serial } from "@/lib/db";
+import { db, ready, serial } from "@/lib/db";
 import { openCounts } from "@/lib/sheet-check";
 import { webinarMatches } from "@/lib/webinar-tags";
 import { Card, DailyChart, Delta, Info, Section } from "./ui";
@@ -116,6 +116,7 @@ function verdict(r: AdRow, t: Targets): { key: string; label: string; why: strin
 
 export default async function Dashboard({ searchParams }: { searchParams: Promise<{ days?: string; synced?: string; cmp?: string; from?: string; to?: string; host?: string }> }) {
   if (!(await hasSession())) redirect("/login");
+  await ready();
   const sp = await searchParams;
   // This week's webinars compare against last week's at the same point in time (default) or last week's final numbers.
   const cmp: "point" | "final" = sp.cmp === "final" ? "final" : "point";

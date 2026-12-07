@@ -2,7 +2,7 @@ import "server-only";
 import type postgres from "postgres";
 import { db } from "./db";
 import { env } from "./env";
-import { APPOINTMENTS_FROM, BACKFILL_START, CALENDARS, EXCLUDED_WHOP_PAYMENT_IDS, EXTRA_TEAM_EMAILS, REGISTRATION_FORMS, SALES_TRACKER, SESSION_FIELD_IDS, LEAP_PRICE, TRACKER_SHEET_ID } from "./config";
+import { APPOINTMENTS_FROM, BACKFILL_START, CALENDARS, EXCLUDED_WHOP_PAYMENT_IDS, EXTRA_TEAM_EMAILS, REGISTRATION_FORMS, SALES_TRACKER, SESSION_FIELD_IDS, LEAP_PRICE, TRACKER_SHEET_ID, WEBINAR_ZOOM_IDS, ZOOM_FROM } from "./config";
 import { salesCallRow } from "./sales-tracker";
 import * as sheet from "./sheet";
 import { parseSessionLabel } from "./session";
@@ -13,7 +13,8 @@ import * as zoom from "./zoom";
 import { parseTarget } from "./targets";
 import { isTestOrTeam } from "./people";
 import { reconcilePartialTags, summarize } from "./partial-tags";
-import { rebuildDirty, setCallAttendance } from "./zoom-webhook";
+import { rebuildDirty } from "./zoom-webhook";
+import { reportEvents, zoomMeetingId } from "./zoom-report";
 import { reconcileWelcomeStatus, summarizeStatus } from "./welcome-status";
 import { reconcileWebinarTags, summarizeWebinarTags } from "./webinar-tags";
 import { CALL_MATCH_MS } from "./call-attendance";
@@ -21,9 +22,6 @@ import { checkSyncHealth } from "./sync-health";
 import { runSheetCheck } from "./sheet-check";
 
 const DAY = 86_400_000;
-/** Webinar start can drift from the advertised time; match Zoom instances within this window. */
-const WEBINAR_MATCH_BEFORE_MS = 30 * 60_000;
-const WEBINAR_MATCH_AFTER_MS = 90 * 60_000;
 
 type Result = { ok: boolean; skipped?: string; detail?: Record<string, unknown>; error?: string };
 type Ctx = { sql: postgres.Sql; deadline: number };
@@ -319,16 +317,15 @@ async function syncMeta(c: Ctx, creds: meta.MetaCreds): Promise<Result> {
 }
 
 // ---------------------------------------------------------------------------
-// Zoom: webinar attendance and onboarding-call attendance
+// Zoom: who was in each meeting, from Zoom's reports (a Server-to-Server OAuth app). Each participant's time in the room comes back
+// as join / leave pairs, the same thing the "Webhook only" app pushed one event at a time, so they are kept as the same events
+// (trc.zoom_events) and the same rebuild (zoom-webhook.ts rebuildDirty, the next step) turns them into attendance: one rule for
+// matching a meeting to a webinar session or a welcome call, whichever way the events came in.
 // ---------------------------------------------------------------------------
-function zoomMeetingId(url: string | null): string | null {
-  const m = url?.match(/zoom\.us\/(?:j|w|my)\/(\d{9,12})/);
-  return m?.[1] ?? null;
-}
 
 async function syncZoom(c: Ctx, creds: zoom.ZoomCreds): Promise<Result> {
   const cursor = await getCursor<{ backfilled?: boolean }>(c.sql, "zoom");
-  const fromMs = cursor?.backfilled ? Date.now() - 21 * DAY : new Date(`${BACKFILL_START}T00:00:00Z`).getTime();
+  const fromMs = Math.max(new Date(ZOOM_FROM).getTime(), cursor?.backfilled ? Date.now() - 21 * DAY : 0);
   const token = await zoom.zoomToken(creds);
   const users = await zoom.listUsers(token);
 
@@ -341,97 +338,32 @@ async function syncZoom(c: Ctx, creds: zoom.ZoomCreds): Promise<Result> {
     instances.push(...(await zoom.pastWebinars(token, u.id)).filter((w) => new Date(w.start_time).getTime() >= fromMs));
   }
 
-  // Match webinar sessions: prefer Zoom webinars, then the meeting closest to the advertised start.
-  const sessions = await c.sql<{ session_at: Date }[]>`
-    select distinct session_at from trc.registrations
-    where session_at is not null and session_at >= ${new Date(fromMs)} and session_at <= now()`;
-  const matched: Array<{ inst: zoom.ZoomInstance; kind: "webinar" | "onboarding"; sessionAt?: Date; appointmentId?: string }> = [];
-  for (const { session_at } of sessions) {
-    const t = session_at.getTime();
-    const candidates = instances
-      .filter((i) => {
-        const d = new Date(i.start_time).getTime() - t;
-        return d >= -WEBINAR_MATCH_BEFORE_MS && d <= WEBINAR_MATCH_AFTER_MS;
-      })
-      .sort((a, b) =>
-        (a.type === "webinar" ? 0 : 1) - (b.type === "webinar" ? 0 : 1) ||
-        Math.abs(new Date(a.start_time).getTime() - t) - Math.abs(new Date(b.start_time).getTime() - t));
-    if (candidates[0]) matched.push({ inst: candidates[0], kind: "webinar", sessionAt: session_at });
-  }
-
-  // Match onboarding calls by Zoom meeting ID + start time. The sales tracker's calendars too (a calendar only Nick is on is not an
-  // onboarding calendar, but its calls need attendance all the same); the main tab reads attendance from onboarding calls only.
-  const calls = await c.sql<{ id: string; start_at: Date; meeting_url: string | null }[]>`
-    select id, start_at, meeting_url from trc.appointments
-    where (kind = 'onboarding' or calendar_id in ${c.sql(SALES_TRACKER.calendars.map((k) => k.id))}) and start_at >= ${new Date(fromMs)} and start_at <= now() and meeting_url like '%zoom.us%'`;
-  for (const call of calls) {
-    const mid = zoomMeetingId(call.meeting_url);
-    if (!mid) continue;
-    const inst = instances.find((i) => i.id === mid && Math.abs(new Date(i.start_time).getTime() - call.start_at.getTime()) <= CALL_MATCH_MS);
-    if (inst) matched.push({ inst, kind: "onboarding", appointmentId: call.id });
-    else await c.sql`update trc.appointments set zoom_attended = false where id = ${call.id} and start_at < now() - interval '2 hours'`;
-  }
-
-  for (const m of matched) {
-    await c.sql`
-      insert into trc.zoom_instances (uuid, zoom_id, zoom_type, kind, topic, start_at, session_at, appointment_id)
-      values (${m.inst.uuid}, ${m.inst.id}, ${m.inst.type}, ${m.kind}, ${m.inst.topic}, ${new Date(m.inst.start_time)},
-              ${m.sessionAt ?? null}, ${m.appointmentId ?? null})
-      on conflict (uuid) do update set session_at = excluded.session_at, appointment_id = excluded.appointment_id, synced_at = now()`;
-  }
-
-  // Participant reports for instances not fetched yet (reports exist once the meeting has ended).
-  const team = await teamEmails(c.sql);
-  const pending = await c.sql<{ uuid: string; zoom_id: string; zoom_type: "meeting" | "webinar"; kind: string; topic: string; start_at: Date; appointment_id: string | null }[]>`
-    select uuid, zoom_id, zoom_type, kind, topic, start_at, appointment_id from trc.zoom_instances
-    where not participants_fetched and start_at < now() - interval '3 hours'`;
-  let fetched = 0;
-  for (const p of pending) {
-    if (outOfTime(c)) break;
-    const inst: zoom.ZoomInstance = { uuid: p.uuid, id: p.zoom_id, topic: p.topic, start_time: p.start_at.toISOString(), type: p.zoom_type };
-    const parts = await zoom.participants(token, inst);
-
-    // Sum segments per person (people drop and rejoin).
-    const people = new Map<string, { email: string | null; name: string | null; first: number; last: number; minutes: number }>();
-    for (const x of parts) {
-      const email = x.user_email?.trim().toLowerCase() || null;
-      const name = x.name?.trim() || null;
-      const key = email ?? (name ? `name:${name.toLowerCase()}` : null);
-      if (!key) continue;
-      const join = x.join_time ? new Date(x.join_time).getTime() : NaN;
-      const leave = x.leave_time ? new Date(x.leave_time).getTime() : NaN;
-      const cur = people.get(key) ?? { email, name, first: Infinity, last: -Infinity, minutes: 0 };
-      if (Number.isFinite(join)) cur.first = Math.min(cur.first, join);
-      if (Number.isFinite(leave)) cur.last = Math.max(cur.last, leave);
-      cur.minutes += (x.duration ?? 0) / 60;
-      people.set(key, cur);
+  // Only meetings the rebuild can match are read: the webinar room, a Zoom Webinar, or the meeting on a welcome / sales call's link.
+  // And only once they're over (a report is complete when the meeting has ended; 3 hours, the longest a call can be matched late).
+  const links = await c.sql<{ meeting_url: string }[]>`
+    select distinct meeting_url from trc.appointments
+    where (kind = 'onboarding' or calendar_id in ${c.sql(SALES_TRACKER.calendars.map((k) => k.id))}) and meeting_url like '%zoom.us%'`;
+  const callRooms = new Set(links.map((l) => zoomMeetingId(l.meeting_url)).filter((x): x is string => !!x));
+  const relevant = instances.filter((i) => (i.type === "webinar" || WEBINAR_ZOOM_IDS.includes(i.id) || callRooms.has(i.id))
+    && new Date(i.start_time).getTime() < Date.now() - CALL_MATCH_MS);
+  const uniq = [...new Map(relevant.map((i) => [i.uuid, i])).values()];
+  // read once: an instance that already has events (a report read before, or the webhook while it ran) is not read again
+  const seen = uniq.length ? new Set((await c.sql<{ instance_uuid: string }[]>`
+    select distinct instance_uuid from trc.zoom_events where instance_uuid in ${c.sql(uniq.map((i) => i.uuid))}`).map((r) => r.instance_uuid)) : new Set<string>();
+  let read = 0, events = 0, left = 0;
+  for (const inst of uniq) {
+    if (seen.has(inst.uuid)) continue;
+    if (outOfTime(c)) { left++; continue; }
+    const rows = reportEvents(inst, await zoom.participants(token, inst));
+    for (let i = 0; i < rows.length; i += 500) {
+      await c.sql`insert into trc.zoom_events ${c.sql(rows.slice(i, i + 500))} on conflict (event, instance_uuid, participant_key, at) do nothing`;
     }
-    const rows = [...people.entries()].map(([person_key, v]) => ({
-      instance_uuid: p.uuid,
-      person_key,
-      email: v.email,
-      name: v.name,
-      first_join_at: Number.isFinite(v.first) ? new Date(v.first) : null,
-      last_leave_at: Number.isFinite(v.last) ? new Date(v.last) : null,
-      minutes: Math.round(v.minutes * 100) / 100,
-    }));
-    await c.sql.begin(async (tx) => {
-      await tx`delete from trc.zoom_attendees where instance_uuid = ${p.uuid}`;
-      if (rows.length) await tx`insert into trc.zoom_attendees ${tx(rows)}`;
-      await tx`update trc.zoom_instances set participants_fetched = true, synced_at = now() where uuid = ${p.uuid}`;
-      if (p.kind === "onboarding" && p.appointment_id) {
-        // the same rule as the webhook's rebuild: a prospect (not the team, not a bot) stayed 5 minutes (call-attendance.ts)
-        await setCallAttendance(tx, p.appointment_id, team);
-      }
-    });
-    fetched++;
+    read++; events += rows.length;
   }
 
-  await setCursor(c.sql, "zoom", { backfilled: true });
-  return { ok: true, detail: { users: users.length, instances: instances.length, matched: matched.length, participantReports: fetched } };
+  if (!left) await setCursor(c.sql, "zoom", { backfilled: true });
+  return { ok: true, detail: { users: users.length, instances: instances.length, relevant: uniq.length, reportsRead: read, events, ...(left ? { complete: false, left } : {}) } };
 }
-
-// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // The team's tracker sheet: webinar ad spend, show-ups, $97 lead-magnet sales, and every day row as typed (trc.sheet_daily, which
@@ -514,7 +446,15 @@ async function syncTargets(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
   return { ok: true, detail: { targets: Object.fromEntries(rows.map((r) => [r.name, r.value])) } };
 }
 
-export async function runSync(trigger: "cron" | "hourly" | "manual", budgetMs = 270_000): Promise<{ ok: boolean; results: Record<string, Result>; skipped?: string }> {
+export type SyncTrigger = "cron" | "hourly" | "manual" | "shadow";
+
+/**
+ * One sync into whatever db() is (the in-memory store, Supabase, or the shadow copy: see store.ts and shadow.ts). `writes: false`
+ * reads every source and plans every write-back, but writes nothing to GHL and posts nothing to Slack: the shadow run, which must not
+ * do twice what the live sync does.
+ */
+export async function runSync(trigger: SyncTrigger, budgetMs = 270_000, opts: { writes?: boolean } = {}): Promise<{ ok: boolean; results: Record<string, Result>; skipped?: string }> {
+  const writes = opts.writes ?? true;
   const sql = db();
   const c: Ctx = { sql, deadline: Date.now() + budgetMs };
   // One sync at a time: the hourly job, the daily cron and Sync now can land together. A run still open after 10 minutes died
@@ -565,7 +505,7 @@ export async function runSync(trigger: "cron" | "hourly" | "manual", budgetMs = 
   // status. After Zoom (its rebuild above) and the Sales Calls. Writes only with WELCOME_STATUS=live; otherwise a dry run that lists
   // what it would mark.
   await step("welcome_status", g, async () => {
-    const plan = await reconcileWelcomeStatus(sql, g!, { live: process.env.WELCOME_STATUS?.trim() === "live", maxWrites: 100, deadline: c.deadline });
+    const plan = await reconcileWelcomeStatus(sql, g!, { live: writes && process.env.WELCOME_STATUS?.trim() === "live", maxWrites: 100, deadline: c.deadline });
     const failed = plan.failed ?? [];
     const error = plan.aborted ? `not run: ${plan.aborted}`
       : failed.length ? `${failed.length} status write${failed.length === 1 ? "" : "s"} failed, e.g. ${failed[0]!.appointment_id}: ${failed[0]!.error}` : undefined;
@@ -574,13 +514,13 @@ export async function runSync(trigger: "cron" | "hourly" | "manual", budgetMs = 
   // GHL's "attended" / "stayed till pitch" tags on webinar attendees matched by name (webinar-tags.ts). After the Zoom rebuild. Writes
   // only with WEBINAR_TAGS=live; otherwise a dry run that lists what it would add and who it could not match.
   await step("webinar_tags", g, async () => {
-    const plan = await reconcileWebinarTags(sql, g!, { live: process.env.WEBINAR_TAGS?.trim() === "live", maxWrites: 200, deadline: c.deadline });
+    const plan = await reconcileWebinarTags(sql, g!, { live: writes && process.env.WEBINAR_TAGS?.trim() === "live", maxWrites: 200, deadline: c.deadline });
     const failed = plan.failed ?? [];
     const error = failed.length ? `${failed.length} tag write${failed.length === 1 ? "" : "s"} failed, e.g. ${failed[0]!.contactId}: ${failed[0]!.error}` : undefined;
     return { ok: !failed.length, ...(error ? { error } : {}), detail: summarizeWebinarTags(plan) };
   });
   await step("partial_tags", g, async () => {
-    const plan = await reconcilePartialTags(sql, g!, { live: process.env.PARTIAL_TAGS?.trim() === "live", deadline: c.deadline });
+    const plan = await reconcilePartialTags(sql, g!, { live: writes && process.env.PARTIAL_TAGS?.trim() === "live", deadline: c.deadline });
     const failed = plan.failed ?? [];
     const error = plan.aborted ? `not run: ${plan.aborted}`
       : failed.length ? `${failed.length} tag write${failed.length === 1 ? "" : "s"} failed, e.g. ${failed[0]!.contactId}: ${failed[0]!.error}` : undefined;
@@ -591,6 +531,6 @@ export async function runSync(trigger: "cron" | "hourly" | "manual", budgetMs = 
   await sql`update trc.sync_runs set finished_at = now(), ok = ${ok}, detail = ${sql.json(results as postgres.JSONValue)} where id = ${run!.id}`;
   for (const [name, r] of Object.entries(results)) if (!r.ok) console.error(`[sync] ${trigger} run ${run!.id}: ${name} failed: ${r.error ?? "no error message"}`);
   // Alerts on a step that keeps failing, stale data or a stopped scheduler (sync-health.ts). Never fails the sync.
-  await checkSyncHealth(sql).catch((err) => console.error(`[sync-health] check failed: ${err instanceof Error ? err.message : String(err)}`));
+  if (writes) await checkSyncHealth(sql).catch((err) => console.error(`[sync-health] check failed: ${err instanceof Error ? err.message : String(err)}`));
   return { ok, results };
 }

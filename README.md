@@ -1,7 +1,27 @@
 # TRC Dashboard
 
 Webinar → onboarding → high-ticket funnel for Tiffany Rose Coaching, at
-https://trc.jtylerray.com. Next.js on Vercel, data in Supabase Postgres.
+https://trc.jtylerray.com. Next.js on Vercel. The data comes from the APIs
+(GHL, Whop, Meta, Zoom, the tracker sheet); no hosted database is needed.
+
+## Where the data lives (moving off Supabase, 2026-12)
+
+- `TRC_STORE=memory`: Postgres runs inside the server (PGlite, `src/lib/store.ts`),
+  built from `db/migrations`, so every view and query is unchanged. The sync fills
+  it from the APIs. A gzipped copy is kept in Vercel's runtime cache
+  (`src/lib/snapshot.ts`) so new servers and the next sync start from it. It is
+  a cache: if Vercel drops it, the next sync reads every source again. Hourly
+  sync = Vercel Cron (`vercel.json`, `via=vercel`).
+- `TRC_STORE` unset: Supabase, as before (hourly sync = pg_cron in Supabase).
+- **Shadow run** (`src/lib/shadow.ts`, hourly): builds a second in-memory copy
+  from the APIs with every GHL/Slack write off, and diffs every dashboard number
+  against Supabase. Report in the logs under `[shadow]`. The switch to
+  `TRC_STORE=memory` waits until the diff is clean, and the live store's first
+  copy is the shadow's.
+- Zoom attendance comes from Zoom's reports (Server-to-Server OAuth app,
+  `ZOOM_*`), kept as the same joined/left events the webhook used to push, so
+  one rebuild (`zoom-webhook.ts`) decides attendance either way. Zoom keeps
+  reports for about 6 months; older webinars fall back to the sheet's show-ups.
 
 ## How it works
 
