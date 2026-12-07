@@ -252,6 +252,15 @@ export type Numbers = {
 const COUNTED: ReadonlySet<Status> = new Set(["showed", "no_show", "cancelled", "not_filed"]);
 
 /** Every number for the calls whose slot falls in [from, to). */
+/**
+ * Tyler (2026-12-07): the names behind Cash collected and Contracted. Every counted call in the dates that has cash or a contract
+ * value, oldest first: the same calls `numbers` adds up, so the rows always sum to the two cards.
+ */
+export function moneyRows(calls: Call[], from: Date, to: Date): Call[] {
+  return calls.filter((c) => c.slot_at! >= from && c.slot_at! < to && COUNTED.has(c.status) && ((c.cash_collected ?? 0) !== 0 || (c.contract_value ?? 0) !== 0))
+    .sort((a, b) => +a.slot_at! - +b.slot_at!);
+}
+
 export function numbers(calls: Call[], from: Date, to: Date): Numbers {
   const inRange = calls.filter((c) => c.slot_at! >= from && c.slot_at! < to);
   const counted = inRange.filter((c) => COUNTED.has(c.status));

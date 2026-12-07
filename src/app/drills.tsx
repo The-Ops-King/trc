@@ -4,7 +4,7 @@
 import type { ReactNode } from "react";
 import { closerLabel, type Closer } from "@/lib/roster-core";
 import { GROUP_LABEL, TYPE_LABEL, num, usd } from "@/lib/format";
-import { attendedPeople, buyersFromCalls, type FunnelRows, type PeriodFunnel } from "@/lib/funnel";
+import { attendedPeople, buyersFromCalls, cashByPerson, type FunnelRows, type PeriodFunnel } from "@/lib/funnel";
 import { Drill } from "./ui";
 
 export const DRILL = { attended: "drill-attended", fromCalls: "drill-from-calls", rate: "drill-rate", cash: "drill-cash" } as const;
@@ -116,6 +116,26 @@ function CashTable({ rows, ctx, total }: { rows: FunnelRows; ctx: Ctx; total: nu
         <tfoot><tr><td>{num(pays.length)} payment{pays.length === 1 ? "" : "s"}</td><td /><td /><td>{usd(total)}</td><td /><td /></tr></tfoot>
       </table>
     </div>
+  );
+}
+
+/** The names behind a cash card, printed under its number: each buyer and their cash in the period, adding up to the card. */
+export function CashNames({ rows, contactUrl }: { rows: FunnelRows; contactUrl: (id: string | null) => string | null }) {
+  const people = cashByPerson(rows.payments);
+  if (people.length === 0) return null;
+  return (
+    <ul className="cash-names">
+      {people.map((p) => {
+        const href = contactUrl(p.contact_id);
+        const label = p.name ?? (p.email_key.includes(":") ? "No name in GHL" : p.email_key);
+        return (
+          <li key={p.email_key}>
+            <span>{href ? <a href={href} target="_blank" rel="noopener noreferrer">{label}</a> : label}</span>
+            <span>{usd(p.cash, p.cash % 1 ? 2 : 0)}</span>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 

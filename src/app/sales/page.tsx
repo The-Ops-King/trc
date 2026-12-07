@@ -6,7 +6,7 @@ import { dateTime, usd } from "@/lib/format";
 import { loadRoster } from "@/lib/roster";
 import { loadSalesTracker } from "@/lib/sales-tracker-data";
 import { ready } from "@/lib/db";
-import { cashMismatches, numbers, DISPOSITION_LABEL, OBJECTION_LABEL, OBJECTIONS, PACKAGE_LABEL, type Basis, type Call, type Flag, type ShowSource } from "@/lib/sales-tracker";
+import { cashMismatches, moneyRows, numbers, DISPOSITION_LABEL, OBJECTION_LABEL, OBJECTIONS, PACKAGE_LABEL, type Basis, type Call, type Flag, type ShowSource } from "@/lib/sales-tracker";
 import { Card, Section } from "../ui";
 import { Tabs } from "../tabs";
 
@@ -97,6 +97,7 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
   const { calls, pays, missing, zoomNoRecord, people, step, lastOk, recordCount, calendars } = data;
   const calendarName = (id: string) => calendars.find((k) => k.id === id)?.name ?? id;
   const n = numbers(calls, from, to);
+  const money = moneyRows(calls, from, to);
   const inRange = calls.filter((c) => c.slot_at! >= from && c.slot_at! < to);
   const whopInRange = pays.filter((p) => p.paid_at >= from && p.paid_at < to);
   const whopCash = whopInRange.reduce((a, p) => a + p.net_usd, 0);
@@ -201,6 +202,20 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
             <Card title="Cash per call on calendar" value={n.cashPerCall === null ? "—" : usd(n.cashPerCall)} info={<>Sales Call cash ÷ calls on calendar.</>} />
             <Card title="Contracted" value={usd(n.contract)} sub="Contract Value on the Sales Calls" />
           </div>
+          {money.length > 0 && (
+            <div className="table-wrap" style={{ marginTop: 10 }}>
+              <table>
+                <thead><tr><th>Who (the calls behind Cash collected and Contracted)</th><th>Call</th><th>Disposition</th><th>Cash</th><th>Contract</th></tr></thead>
+                <tbody>
+                  {money.map((c) => { const href = contactUrl(c.contact_id ?? null); return (
+                    <tr key={c.id}><td>{href ? <a href={href} target="_blank" rel="noopener noreferrer">{who(c)}</a> : who(c)}</td><td>{slotText(c.slot_at!)}</td>
+                      <td>{c.disposition ? DISPOSITION_LABEL[c.disposition as keyof typeof DISPOSITION_LABEL] ?? c.disposition : "—"}</td>
+                      <td>{usd(c.cash_collected ?? 0)}</td><td>{usd(c.contract_value ?? 0)}</td></tr>); })}
+                  <tr><td><b>Total</b></td><td></td><td></td><td><b>{usd(n.cashSalesCall)}</b></td><td><b>{usd(n.contract)}</b></td></tr>
+                </tbody>
+              </table>
+            </div>
+          )}
           {mismatches.length > 0 && (
             <div className="table-wrap" style={{ marginTop: 10 }}>
               <table>

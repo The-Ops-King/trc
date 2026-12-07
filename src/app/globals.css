@@ -142,6 +142,9 @@ ul.defs b { color: var(--text); }
 @media (max-width: 400px) { .g2 { grid-template-columns: 1fr; } }
 .metric-value .unit { font: 500 13px var(--sans); color: var(--muted); margin-left: 6px; }
 .metric-sub .strong { color: var(--text); font-size: 14px; }
+.cash-names { list-style: none; margin: 4px 0 0; padding: 0; width: 100%; display: flex; flex-direction: column; gap: 2px; }
+.cash-names li { display: flex; justify-content: space-between; gap: 12px; color: var(--text); }
+.cash-names li span:last-child { font-variant-numeric: tabular-nums; }
 .delta { font: 600 12px var(--sans); margin-top: 2px; }
 .delta .muted { font-weight: 400; }
 .delta.good { color: #1f7a33; }
