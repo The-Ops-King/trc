@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { adKey, buildPeople, countPartials, partialsByAd, partialsBySession, type ApptRecord, type RegRecord } from "./partials.ts";
+import { adKey, buildPeople, countPartials, partialsByAd, partialsBySession, registrantsBySession, type ApptRecord, type RegRecord } from "./partials.ts";
 import { isTestOrTeam } from "./people.ts";
 
 const reg = (id: string, o: Partial<RegRecord>): RegRecord => ({
@@ -102,4 +102,24 @@ test("opt-in counts only registrants who came through an ad: Facebook source, or
   const c = countPartials(people, new Date("2026-11-01"), new Date("2026-12-01"), new Set(["2026-11-10"]), (d) => d.toISOString().slice(0, 10));
   assert.equal(c.registrantsOnAdDays, 5);
   assert.equal(c.adRegistrantsOnAdDays, 2);
+});
+
+test("registrants per webinar are people: two emails of one person count once, and the as-of cut reads when they registered", () => {
+  const w1 = new Date("2026-12-01T17:00:00Z"), w2 = new Date("2026-12-03T19:00:00Z");
+  const people = buildPeople(
+    [reg("1", { contact_id: "c1", full_name: "A A", email: "a@x.com", phone: "5551112222", session_at: w1, created_at: new Date("2026-11-28T18:00:00Z") }),
+     reg("2", { contact_id: "c9", full_name: "A A", email: "a2@x.com", phone: "5551112222", session_at: w1, created_at: new Date("2026-11-29T18:00:00Z") }),
+     reg("3", { contact_id: "c2", full_name: "B B", email: "b@x.com", session_at: w2, created_at: new Date("2026-12-02T18:00:00Z") }),
+     reg("4", { contact_id: "c1", full_name: "A A", email: "a@x.com", session_at: w2, created_at: new Date("2026-12-02T19:00:00Z") })],
+    [],
+  );
+  const from = new Date("2026-11-30"), to = new Date("2026-12-07");
+  const all = registrantsBySession(people, from, to);
+  assert.equal(all.bySession.get(w1.toISOString()), 1);   // a@ and a2@ are one person (same name and phone)
+  assert.equal(all.bySession.get(w2.toISOString()), 2);
+  assert.equal(all.total, 2);                               // someone in both webinars counts once in the week
+  const early = registrantsBySession(people, from, to, new Date("2026-12-01T00:00:00Z"));
+  assert.equal(early.bySession.get(w2.toISOString()), undefined);
+  assert.equal(early.total, 1);
+  assert.equal(registrantsBySession(people, new Date("2026-12-02"), to).bySession.get(w1.toISOString()), undefined);
 });

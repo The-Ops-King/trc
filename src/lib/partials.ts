@@ -114,3 +114,21 @@ export function partialsBySession(people: FunnelPerson[]): Map<string, Row> {
 }
 
 export const adKey = (campaign: string | null, adset: string | null, ad: string | null) => `${campaign ?? ""}|${adset ?? ""}|${ad ?? ""}`;
+
+/**
+ * The people registered for webinars starting in [from, to), per webinar (by its start, ISO) and in all, counting registrations made
+ * by `asOf` (all of them when it is left out). People, not emails: the same count as "Registered" in the webinar table, so attendance
+ * and cost per registrant divide by the number the page shows (until 2026-12-07 they divided by distinct emails: 889 against 883).
+ */
+export function registrantsBySession(people: FunnelPerson[], from: Date, to: Date, asOf?: Date): { bySession: Map<string, number>; total: number } {
+  const bySession = new Map<string, number>();
+  let total = 0;
+  for (const p of people) {
+    const sessions = new Set(p.regs.filter((r) => r.sessionAt && r.sessionAt >= from && r.sessionAt < to && (!asOf || r.at <= asOf))
+      .map((r) => r.sessionAt!.toISOString()));
+    if (!sessions.size) continue;
+    total++;
+    for (const s of sessions) bySession.set(s, (bySession.get(s) ?? 0) + 1);
+  }
+  return { bySession, total };
+}
