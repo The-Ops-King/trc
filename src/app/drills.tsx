@@ -2,7 +2,7 @@
 // calls, high-ticket cash and the high-ticket purchase rate. Every list is made from the rows its card is counted from
 // (lib/funnel.ts), so its total row is the card's number.
 import type { ReactNode } from "react";
-import { CALL_HOSTS } from "@/lib/config";
+import { closerLabel, type Closer } from "@/lib/roster-core";
 import { GROUP_LABEL, TYPE_LABEL, num, usd } from "@/lib/format";
 import { attendedPeople, buyersFromCalls, type FunnelRows, type PeriodFunnel } from "@/lib/funnel";
 import { Drill } from "./ui";
@@ -15,12 +15,12 @@ const dayTime = (d: Date) => `${day(d)}, ${fmt({ hour: "numeric", minute: "2-dig
 const offer = (g: string) => GROUP_LABEL[g] ?? g;
 
 /** A host or closer, by GHL user id or by the Sales Call's closer key. A booking from before the round robin has no host. */
-function closerName(v: string | null): ReactNode {
+function closerName(v: string | null, roster: ReadonlyArray<Closer>): ReactNode {
   if (!v) return <span className="muted">none assigned</span>;
-  return CALL_HOSTS.find((h) => h.ghlUserId === v || h.key === v)?.name ?? <span className="muted">{v}</span>;
+  return closerLabel(v, roster) ?? <span className="muted">{v}</span>;
 }
 
-type Ctx = { contactUrl: (id: string | null) => string | null };
+type Ctx = { contactUrl: (id: string | null) => string | null; roster: ReadonlyArray<Closer> };
 
 function Person({ name, email, contactId, ctx }: { name: string | null; email: string; contactId: string | null; ctx: Ctx }) {
   const href = ctx.contactUrl(contactId);
@@ -48,7 +48,7 @@ function AttendedTable({ rows, ctx }: { rows: FunnelRows; ctx: Ctx }) {
               <tr key={p.email_key}>
                 <td><Person name={p.name} email={p.email_key} contactId={p.contact_id} ctx={ctx} /></td>
                 <td>{dayTime(first.start_at)}{p.calls.length > 1 && <span className="muted small"> + {p.calls.length - 1} more</span>}</td>
-                <td>{closerName(first.host_user_id)}</td>
+                <td>{closerName(first.host_user_id, ctx.roster)}</td>
                 <td>{p.bought ? <>{offer(p.bought.group)} · {usd(p.bought.cash)} <span className="muted small">· {day(p.bought.at)}</span></> : <span className="muted">not yet</span>}</td>
               </tr>
             );
@@ -79,8 +79,8 @@ function FromCallsTable({ rows, ctx }: { rows: FunnelRows; ctx: Ctx }) {
             <tr key={b.email_key}>
               <td><Person name={b.name} email={b.email_key} contactId={b.contact_id} ctx={ctx} /></td>
               <td>{dayTime(b.call_at)}</td>
-              <td>{closerName(b.call_host_user_id)}</td>
-              <td>{b.purchases.map((p) => <div key={p.product_group}>{closerName(closerOf(b.email_key, p.product_group))}</div>)}</td>
+              <td>{closerName(b.call_host_user_id, ctx.roster)}</td>
+              <td>{b.purchases.map((p) => <div key={p.product_group}>{closerName(closerOf(b.email_key, p.product_group), ctx.roster)}</div>)}</td>
               <td>{b.purchases.map((p) => <div key={p.product_group}>{offer(p.product_group)}</div>)}</td>
               <td>{b.purchases.map((p) => <div key={p.product_group}>{day(p.first_paid_at)}</div>)}</td>
               <td>{b.purchases.map((p) => <div key={p.product_group}>{usd(p.cash_usd)}</div>)}</td>
@@ -109,7 +109,7 @@ function CashTable({ rows, ctx, total }: { rows: FunnelRows; ctx: Ctx; total: nu
               <td>{offer(p.product_group)}</td>
               <td>{usd(p.net_usd, p.net_usd % 1 ? 2 : 0)}</td>
               <td>{p.payment_type ? TYPE_LABEL[p.payment_type] ?? p.payment_type : "—"} · {p.source === "shop_pay" ? "Shop Pay" : "Whop"}</td>
-              <td>{p.closer || p.call_at ? closerName(p.closer) : <span className="muted">no call before paying</span>}</td>
+              <td>{p.closer || p.call_at ? closerName(p.closer, ctx.roster) : <span className="muted">no call before paying</span>}</td>
             </tr>
           ))}
         </tbody>
@@ -120,11 +120,12 @@ function CashTable({ rows, ctx, total }: { rows: FunnelRows; ctx: Ctx; total: nu
 }
 
 /** The four popups, once each on the page; every card that shows one of these numbers opens the same one. */
-export function FunnelDrills({ rows, funnel, periodLabel, hostName, contactUrl }: {
+export function FunnelDrills({ rows, funnel, periodLabel, hostName, contactUrl, roster }: {
   rows: FunnelRows; funnel: PeriodFunnel; periodLabel: string; hostName: string | null; contactUrl: (id: string | null) => string | null;
+  roster: ReadonlyArray<Closer>;
 }) {
   const aCall = hostName ? `one of ${hostName}'s welcome calls` : "a welcome call";
-  const ctx: Ctx = { contactUrl };
+  const ctx: Ctx = { contactUrl, roster };
   const others = funnel.ht_buyers - funnel.ht_after_onb_attended;
   const rate = funnel.onb_attended ? `${((funnel.ht_after_onb_attended / funnel.onb_attended) * 100).toFixed(1)}%` : "—";
   return (

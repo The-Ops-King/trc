@@ -3,8 +3,8 @@
 // loads rows, this file decides what each call was and every number, so the rules are tested in one place (sales-tracker.test.ts).
 //
 // Rules (Tyler, 2026-11-20):
-// - The tracker's closers only (SALES_TRACKER.closers: Nick and Tiffany), both or one of them as the page's toggle says. A record
-//   for any other closer is left out of every number.
+// - Every closer the Sales Calls name (roster-core.ts: Daniel, Nick, Tiffany as of 2026-12-07), all or one of them as the page's
+//   toggle says. A record with no closer counts under the closer who hosts its booking, flagged; one with neither is left out.
 // - One call per slot. A slot the engine marked "rescheduled" is not a call, unless something shows the call happened on it
 //   (a recording, a call length, an objection, a disposition): then it is a call that showed and was moved afterwards.
 // - Calls on calendar = showed + no-show + cancelled + not filed (past slots nobody filed). Cancels count (James's definition).
@@ -60,6 +60,8 @@ export type SalesCallRow = {
   outcome: string | null; disposition: string | null; objection: string | null; call_type: string | null; package: string | null;
   pitched: string | null; cash_collected: number | null; contract_value: number | null; payment_terms: string | null;
   recording_url: string | null; duration_min: number | null; next_step_date: string | null; created_at: Date | null; updated_at: Date | null;
+  /** The record has no closer; `closer` is the closer who hosts its booking (roster-core.ts closerOf). */
+  closer_inferred?: boolean;
 };
 
 const text = (v: unknown): string | null => {
@@ -117,7 +119,8 @@ export type Flag =
   | "off_calendar"            // the appointment is not on a tracker calendar
   | "no_appointment"          // the appointment is not in the synced calendars (deleted, or a test/team booking)
   | "no_sales_call"           // a booking with the closer that has no Sales Call (counted only with "Bookings with no Sales Call: count")
-  | "two_closes";             // the same person closed won / deposit on two calls within 30 days: likely one sale filed twice
+  | "two_closes"              // the same person closed won / deposit on two calls within 30 days: likely one sale filed twice
+  | "closer_from_booking";    // the Sales Call has no closer; counted under the closer who hosts its booking
 
 export type Call = SalesCallRow & {
   packageFrom?: "sales_call" | "whop";   // where the package came from: the Sales Call, else the person's Whop products
@@ -171,6 +174,7 @@ export function classify(
       status = zoom ? "showed" : status === "moved" ? "moved" : "no_show";
     }
     if (r.id.startsWith("booking:")) flags.push("no_sales_call");
+    if (r.closer_inferred) flags.push("closer_from_booking");
     if (!a) flags.push("no_appointment");
     else if (!o.calendars.includes(a.calendar_id)) flags.push("off_calendar");
 

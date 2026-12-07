@@ -4,7 +4,7 @@
 import "server-only";
 import { getCache } from "@vercel/functions";
 import type postgres from "postgres";
-import { CALL_HOSTS, SALES_TRACKER } from "./config";
+import { rosterIn } from "./roster";
 import { SHADOW_COPY, memoryStore, saveMemoryStore, serial, supabaseDb, withSql } from "./db";
 import { env } from "./env";
 import { laDay, loadDashboard, type WeekBounds } from "./metrics";
@@ -43,17 +43,21 @@ async function everything(sql: postgres.Sql, now: Date): Promise<Record<string, 
     const mon = shiftYmd(today, -(isoDow - 1));
     const weeks: WeekBounds = { lastMon: startOfLaDay(shiftYmd(mon, -7)), thisMon: startOfLaDay(mon), nextMon: startOfLaDay(shiftYmd(mon, 7)) };
     const out: Record<string, unknown> = {};
+    // the roster is the store's own (roster.ts), so a store that has another closer list shows up as a difference
+    const roster = await serial(() => rosterIn(sql));
+    out.roster = roster;
+    const hosts = roster.filter((c) => c.ghlUserId);
     for (const days of [7, 30, 120]) {
       const fromYmd = shiftYmd(today, -(days - 1));
       const from = startOfLaDay(fromYmd), prevFrom = startOfLaDay(shiftYmd(fromYmd, -days));
-      for (const host of [null, ...CALL_HOSTS.map((h) => h.ghlUserId)]) {
+      for (const host of [null, ...hosts.map((h) => h.ghlUserId)]) {
         const d = await loadDashboard(from, now, prevFrom, new Date(now.getTime() + 14 * DAY), weeks, undefined, host);
         // when each store last synced is not a number on the page to compare
         const { sync: _s, lastOk: _l, ...rest } = d;
-        out[`webinar ${days}d ${host ? CALL_HOSTS.find((h) => h.ghlUserId === host)!.key : "all"}`] = rest;
+        out[`webinar ${days}d ${host ? hosts.find((h) => h.ghlUserId === host)!.key : "all"}`] = rest;
       }
     }
-    const sales = await loadSalesTracker({ now, closers: SALES_TRACKER.closers, basis: "evidence", shows: "salescall", bookings: true, dayStart: (d) => startOfLaDay(laDay(d)) });
+    const sales = await loadSalesTracker({ now, closers: null, basis: "evidence", shows: "salescall", bookings: true, dayStart: (d) => startOfLaDay(laDay(d)) });
     const { lastOk: _l, step: _s, ...salesRest } = sales;
     out.sales = salesRest;
     out.sheetCheck = await serial(() => openCounts(sql));

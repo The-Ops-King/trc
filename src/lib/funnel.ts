@@ -46,7 +46,7 @@ export type HtPayment = {
   method: string | null;
   payment_type: string | null;   // the purchase's: pif, third_party_financing, payment_plan
   /** Who closed it: the Shop Pay Sales Call's closer, else the host of the last welcome call they showed to before paying. */
-  closer: string | null;         // a CALL_HOSTS key (nick, tiffany) or a GHL user id
+  closer: string | null;         // a Sales Call closer key (daniel, nick, tiffany) or a GHL user id
   call_at: Date | null;
 };
 
