@@ -1,6 +1,7 @@
 import "server-only";
 import { env } from "./env";
-import { periodTotals, sessionMetrics } from "./metrics";
+import { periodTotals, sessionMetrics, withPeopleRegistrants } from "./metrics";
+import { loadFunnelPeople } from "./dash";
 import { GROUP_LABEL, TYPE_LABEL, div, num, pct, sessionLabel, usd } from "./format";
 
 /** Posts yesterday's numbers and the latest completed webinar session to Slack. */
@@ -14,7 +15,8 @@ export async function postDailyReport(syncOk: boolean) {
   // one after another: the one connection hangs on queries sent together (db.ts)
   const day = await periodTotals(dayAgo, now);
   const week = await periodTotals(weekAgo, now);
-  const sessions = await sessionMetrics(new Date(now.getTime() - 30 * 86_400_000), now);
+  const monthAgo = new Date(now.getTime() - 30 * 86_400_000);
+  const sessions = withPeopleRegistrants(await sessionMetrics(monthAgo, now), (await loadFunnelPeople()).people, monthAgo, now);
   const last = sessions[0];
 
   const lines = (t: typeof day) => [

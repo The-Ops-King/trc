@@ -3,6 +3,7 @@ import { db, serial } from "./db";
 import { lastDataSyncAt } from "./sync-health";
 import { rebuildDirty } from "./zoom-webhook";
 import { daily, highTicketBuyers, loadFunnelPeople, loadTargets, ltvCac, resultsByAd } from "./dash";
+import { registrantsBySession, type FunnelPerson } from "./partials.ts";
 
 import { PITCH_MINUTE } from "./config";
 import { funnelFromRows, type FunnelRows, type PeriodFunnel } from "./funnel.ts";
@@ -106,7 +107,9 @@ export async function sessionMetrics(from: Date, to: Date, host: string | null =
              count(distinct email_key) filter (
                where start_at < now() and coalesce(appointment_status, '') <> 'cancelled'
              )::int as past,
-             count(distinct email_key) filter (where attended)::int as attended,
+             -- a cancelled booking is out of every welcome call number, as in the period cards (funnel-sql.ts): counting its
+             -- attendance here showed 5 attended of 4 booked for Nov 19
+             count(distinct email_key) filter (where attended and coalesce(appointment_status, '') <> 'cancelled')::int as attended,
              count(distinct email_key) filter (
                where attended is null and start_at < now() and coalesce(appointment_status, '') <> 'cancelled'
              )::int as unknown
@@ -242,15 +245,6 @@ export async function periodFunnel(from: Date, to: Date, host: string | null = n
   return { ...funnelFromRows(rows), rows };
 }
 
-/** Unique people registered for any webinar session that starts in [from, to) (someone in both of a week's webinars counts once). */
-export async function sessionRegistrants(from: Date, to: Date): Promise<number> {
-  const sql = db();
-  const [r] = await sql<Array<{ n: number }>>`
-    select count(distinct lower(email))::int as n from trc.registrations
-    where session_at >= ${from} and session_at < ${to} and email is not null`;
-  return r?.n ?? 0;
-}
-
 /** The last Pacific day inside a half-open window [from, to): the day of the instant just before `to`. */
 const lastDay = (to: Date) => laDay(new Date(to.getTime() - 1));
 
@@ -274,26 +268,20 @@ export async function lastSync() {
 export type WeekBounds = { lastMon: Date; thisMon: Date; nextMon: Date };
 
 /**
- * Registrants for each webinar starting in [from, to), counting only sign-ups made by `asOf`, plus the unique total. Used to compare
- * this week with last week at the same point in time: last week's webinars as of exactly seven days ago.
- */
-export async function registrantsAsOf(from: Date, to: Date, asOf: Date): Promise<{ bySession: Array<{ session_at: Date; registrants: number }>; total: number }> {
-  const sql = db();
-  const bySession = await sql<Array<{ session_at: Date; registrants: number }>>`
-    select session_at, count(distinct lower(email))::int as registrants from trc.registrations
-    where session_at >= ${from} and session_at < ${to} and created_at <= ${asOf} and email is not null
-    group by session_at`;
-  const [t] = await sql<Array<{ n: number }>>`
-    select count(distinct lower(email))::int as n from trc.registrations
-    where session_at >= ${from} and session_at < ${to} and created_at <= ${asOf} and email is not null`;
-  return { bySession, total: t?.n ?? 0 };
-}
-
-/**
  * Everything the dashboard page shows, loaded one query at a time. Supabase's pooler did not answer queries sent stacked on one
  * another (2026-11-10: the page sent ten at once and hung; the same queries one after another take milliseconds each), so each
  * query waits for the one before. The diagnostic endpoint runs this same function.
  */
+
+/**
+ * Sets each webinar's registrants to the people registered for it (partials.ts), the count the webinar table shows, so attendance
+ * and cost per registrant divide by it. sessionMetrics counts distinct emails, which counts someone who signed up with two emails twice.
+ */
+export function withPeopleRegistrants(rows: SessionRow[], people: FunnelPerson[], from: Date, to: Date): SessionRow[] {
+  const by = registrantsBySession(people, from, to).bySession;
+  for (const r of rows) r.registrants = by.get(r.session_at.toISOString()) ?? 0;
+  return rows;
+}
 
 export async function loadDashboard(from: Date, to: Date, prevFrom: Date, sessionsTo: Date, weeks: WeekBounds, onStep?: (label: string, ms: number) => void, host: string | null = null) {
   // Runs queued behind any webhook work on this server (see serial in db.ts).
@@ -317,9 +305,6 @@ async function loadDashboardNow(from: Date, to: Date, prevFrom: Date, sessionsTo
   const pSessions = await step("prev.sessionMetrics", () => sessionMetrics(prevFrom, from, host));
   // this week's and last week's webinars, each by its own date (Monday to Sunday, Pacific)
   const weekSessions = await step("weeks.sessionMetrics", () => sessionMetrics(weeks.lastMon, weeks.nextMon, host));
-  const thisWeekPeople = await step("weeks.thisWeekPeople", () => sessionRegistrants(weeks.thisMon, weeks.nextMon));
-  const lastWeekPeople = await step("weeks.lastWeekPeople", () => sessionRegistrants(weeks.lastMon, weeks.thisMon));
-  const lastWeekAsOf = await step("weeks.lastWeekAsOf", () => registrantsAsOf(weeks.lastMon, weeks.thisMon, new Date(Date.now() - 7 * 86_400_000)));
   const targets = await step("targets", () => loadTargets());
   const ads = await step("resultsByAd", () => resultsByAd(from, to));
   const days = await step("daily", () => daily(from, to));
@@ -327,5 +312,14 @@ async function loadDashboardNow(from: Date, to: Date, prevFrom: Date, sessionsTo
   const ltv = await step("ltvCac", () => ltvCac(from, to, totals.ad_spend));
   const pLtv = await step("prev.ltvCac", () => ltvCac(prevFrom, from, pTotals.ad_spend));
   const funnelPeople = await step("partials", () => loadFunnelPeople());
+  // registrants are people everywhere on the page (partials.ts), never distinct emails
+  const people = funnelPeople.people;
+  withPeopleRegistrants(sessions, people, from, sessionsTo);
+  withPeopleRegistrants(pSessions, people, prevFrom, from);
+  withPeopleRegistrants(weekSessions, people, weeks.lastMon, weeks.nextMon);
+  const thisWeekPeople = registrantsBySession(people, weeks.thisMon, weeks.nextMon).total;
+  const lastWeekPeople = registrantsBySession(people, weeks.lastMon, weeks.thisMon).total;
+  const asOf = registrantsBySession(people, weeks.lastMon, weeks.thisMon, new Date(Date.now() - 7 * 86_400_000));
+  const lastWeekAsOf = { bySession: [...asOf.bySession].map(([k, n]) => ({ session_at: new Date(k), registrants: n })), total: asOf.total };
   return { totals, funnel, sessions, sync, lastOk, pTotals, pFunnel, pSessions, weekSessions, thisWeekPeople, lastWeekPeople, lastWeekAsOf, targets, ads, days, buyers, ltv, pLtv, funnelPeople };
 }
