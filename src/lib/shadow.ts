@@ -26,6 +26,7 @@ export type ShadowReport = {
   compared: number;
   differing: number;
   differences: Difference[];
+  rows: Record<string, unknown>;
   ms: number;
 };
 
@@ -74,6 +75,40 @@ async function copyZoomEvents(mem: postgres.Sql): Promise<number> {
   return n;
 }
 
+/**
+ * The source tables row by row: which keys one store has and the other doesn't, and how many rows differ in a value that is read
+ * from the source (synced_at and the like are left out). Names the record behind a number that differs.
+ */
+const KEYED: Array<{ table: string; key: string; cols: string }> = [
+  { table: "registrations", key: "submission_id", cols: "contact_id, lower(email), full_name, created_at, session_at, utm_campaign, utm_content, utm_term" },
+  { table: "appointments", key: "id", cols: "contact_id, lower(email), kind, calendar_id, start_at, appointment_status, host_user_id" },
+  { table: "sales_calls", key: "id", cols: "contact_id, disposition, closer, cash_collected, contract_value, payment_terms, slot_at" },
+  { table: "whop_payments", key: "id", cols: "lower(email), status, paid_at, total_usd, refunded_usd, product_id, excluded" },
+  { table: "meta_daily", key: "date::text || '|' || campaign_id", cols: "round(spend_usd::numeric, 2), impressions, link_clicks, landing_page_views" },
+  { table: "sheet_webinar_day", key: "date::text", cols: "show_ups, lm_purchases, lm_cash" },
+];
+
+async function rowDiffs(live: postgres.Sql, mem: postgres.Sql) {
+  const out: Record<string, unknown> = {};
+  for (const t of KEYED) {
+    try {
+      const read = async (sql: postgres.Sql) => new Map((await serial(() => sql.unsafe<Array<{ k: string; v: string }>>(
+        `select ${t.key} as k, row(${t.cols})::text as v from trc.${t.table}`))).map((r) => [r.k, r.v]));
+      const [a, b] = [await read(live), await read(mem)];
+      const onlyLive = [...a.keys()].filter((k) => !b.has(k)), onlyMem = [...b.keys()].filter((k) => !a.has(k));
+      const changed = [...a.keys()].filter((k) => b.has(k) && a.get(k) !== b.get(k));
+      if (onlyLive.length || onlyMem.length || changed.length) {
+        out[t.table] = {
+          live: a.size, shadow: b.size, onlyLive: onlyLive.length, onlyShadow: onlyMem.length, changed: changed.length,
+          sampleOnlyLive: onlyLive.slice(0, 10), sampleOnlyShadow: onlyMem.slice(0, 10),
+          sampleChanged: changed.slice(0, 5).map((k) => ({ k, live: a.get(k), shadow: b.get(k) })),
+        };
+      }
+    } catch (err) { out[t.table] = { error: err instanceof Error ? err.message.slice(0, 200) : String(err) }; }
+  }
+  return out;
+}
+
 export async function runShadow(budgetMs: number): Promise<ShadowReport> {
   const t0 = Date.now();
   const { sql: mem } = await memoryStore(SHADOW_COPY);
@@ -87,6 +122,7 @@ export async function runShadow(budgetMs: number): Promise<ShadowReport> {
   const live = await everything(supabaseDb(), now);
   const shadow = await everything(mem, now);
   const all = diffValues(live, shadow);
+  const rows = await rowDiffs(supabaseDb(), mem);
   const report: ShadowReport = {
     at: now.toISOString(),
     sync: {
@@ -100,6 +136,7 @@ export async function runShadow(budgetMs: number): Promise<ShadowReport> {
     compared: Object.keys(live).length,
     differing: all.length,
     differences: all.slice(0, 60),
+    rows,
     ms: Date.now() - t0,
   };
   console.log(`[shadow] ${JSON.stringify(report)}`);
