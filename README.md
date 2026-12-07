@@ -4,24 +4,22 @@ Webinar → onboarding → high-ticket funnel for Tiffany Rose Coaching, at
 https://trc.jtylerray.com. Next.js on Vercel. The data comes from the APIs
 (GHL, Whop, Meta, Zoom, the tracker sheet); no hosted database is needed.
 
-## Where the data lives (moving off Supabase, 2026-12)
+## Where the data lives
 
-- `TRC_STORE=memory`: Postgres runs inside the server (PGlite, `src/lib/store.ts`),
-  built from `db/migrations`, so every view and query is unchanged. The sync fills
-  it from the APIs. A gzipped copy is kept in Vercel's runtime cache
+No hosted database. Until 2026-12-07 the tables lived in Supabase; they were
+moved off it (Tyler: "transition TRC off of Supabase and move it to the actual
+APIs and GHL").
+
+- Postgres runs inside the server (PGlite, `src/lib/store.ts`), built from
+  `db/migrations`, so every view and query is unchanged. The sync fills it from
+  the APIs. A gzipped copy is kept in Vercel's runtime cache
   (`src/lib/snapshot.ts`) so new servers and the next sync start from it. It is
   a cache: if Vercel drops it, the next sync reads every source again. Hourly
-  sync = Vercel Cron (`vercel.json`, `via=vercel`).
-- `TRC_STORE` unset: Supabase, as before (hourly sync = pg_cron in Supabase).
-- **Shadow run** (`src/lib/shadow.ts`, hourly): builds a second in-memory copy
-  from the APIs with every GHL/Slack write off, and diffs every dashboard number
-  against Supabase. Report in the logs under `[shadow]`. The switch to
-  `TRC_STORE=memory` waits until the diff is clean, and the live store's first
-  copy is the shadow's.
-- Zoom attendance comes from Zoom's reports (Server-to-Server OAuth app,
-  `ZOOM_*`), kept as the same joined/left events the webhook used to push, so
-  one rebuild (`zoom-webhook.ts`) decides attendance either way. Zoom keeps
-  reports for about 6 months; older webinars fall back to the sheet's show-ups.
+  sync = Vercel Cron (`vercel.json`).
+- Zoom joined/left events arrive by webhook (`/api/webhooks/zoom`) and are kept
+  in GHL, custom object `custom_objects.trc_zoom_event` (`src/lib/zoom-ghl.ts`).
+  The hourly sync reads new ones and rebuilds attendance (`zoom-webhook.ts`).
+  A Zoom Server-to-Server app (`ZOOM_*`, optional) would add Zoom's reports.
 
 ## How it works
 
@@ -72,13 +70,8 @@ See `.env.example`.
 npm install
 npm test          # unit tests
 npm run typecheck
-npm run build     # migrations only run when VERCEL_ENV=production or MIGRATE=1
+npm run build
 ```
 
-`src/lib/funnel-db.test.ts` checks the card popups against a real Postgres (the welcome-call and high-ticket cards are counted from
-the same rows their popups list). It is skipped unless `TEST_DATABASE_URL` points at a scratch database with the migrations applied:
-
-```bash
-MIGRATE=1 POSTGRES_URL_NON_POOLING=$TEST_DATABASE_URL node scripts/migrate.mjs
-TEST_DATABASE_URL=postgres://… npm test
-```
+`src/lib/funnel-db.test.ts` checks the card popups against the in-memory store (the welcome-call and high-ticket cards are counted
+from the same rows their popups list).

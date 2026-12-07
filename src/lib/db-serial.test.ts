@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-// db.ts: the dashboard has one database connection, and queries sent on it at the same time make Supabase's pooler stop
+// db.ts: the dashboard has one database connection, and queries sent on it at the same time made Supabase's pooler stop
 // answering (2026-11-10, and again 2026-11-20 when the sales tracker sent six at once and hung both tabs). No code may start
 // several queries together; they run one after another.
 const root = new URL("..", import.meta.url).pathname;

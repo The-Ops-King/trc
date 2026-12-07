@@ -1,22 +1,18 @@
 // Reconciliation against a real Postgres: the welcome-call and high-ticket numbers counted from the popup rows (funnel.ts +
 // funnel-sql.ts) equal what the dashboard counted before the popups existed (the aggregate query kept below, frozen as it was on
-// 2026-11-30), for every window and host on seeded data. Needs a scratch database with the migrations applied:
-//   MIGRATE=1 POSTGRES_URL_NON_POOLING=$TEST_DATABASE_URL node scripts/migrate.mjs
-//   TEST_DATABASE_URL=postgres://… npm test
-// Skipped when TEST_DATABASE_URL is not set. It writes test rows inside a transaction and rolls it back.
+// 2026-11-30), for every window and host on seeded data. Runs on the in-memory store (store.ts), built from the same migrations.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import postgres from "postgres";
+import type postgres from "postgres";
 import { attendedPeople, buyersFromCalls, funnelFromRows, type PeriodFunnel } from "./funnel.ts";
 import { funnelRows } from "./funnel-sql.ts";
+import { openStore } from "./store.ts";
 
-const url = process.env.TEST_DATABASE_URL;
 type Conn = Parameters<typeof funnelRows>[0];
 const NICK = "H8UbUee6hajfvonGAHOS", TIFF = "mnOeNUNPmTiuwZSH890N";
-const numeric = { to: 1700, from: [1700], serialize: (x: number) => String(x), parse: (x: string) => Number(x) };
 
 /** periodFunnel as it was before the popups (src/lib/metrics.ts at 2e1421f). */
-async function before(sql: postgres.TransactionSql<{ numeric: number }>, from: Date, to: Date, host: string | null): Promise<PeriodFunnel> {
+async function before(sql: postgres.TransactionSql, from: Date, to: Date, host: string | null): Promise<PeriodFunnel> {
   const [row] = await sql<PeriodFunnel[]>`
     with onb as (
       select * from trc.onboarding_attribution
@@ -48,7 +44,7 @@ async function before(sql: postgres.TransactionSql<{ numeric: number }>, from: D
 
 const d = (s: string) => new Date(s);
 
-async function seed(tx: postgres.TransactionSql<{ numeric: number }>) {
+async function seed(tx: postgres.TransactionSql) {
   await tx`insert into trc.ghl_contacts (contact_id, full_name, email) values
     ('c_ann', 'Ann Able', 'ann@x.com'), ('c_bo', 'Bo Baker', 'BO@x.com'), ('c_cy', 'Cy Cole', 'cy@x.com'),
     ('c_di', 'Di Dunn', 'di@x.com'), ('c_ed', 'Ed Eves', null), ('c_fay', 'Fay Ford', 'fay@x.com'), ('c_gus', 'Gus Gray', 'gus@x.com')`;
@@ -97,8 +93,9 @@ const WINDOWS: Array<[string, string]> = [
   ["2026-10-01T07:00Z", "2026-12-01T08:00Z"],
 ];
 
-test("popup rows count to exactly what the cards counted before, every window and host", { skip: !url && "TEST_DATABASE_URL not set" }, async () => {
-  const sql = postgres(url!, { max: 1, onnotice: () => {}, types: { numeric } });
+test("popup rows count to exactly what the cards counted before, every window and host", async () => {
+  const store = await openStore(null);
+  const sql = store.sql;
   try {
     await sql.begin(async (tx) => {
       await seed(tx);
@@ -138,7 +135,7 @@ test("popup rows count to exactly what the cards counted before, every window an
       throw new Rollback();
     }).catch((e) => { if (!(e instanceof Rollback)) throw e; });
   } finally {
-    await sql.end();
+    await store.close();
   }
 });
 
@@ -146,8 +143,9 @@ class Rollback extends Error {}
 
 // 2026-12-03 (Tyler: "no-show means they scheduled a call, and didn't show up to the call"): a past Zoom welcome call nobody opened a
 // meeting for, with no Sales Call result, is a no-show (db/migrations/017). Each other case keeps saying nothing.
-test("a welcome call with no Zoom meeting at all is a no-show; moved, too early, too recent or unseen calls say nothing", { skip: !url && "TEST_DATABASE_URL not set" }, async () => {
-  const sql = postgres(url!, { max: 1, onnotice: () => {} });
+test("a welcome call with no Zoom meeting at all is a no-show; moved, too early, too recent or unseen calls say nothing", async () => {
+  const store = await openStore(null);
+  const sql = store.sql;
   try {
     await sql.begin(async (tx) => {
       const zoom = (id: string) => `https://us02web.zoom.us/j/${id}?pwd=x`;
@@ -184,6 +182,6 @@ test("a welcome call with no Zoom meeting at all is a no-show; moved, too early,
       throw new Rollback();
     }).catch((e) => { if (!(e instanceof Rollback)) throw e; });
   } finally {
-    await sql.end();
+    await store.close();
   }
 });

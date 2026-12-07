@@ -3,7 +3,6 @@
   "framework": "nextjs",
   "crons": [
     { "path": "/api/cron/sync", "schedule": "0 14 * * *" },
-    { "path": "/api/cron/sync?source=hourly&via=vercel", "schedule": "7 * * * *" },
-    { "path": "/api/cron/shadow", "schedule": "20 * * * *" }
+    { "path": "/api/cron/sync?source=hourly", "schedule": "7 * * * *" }
   ]
 }

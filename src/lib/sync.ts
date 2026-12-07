@@ -488,15 +488,12 @@ async function syncZoomFromGhl(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
   return { ok: true, detail: { full: sinceMs === undefined, pages: got.pages, records: got.records, notEvents: got.skipped, inserted } };
 }
 
-export type SyncTrigger = "cron" | "hourly" | "manual" | "shadow";
+export type SyncTrigger = "cron" | "hourly" | "manual";
 
 /**
- * One sync into whatever db() is (the in-memory store, Supabase, or the shadow copy: see store.ts and shadow.ts). `writes: false`
- * reads every source and plans every write-back, but writes nothing to GHL and posts nothing to Slack: the shadow run, which must not
- * do twice what the live sync does.
+ * One sync into db(), the in-memory store (store.ts).
  */
-export async function runSync(trigger: SyncTrigger, budgetMs = 270_000, opts: { writes?: boolean; zoomEventsFromGhl?: boolean } = {}): Promise<{ ok: boolean; results: Record<string, Result>; skipped?: string }> {
-  const writes = opts.writes ?? true;
+export async function runSync(trigger: SyncTrigger, budgetMs = 270_000): Promise<{ ok: boolean; results: Record<string, Result>; skipped?: string }> {
   const sql = db();
   const c: Ctx = { sql, deadline: Date.now() + budgetMs };
   // One sync at a time: the hourly job, the daily cron and Sync now can land together. A run still open after 10 minutes died
@@ -531,8 +528,8 @@ export async function runSync(trigger: SyncTrigger, budgetMs = 270_000, opts: { 
   await step("tracker_sheet", TRACKER_SHEET_ID, () => syncTrackerSheet(c, TRACKER_SHEET_ID));
   // Zoom runs last: it matches against registrations and appointments synced above.
   await step("zoom", z, () => syncZoom(c, z!));
-  // Without a database of its own (memory mode) the webhook's events are in GHL; on Supabase the webhook writes them here itself.
-  if (opts.zoomEventsFromGhl) await step("zoom_ghl", g, () => syncZoomFromGhl(c, g!));
+  // The Zoom webhook keeps its events in GHL (zoom-ghl.ts): new ones since the last run.
+  await step("zoom_ghl", g, () => syncZoomFromGhl(c, g!));
   // Attendance from the Zoom webhook's events: any meeting with events no rebuild has read yet (matches need the registrations and
   // appointments synced above).
   await step("zoom_webhook_rebuild", true, async () => ({ ok: true, detail: await rebuildDirty(sql, 200) }));
@@ -551,7 +548,7 @@ export async function runSync(trigger: SyncTrigger, budgetMs = 270_000, opts: { 
   // status. After Zoom (its rebuild above) and the Sales Calls. Writes only with WELCOME_STATUS=live; otherwise a dry run that lists
   // what it would mark.
   await step("welcome_status", g, async () => {
-    const plan = await reconcileWelcomeStatus(sql, g!, { live: writes && process.env.WELCOME_STATUS?.trim() === "live", maxWrites: 100, deadline: c.deadline });
+    const plan = await reconcileWelcomeStatus(sql, g!, { live: process.env.WELCOME_STATUS?.trim() === "live", maxWrites: 100, deadline: c.deadline });
     const failed = plan.failed ?? [];
     const error = plan.aborted ? `not run: ${plan.aborted}`
       : failed.length ? `${failed.length} status write${failed.length === 1 ? "" : "s"} failed, e.g. ${failed[0]!.appointment_id}: ${failed[0]!.error}` : undefined;
@@ -560,13 +557,13 @@ export async function runSync(trigger: SyncTrigger, budgetMs = 270_000, opts: { 
   // GHL's "attended" / "stayed till pitch" tags on webinar attendees matched by name (webinar-tags.ts). After the Zoom rebuild. Writes
   // only with WEBINAR_TAGS=live; otherwise a dry run that lists what it would add and who it could not match.
   await step("webinar_tags", g, async () => {
-    const plan = await reconcileWebinarTags(sql, g!, { live: writes && process.env.WEBINAR_TAGS?.trim() === "live", maxWrites: 200, deadline: c.deadline });
+    const plan = await reconcileWebinarTags(sql, g!, { live: process.env.WEBINAR_TAGS?.trim() === "live", maxWrites: 200, deadline: c.deadline });
     const failed = plan.failed ?? [];
     const error = failed.length ? `${failed.length} tag write${failed.length === 1 ? "" : "s"} failed, e.g. ${failed[0]!.contactId}: ${failed[0]!.error}` : undefined;
     return { ok: !failed.length, ...(error ? { error } : {}), detail: summarizeWebinarTags(plan) };
   });
   await step("partial_tags", g, async () => {
-    const plan = await reconcilePartialTags(sql, g!, { live: writes && process.env.PARTIAL_TAGS?.trim() === "live", deadline: c.deadline });
+    const plan = await reconcilePartialTags(sql, g!, { live: process.env.PARTIAL_TAGS?.trim() === "live", deadline: c.deadline });
     const failed = plan.failed ?? [];
     const error = plan.aborted ? `not run: ${plan.aborted}`
       : failed.length ? `${failed.length} tag write${failed.length === 1 ? "" : "s"} failed, e.g. ${failed[0]!.contactId}: ${failed[0]!.error}` : undefined;
@@ -577,6 +574,6 @@ export async function runSync(trigger: SyncTrigger, budgetMs = 270_000, opts: { 
   await sql`update trc.sync_runs set finished_at = now(), ok = ${ok}, detail = ${sql.json(results as postgres.JSONValue)} where id = ${run!.id}`;
   for (const [name, r] of Object.entries(results)) if (!r.ok) console.error(`[sync] ${trigger} run ${run!.id}: ${name} failed: ${r.error ?? "no error message"}`);
   // Alerts on a step that keeps failing, stale data or a stopped scheduler (sync-health.ts). Never fails the sync.
-  if (writes) await checkSyncHealth(sql).catch((err) => console.error(`[sync-health] check failed: ${err instanceof Error ? err.message : String(err)}`));
+  await checkSyncHealth(sql).catch((err) => console.error(`[sync-health] check failed: ${err instanceof Error ? err.message : String(err)}`));
   return { ok, results };
 }

@@ -7,16 +7,9 @@ function read(name: string): string | null {
   return v && v.trim() ? v.trim() : null;
 }
 
-export function required(name: string): string {
-  const v = read(name);
-  if (!v) throw new Error(`Missing environment variable ${name}`);
-  return v;
-}
-
 export const env = {
   dashboardPassword: () => read("DASHBOARD_PASSWORD"),
   cronSecret: () => read("CRON_SECRET"),
-  databaseUrl: () => required("POSTGRES_URL"),
   ghl: () => {
     const token = read("GHL_PIT");
     const locationId = read("GHL_LOCATION") ?? read("GHL_LOCATION_ID");

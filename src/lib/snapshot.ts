@@ -15,7 +15,7 @@ export type SnapshotMeta = { id: string; createdAt: string; pieces: number; byte
 
 const cache = () => getCache({ namespace: "trc-store" });
 
-/** `name` keeps the shadow run's copy apart from the dashboard's own until the switch. */
+/** `name` is the copy's name (db.ts LIVE_COPY). */
 const pointerKey = (name: string) => `${name}:pointer`;
 const pieceKey = (name: string, id: string, i: number) => `${name}:${id}:${i}`;
 
