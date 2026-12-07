@@ -16,6 +16,12 @@ export const APPOINTMENTS_FROM = "2024-01-01";
 export const EXTRA_TEAM_EMAILS: ReadonlyArray<string> = ["tiffrose1111@gmail.com"];
 
 /**
+ * Names the team joins the webinar under that differ from their GHL user's name (the webinar room gives Zoom no email, so a team
+ * member there is only known by name). Jay is "Jason Crew" in GHL and "Jay Crew" on Zoom (12/1 webinar).
+ */
+export const EXTRA_TEAM_NAMES: ReadonlyArray<string> = ["Jay Crew"];
+
+/**
  * Who hosts calls, by GHL user id, for the dashboard's host toggle (Tyler, 2026-11-16: Nick's numbers on their own, Tiffany's on
  * hers, or both). A booking with no host (made before the round robin assigned anyone) counts under "All" only.
  */

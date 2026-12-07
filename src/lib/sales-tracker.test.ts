@@ -174,3 +174,13 @@ test("sales tracker: Shop Pay is read from Payment Terms, as the database's rule
   const sql = readFileSync(new URL("../../db/migrations/009_shop_pay_sales.sql", import.meta.url), "utf8");
   assert.match(sql, /payment_terms ~\* 'shop\\s\*pay'/);
 });
+
+test("sales tracker: one person closed on two calls within 30 days is flagged on both (Stacy Skaggs, Dec 1)", () => {
+  const base = rows.find((r: { closer: string | null; slot_at: Date | null }) => r.closer === "nick" && r.slot_at)!;
+  const close = (id: string, at: string) => ({ ...base, id, appointment_id: id, contact_id: "stacy", closer: "daniel", outcome: "showed",
+    disposition: "closed_won", cash_collected: 7777, contract_value: 7777, slot_at: new Date(at) });
+  const later = close("c3", "2027-02-01T19:00:00Z");
+  const calls = classify([close("c1", "2026-12-01T19:00:00Z"), close("c2", "2026-12-01T22:00:00Z"), later], appts, none,
+    { now: new Date("2027-03-01T00:00:00Z"), closers: ["daniel"], calendars: CAL, basis: "evidence", shows: "salescall" });
+  assert.deepEqual(calls.map((c) => c.flags.includes("two_closes")), [true, true, false]);   // a purchase two months later is its own
+});

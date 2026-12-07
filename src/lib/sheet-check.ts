@@ -16,8 +16,9 @@ async function dashDays(sql: postgres.Sql, from: string, to: string): Promise<Da
         where (r.created_at at time zone 'America/Los_Angeles')::date = d.d and r.email is not null) as registered,
       (select case when count(*) = 0 then null else count(distinct lower(email)) end::int from trc.registrations r
         where (r.session_at at time zone 'America/Los_Angeles')::date = d.d and r.email is not null) as "sessionRegs",
-      (select case when bool_or(zi.participants_fetched) then count(distinct za.person_key) end::int
-        from trc.zoom_instances zi left join trc.zoom_attendees za on za.instance_uuid = zi.uuid
+      (select case when bool_or(zi.participants_fetched) then
+          (select count(*) from trc.webinar_people wp where (wp.session_at at time zone 'America/Los_Angeles')::date = d.d) end::int
+        from trc.zoom_instances zi
         where zi.kind = 'webinar' and (zi.session_at at time zone 'America/Los_Angeles')::date = d.d) as attend,
       (select count(*)::int from trc.appointments a
         where a.kind = 'onboarding' and coalesce(a.appointment_status, '') not in ('cancelled', 'invalid')

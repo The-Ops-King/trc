@@ -76,6 +76,7 @@ function figures(t: PeriodTotals, f: PeriodFunnel, held: SessionRow[], ltv: LtvC
     attRegs: sum(a, "registrants"),
     attendance: a.length ? rate(sum(a, "attendees"), sum(a, "registrants")) : null,
     zoomAttendees: sum(z, "attendees"),
+    zoomMatched: sum(z, "attendees_matched"),
     stayed: z.length ? rate(sum(z, "stayed_to_pitch"), sum(z, "attendees")) : null,
     buyers: sum(held, "buyers"),
     cash: sum(held, "cash"),
@@ -244,7 +245,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   if (!metaOn) warnings.push(`Meta isn't connected: ad spend, clicks, CPC and outbound CTR come from the team's tracker (FB Stats), and Results by ad has no spend per ad yet.`);
   if (adStale) warnings.push(`The tracker has no ad spend after ${shortDay(adStale)}, so spend for later days is missing and costs after that date aren't shown.`);
   if (fromTracker) warnings.push(`${fromTracker} of ${withAtt.length} webinars in this period take attendance from the team's tracker (typed in), not Zoom. Stayed to pitch and attendee → buyer count Zoom webinars only (from Nov 12).`);
-  if (webinarUnmatched?.length) warnings.push(`${num(webinarUnmatched.length)} webinar attendee${webinarUnmatched.length === 1 ? "" : "s"} since Dec 1 couldn't be matched to a registrant (Zoom gives a display name, no email), so ${webinarUnmatched.length === 1 ? "doesn't" : "don't"} get the "attended" tag in GHL: ${webinarUnmatched.slice(0, 12).map((m) => m.name ?? "(no name)").join(", ")}${webinarUnmatched.length > 12 ? ", …" : ""}. Only an exact full name of one registrant of that session is matched.`);
+  if (webinarUnmatched?.length) warnings.push(`${num(webinarUnmatched.length)} webinar attendee${webinarUnmatched.length === 1 ? "" : "s"} since Dec 1 couldn't be matched to a GHL contact (Zoom gives a display name, no email). They still count as attendees, but not toward attendee → buyer, and they don't get the "attended" tag: ${webinarUnmatched.slice(0, 12).map((m) => `${m.name ?? "(no name)"} (${m.why ?? "no match"})`).join(", ")}${webinarUnmatched.length > 12 ? ", …" : ""}. Matched only on an email or an exact full name that belongs to exactly one contact.`);
   if (onbUnknown) warnings.push(`${num(onbUnknown)} welcome call${onbUnknown === 1 ? " has" : "s have"} no result yet: not held yet, or no Zoom meeting matched to the booking and no Fathom review on its Sales Call. The show rate leaves ${onbUnknown === 1 ? "it" : "them"} out.`);
   if (funnelPeople.bookingsIncomplete) warnings.push(`Partials are too high for now: ${funnelPeople.bookingsIncomplete} (the hourly sync finishes this within a few hours), so some people who booked still count as partials.`);
   warnings.push("Churn needs Kajabi, which isn't connected. LTV is the cash a high-ticket buyer has paid so far (Whop, and Shop Pay from the Sales Calls); it will rise as payment plans and financing pay out.");
@@ -403,7 +404,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
                         <div className="metric-sub">
                           {!spendComplete(x.reg_rows, x.covered_rows) ? incomplete
                             : <span><b className="strong">{usd(div(x.ad_spend, x.registrants), 2)}</b> per registrant · {usd(x.ad_spend)} spend</span>}
-                          {x.attendees !== null && <span>{num(x.attendees)} attended ({pct(x.attendees, x.registrants)}){x.stayed_to_pitch !== null ? ` · ${pct(x.stayed_to_pitch, x.attendees)} stayed to pitch` : ""} · {x.attendance_source === "zoom" ? "Zoom" : "tracker"}</span>}
+                          {x.attendees !== null && <span>{num(x.attendees)} attended ({pct(x.attendees, x.registrants)}){x.stayed_to_pitch !== null ? ` · ${pct(x.stayed_to_pitch, x.attendees)} stayed to pitch` : ""}{x.attendees_matched !== null ? ` · ${num(x.attendees_matched)} matched to GHL` : ""} · {x.attendance_source === "zoom" ? "Zoom" : "tracker"}</span>}
                           {w.compare && ago && spendComplete(x.reg_rows, x.covered_rows) && spendComplete(ago.reg_rows, ago.covered_rows) &&
                             <Delta cur={div(x.ad_spend, x.registrants)} prev={div(ago.ad_spend, ago.registrants)} kind="count" better="down" label="cost per registrant" money />}
                         </div>
@@ -433,13 +434,14 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
         <Section title="Webinar" intro={<>The {held.length} webinar{held.length === 1 ? "" : "s"} held in {periodLabel}. Buyers belong to the last webinar they registered for before paying.</>}>
           <div className="grid g4">
             <Card n={3} title="Attendance rate" value={pctOf(cur.attendance)} target={tgt(t.attendanceRate, "%")} flag={f.attendance}
-              sub={`${num(cur.attendees)} of ${num(cur.attRegs)} registered${fromTracker ? ` · ${fromTracker} from the tracker` : ""}`}
+              sub={`${num(cur.attendees)} of ${num(cur.attRegs)} registered${withZoom.length ? ` · ${num(cur.zoomMatched)} of ${num(cur.zoomAttendees)} on Zoom matched to a GHL contact` : ""}${fromTracker ? ` · ${fromTracker} from the tracker` : ""}`}
+              info={<><p>Attendees ÷ registrants of the same webinars. Every person in the Zoom room counts (the team and note-takers don&apos;t), whether or not they could be matched to a GHL contact.</p><p>Matched = their email, or their exact Zoom name, belongs to exactly one registrant or GHL contact. Only matched attendees can count toward attendee → buyer, attended per ad, and the attended tags. Every registrant is a GHL contact: registrations are GHL form submissions.</p></>}
               needs={withAtt.length ? undefined : "Zoom or the tracker"}
               delta={<Delta cur={cur.attendance} prev={prev.attendance} kind="rate" label={vsLabel} />} />
             <Card n={4} title="Stayed to pitch" value={pctOf(cur.stayed)} target={tgt(t.stayedRate, "%")} flag={f.stayed}
               sub={`still on ${PITCH_MINUTE} min in · ${withZoom.length} Zoom webinar${withZoom.length === 1 ? "" : "s"}`}
               needs={withZoom.length ? undefined : "a Zoom webinar in these dates (from Nov 12)"}
-              info={<p>Attendees still in Tiffany&apos;s Zoom room {PITCH_MINUTE} minutes after the start ÷ attendees. Zoom only: the tracker has counts, not who stayed.</p>}
+              info={<p>Attendees still in Tiffany&apos;s Zoom room {PITCH_MINUTE} minutes after the webinar's advertised start (not when the room opened) ÷ attendees. Zoom only: the tracker has counts, not who stayed.</p>}
               delta={<Delta cur={cur.stayed} prev={prev.stayed} kind="rate" label={vsLabel} />} />
             <Card n={5} title="Buyers from webinar" value={num(cur.buyers)} sub={`of ${num(cur.registered)} registered · Whop + Shop Pay`}
               info={<p>People who paid (on Whop, or through Shop Pay) after registering for one of these webinars (any product), each counted once.</p>}
@@ -447,8 +449,8 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
             <Card n={6} title="$ from webinar" value={usd(cur.cash)} sub="cash from those buyers (Whop + Shop Pay), net of refunds"
               delta={<Delta cur={cur.cash} prev={prev.cash} kind="count" label={vsLabel} money />} />
             <Card n={7} title="Attendee → buyer" value={pctOf(cur.attBuyer)} target={tgt(t.webinarConversion, "%")} flag={f.attBuyer}
-              sub="attended in Zoom, then bought" needs={withZoom.length ? undefined : "a Zoom webinar in these dates (from Nov 12)"}
-              info={<p>Attendees (Zoom, matched by email) who bought (Whop or Shop Pay) ÷ attendees. Zoom only: the tracker&apos;s show-ups have no names.</p>}
+              sub={`attended in Zoom, then bought · ${num(cur.zoomMatched)} of ${num(cur.zoomAttendees)} attendees matched`} needs={withZoom.length ? undefined : "a Zoom webinar in these dates (from Nov 12)"}
+              info={<p>Attendees matched to a GHL contact (by email or exact name) who bought (Whop or Shop Pay) ÷ all Zoom attendees. An attendee who couldn&apos;t be matched can&apos;t be seen buying, so this is a floor. Zoom only: the tracker&apos;s show-ups have no names.</p>}
               delta={<Delta cur={cur.attBuyer} prev={prev.attBuyer} kind="rate" label={vsLabel} />} />
             <Card title="$97 sales on the webinar" value={usd(cur.lmCash)} sub={`${num(cur.lmBuys)} sales · ${pctOf(rate(cur.lmBuys, cur.attendees))} of attendees · tracker`}
               info={<p>The $97 offer sold on the webinar, as the team records it in the tracker (it&apos;s processed in an account this dashboard can&apos;t reach). Not part of $ from webinar.</p>}
@@ -639,7 +641,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
           <ul className="defs">
             <li><b>Numbered cards (1–16)</b> follow the KPI list. Webinar numbers cover webinars held in the selected dates; a purchase belongs to the most recent webinar the buyer registered for before paying (matched by email).</li>
             <li><b>Webinar registrants</b> = people who registered for a webinar in the dates (name plus email or phone), each counted once however many registrations or GHL contacts they have (same name and email, or same name and phone, is one person). <b>Partials</b> = registrants who have never booked a call on any of TRC&apos;s calendars, with Tiffany or Nick. <b>Booked a call</b> = the rest; a cancelled or missed booking still counts as booked. Registrants = partials + booked a call. <b>Cost per reg</b> = ad spend ÷ webinar registrants (not ÷ partials: that would rise exactly when booking improves). Test entries and the team (GHL users, TRC and agency addresses) are left out of every number on the page.</li>
-            <li><b>Attendance</b> = people who showed up ÷ people registered. From Zoom (Tiffany&apos;s Personal Meeting Room is the webinar) when it has the webinar; before Nov 12, the show-ups the team types into the tracker. <b>Stayed to pitch</b> = still in the room {PITCH_MINUTE} minutes after it started (Zoom only).</li>
+            <li><b>Attendance</b> = people who showed up ÷ people registered. From Zoom (Tiffany&apos;s Personal Meeting Room is the webinar) when it has the webinar; before Nov 12, the show-ups the team types into the tracker. <b>Stayed to pitch</b> = still in the room {PITCH_MINUTE} minutes after the webinar's advertised start (Zoom only).</li>
             <li><b>Onboarding</b> = Leap Welcome Calls (both calendars, including Nick&apos;s own), including reschedules. Showed = a showed / no-show someone set in GHL; otherwise the call&apos;s Sales Call (the engine&apos;s Fathom review: outcome showed or any disposition; no-show when filed no-show); otherwise its Zoom meeting (the prospect stayed 5 minutes = showed; only the team and note-taker bots = no-show). Show rate = showed ÷ calls with a result. The dashboard also writes the result into GHL&apos;s appointment status when WELCOME_STATUS=live (welcome-status.ts); the numbers don&apos;t wait for it.</li>
             <li><b>Popups</b>: click the number on Welcome calls attended, High-ticket buyers from calls, High ticket purchase rate or High-ticket cash to see the people behind it. Each list is made from the same rows the number is counted from, with the same dates and Calls toggle, so its total is the card&apos;s number.</li>
             <li><b>High ticket</b> = Ignite and Mastermind, on Whop or through Shop Pay. <b>Cash</b> = Whop payments net of refunds, plus Shop Pay sales; failed checkouts never count. <b>Shop Pay</b>: the dashboard can&apos;t read Shop Pay yet, so a sale counts from its GHL Sales Call: closed won (or a deposit) with Cash Collected and Payment Terms saying Shop Pay, paid on the day of the call, for its Cash Collected. A close with no package filed shows as &quot;High ticket (package not filed)&quot;. <b>Paid in full</b> = card/PayPal, all within 7 days of the first payment. <b>Third-party financing</b> = Sezzle, Klarna, Afterpay, ClarityPay or Splitit. <b>Payment plan</b> = Whop splits it.</li>
