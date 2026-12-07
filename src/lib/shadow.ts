@@ -14,6 +14,8 @@ import { laWallTimeToUtc } from "./session";
 import { runSync } from "./sync";
 import { webinarMatches } from "./webinar-tags";
 import { diffValues, type Difference } from "./shadow-core";
+import { copyMissingEvents, ensureZoomObject } from "./zoom-ghl";
+import type { ZoomEventRow } from "./zoom-ghl-core";
 
 const DAY = 86_400_000;
 const REPORT_KEY = "shadow:report";
@@ -22,7 +24,7 @@ export type ShadowReport = {
   at: string;
   sync: { ok: boolean; failed: string[]; incomplete: string[]; skipped?: string };
   copy: { id: string; kb: number; rows: Record<string, number> } | null;
-  zoom: "zoom reports" | "webhook events copied from Supabase";
+  zoom: { source: "ghl" | "supabase (GHL failed)" | "none"; object?: { created: boolean; fieldsAdded: string[] }; copy?: Awaited<ReturnType<typeof copyMissingEvents>>; error?: string };
   compared: number;
   differing: number;
   differences: Difference[];
@@ -59,27 +61,38 @@ async function everything(sql: postgres.Sql, now: Date): Promise<Record<string, 
   });
 }
 
-/**
- * Until Zoom's Server-to-Server app exists the shadow can't read Zoom, so it takes the webhook's raw joined/left events from Supabase
- * (inputs, never results: the rebuild in the shadow turns them into attendance itself). With ZOOM_* set it reads Zoom's reports, as
- * the live store will.
- */
-async function copyZoomEvents(mem: postgres.Sql): Promise<number> {
-  const rows = await serial(() => supabaseDb()<Array<Record<string, unknown>>>`
+/** The webhook's events kept in Supabase (inputs, never results: the shadow's rebuild turns them into attendance itself). */
+async function supabaseZoomEvents(): Promise<ZoomEventRow[]> {
+  return serial(() => supabaseDb()<ZoomEventRow[]>`
     select event, zoom_type, zoom_id, instance_uuid, topic, instance_start, participant_key, email, name, at, received_at from trc.zoom_events`);
-  let n = 0;
-  for (let i = 0; i < rows.length; i += 500) {
-    n += (await mem`insert into trc.zoom_events ${mem(rows.slice(i, i + 500))} on conflict (event, instance_uuid, participant_key, at) do nothing`).count;
+}
+
+/**
+ * The Zoom events, the way the live store will get them: from GHL (zoom-ghl.ts). While the dashboard still runs on Supabase the webhook
+ * writes each event to both; this copies into GHL whatever GHL is missing (every event from before 2026-12-07, and any the webhook
+ * could not save there), until `deadline`. If GHL can't be used the events are copied straight from Supabase so the rest of the
+ * comparison still runs, and the report says so.
+ */
+async function zoomIntoGhl(mem: postgres.Sql, deadline: number): Promise<ShadowReport["zoom"]> {
+  const g = env.ghl();
+  if (!g) return { source: "none", error: "GHL is not configured" };
+  try {
+    const object = await ensureZoomObject(g);
+    const copy = await copyMissingEvents(g, await supabaseZoomEvents(), deadline);
+    return { source: "ghl", object, copy };
+  } catch (err) {
+    const error = err instanceof Error ? err.message.slice(0, 400) : String(err);
+    const rows = await supabaseZoomEvents();
+    for (let i = 0; i < rows.length; i += 500) await mem`insert into trc.zoom_events ${mem(rows.slice(i, i + 500))} on conflict (event, instance_uuid, participant_key, at) do nothing`;
+    return { source: "supabase (GHL failed)", error };
   }
-  return n;
 }
 
 export async function runShadow(budgetMs: number): Promise<ShadowReport> {
   const t0 = Date.now();
   const { sql: mem } = await memoryStore(SHADOW_COPY);
-  const zoomFromReports = !!env.zoom();
-  if (!zoomFromReports) await copyZoomEvents(mem);
-  const sync = await withSql(mem, () => runSync("shadow", budgetMs, { writes: false }));
+  const zoom = await zoomIntoGhl(mem, t0 + Math.min(300_000, budgetMs / 2));
+  const sync = await withSql(mem, () => runSync("shadow", Math.max(60_000, budgetMs - (Date.now() - t0)), { writes: false, zoomEventsFromGhl: zoom.source === "ghl" }));
   const meta = await saveMemoryStore(SHADOW_COPY);
 
   const now = new Date();
@@ -96,7 +109,7 @@ export async function runShadow(budgetMs: number): Promise<ShadowReport> {
       ...(sync.skipped ? { skipped: sync.skipped } : {}),
     },
     copy: { id: meta.id, kb: Math.round(meta.bytes / 1024), rows: meta.rows },
-    zoom: zoomFromReports ? "zoom reports" : "webhook events copied from Supabase",
+    zoom,
     compared: Object.keys(live).length,
     differing: all.length,
     differences: all.slice(0, 60),

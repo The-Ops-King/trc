@@ -19,7 +19,7 @@ export async function syncNow(trigger: SyncTrigger, budgetMs?: number): ReturnTy
   await lockCache().set(LOCK_KEY, { at: new Date().toISOString() }, { ttl: LOCK_TTL_S, name: "" });
   try {
     const { sql } = await memoryStore(LIVE_COPY);
-    const result = await withSql(sql, () => runSync(trigger, budgetMs));
+    const result = await withSql(sql, () => runSync(trigger, budgetMs, { zoomEventsFromGhl: true }));
     const meta = await saveMemoryStore(LIVE_COPY);
     console.log(`[store] live: saved copy ${meta.id} (${Math.round(meta.bytes / 1024)} KB in ${meta.pieces} piece${meta.pieces === 1 ? "" : "s"})`);
     return result;
