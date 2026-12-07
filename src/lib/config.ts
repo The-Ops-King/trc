@@ -44,15 +44,7 @@ export const SESSION_FIELD_IDS = [
 
 export type CalendarKind = "onboarding" | "sales";
 
-/** GHL calendars to sync and what each one is. */
-export const CALENDARS: ReadonlyArray<{ id: string; name: string; kind: CalendarKind }> = [
-  { id: "7ZrKZZSaU9VvDxZ5X1h6", name: "Leap Welcome Calls", kind: "onboarding" },
-  { id: "3gEXPQqCm2HLzC3FikYL", name: "Reschedule Leap Welcome Calls", kind: "onboarding" },
-  // Nick's own welcome call calendar; left out by mistake until 2026-11-30 (db/migrations/010)
-  { id: "klCwMLcf8vWsWTMOJyL6", name: "Leap Welcome Call - Nick", kind: "onboarding" },
-  { id: "8kPJriAVj2KqMyWqamjZ", name: "Ignite 1-on-1 Meeting", kind: "sales" },
-  { id: "fPSfnzEuQACl09MVcy3I", name: "Game Changer Call", kind: "sales" },
-];
+// What each GHL calendar is comes from its name in GHL (calendar-kind.ts), kept in trc.calendars by the sync.
 
 /**
  * Whop payments left out of every metric, with the reason.
@@ -103,9 +95,9 @@ export const DISPLAY_TZ = "America/Los_Angeles";
  * The sales tracker tab (Tyler, 2026-11-20). Its calls are the GHL "TRC Sales Call" records the engine writes, for the closers
  * listed here. Tiffany was left out at first ("Tiffany's calls don't get a sales call record, or maybe they get a record, but are
  * excluded from the rest"); since Nick came off the roster she takes the calls, so she is counted too (Tyler, 2026-11-29: "We need
- * to update the dashboard to include her"). Daniel joined 2026-12-01; the closers are now read from the Sales Calls (roster-core.ts). `calendars` are the calendars Nick is on ("any calendar
- * that Nick is on is a sales call"), written in rather than read from GHL's team list so that taking Nick off a calendar later does
- * not take his past calls out of the numbers. A Sales Call whose appointment is on another calendar is listed on the data check.
+ * to update the dashboard to include her"). Daniel joined 2026-12-01; the closers are now read from the Sales Calls (roster-core.ts). The tracker's calendars are the welcome call calendars (kind
+ * 'onboarding' in trc.calendars, by name: calendar-kind.ts), every closer's included, so a new closer's calendar counts without a code
+ * change and a closer taken off a calendar keeps their past calls. A Sales Call whose appointment is on another calendar is listed on the data check.
  */
 export const SALES_TRACKER = {
   object: "custom_objects.trc_sales_call",
@@ -117,8 +109,4 @@ export const SALES_TRACKER = {
     [/\b4M\b|mastermind/i, "4m"],
     [/leap/i, "leap"],
   ] as ReadonlyArray<readonly [RegExp, string]>,
-  calendars: [
-    { id: "7ZrKZZSaU9VvDxZ5X1h6", name: "Leap Welcome Calls" },
-    { id: "klCwMLcf8vWsWTMOJyL6", name: "Leap Welcome Call - Nick" },
-  ] as ReadonlyArray<{ id: string; name: string }>,
 } as const;

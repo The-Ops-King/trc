@@ -2,7 +2,7 @@ import "server-only";
 import type postgres from "postgres";
 import { db } from "./db";
 import { env } from "./env";
-import { APPOINTMENTS_FROM, BACKFILL_START, CALENDARS, EXCLUDED_WHOP_PAYMENT_IDS, EXTRA_TEAM_EMAILS, REGISTRATION_FORMS, SALES_TRACKER, SESSION_FIELD_IDS, LEAP_PRICE, TRACKER_SHEET_ID, WEBINAR_ZOOM_IDS, ZOOM_FROM } from "./config";
+import { APPOINTMENTS_FROM, BACKFILL_START, EXCLUDED_WHOP_PAYMENT_IDS, EXTRA_TEAM_EMAILS, REGISTRATION_FORMS, SALES_TRACKER, SESSION_FIELD_IDS, LEAP_PRICE, TRACKER_SHEET_ID, WEBINAR_ZOOM_IDS, ZOOM_FROM } from "./config";
 import { salesCallRow } from "./sales-tracker";
 import * as sheet from "./sheet";
 import { parseSessionLabel } from "./session";
@@ -14,6 +14,7 @@ import { parseTarget } from "./targets";
 import { isTestOrTeam } from "./people";
 import { reconcilePartialTags, summarize } from "./partial-tags";
 import { rebuildDirty } from "./zoom-webhook";
+import { calendarKind } from "./calendar-kind";
 import { refreshWebinarMatches } from "./webinar-match";
 import { reportEvents, zoomMeetingId } from "./zoom-report";
 import { readZoomEvents } from "./zoom-ghl";
@@ -137,11 +138,20 @@ async function syncAppointments(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
   const to = Date.now() + 60 * DAY;
   let upserted = 0;
   let removed = 0;
-  // Every calendar in the location: a partial is someone who never booked a call on any of them (Tyler, 2026-11-13). The ones
-  // the dashboard reports on keep their kind (onboarding, sales); the rest are 'other'.
-  const known = new Map(CALENDARS.map((k) => [k.id, k.kind]));
+  // Every calendar in the location: a partial is someone who never booked a call on any of them (Tyler, 2026-11-13). What each one
+  // is comes from its name in GHL (calendar-kind.ts: every "Leap Welcome Call" calendar is a welcome call, whoever's it is); the
+  // rest are 'other'. A calendar whose kind changed moves its stored bookings with it, so a renamed or new calendar counts back to
+  // its first booking, not only the 45 days the sync re-reads.
   const calendars = await ghl.listCalendars(creds);
   if (!calendars.length) throw new Error("GHL returned no calendars");
+  const known = new Map(calendars.map((k) => [k.id, calendarKind(k.name)]));
+  await c.sql`
+    insert into trc.calendars ${c.sql(calendars.map((k) => ({ id: k.id, name: k.name, kind: known.get(k.id)! })))}
+    on conflict (id) do update set name = excluded.name, kind = excluded.kind, synced_at = now()`;
+  const rekinded = (await c.sql`
+    update trc.appointments a set kind = k.kind from trc.calendars k where a.calendar_id = k.id and a.kind <> k.kind`).count;
+  // Zoom meetings found unmatched may be calls on a calendar that just became a welcome call: let the rebuild match them again
+  if (rekinded) await c.sql`delete from trc.zoom_unmatched`;
 
   for (const cal of calendars) {
     const from = cursor?.backfilled ? Date.now() - 45 * DAY : done.has(cal.id) ? null : new Date(`${APPOINTMENTS_FROM}T00:00:00Z`).getTime();
@@ -149,7 +159,7 @@ async function syncAppointments(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
     for (let start = from; start < to; start += 30 * DAY) {
       if (outOfTime(c)) {
         if (!cursor?.backfilled) await setCursor(c.sql, "ghl_appointments", { backfilled: false, done: [...done] });
-        return { ok: true, detail: { upserted, removed, complete: false, calendarsDone: done.size } };
+        return { ok: true, detail: { upserted, removed, rekinded, complete: false, calendarsDone: done.size } };
       }
       const events = await ghl.listCalendarEvents(creds, cal.id, start, Math.min(start + 30 * DAY, to));
       const live = events.filter((e) => !e.deleted);
@@ -199,7 +209,7 @@ async function syncAppointments(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
     select count(distinct a.contact_id)::int as n from trc.appointments a
     where a.contact_id is not null and not exists (select 1 from trc.ghl_contacts g where g.contact_id = a.contact_id)`;
   await setCursor(c.sql, "ghl_appointments", { backfilled: true });
-  return { ok: true, detail: { calendars: calendars.length, upserted, removed, contactsRead: read, contactsGone: gone, contactsLeft: left?.n ?? 0 } };
+  return { ok: true, detail: { calendars: calendars.length, upserted, removed, rekinded, contactsRead: read, contactsGone: gone, contactsLeft: left?.n ?? 0 } };
 }
 
 // ---------------------------------------------------------------------------
@@ -364,7 +374,7 @@ async function syncZoom(c: Ctx, creds: zoom.ZoomCreds): Promise<Result> {
   // And only once they're over (a report is complete when the meeting has ended; 3 hours, the longest a call can be matched late).
   const links = await c.sql<{ meeting_url: string }[]>`
     select distinct meeting_url from trc.appointments
-    where (kind = 'onboarding' or calendar_id in ${c.sql(SALES_TRACKER.calendars.map((k) => k.id))}) and meeting_url like '%zoom.us%'`;
+    where kind = 'onboarding' and meeting_url like '%zoom.us%'`;
   const callRooms = new Set(links.map((l) => zoomMeetingId(l.meeting_url)).filter((x): x is string => !!x));
   const relevant = instances.filter((i) => (i.type === "webinar" || WEBINAR_ZOOM_IDS.includes(i.id) || callRooms.has(i.id))
     && new Date(i.start_time).getTime() < Date.now() - CALL_MATCH_MS);
