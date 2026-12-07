@@ -132,3 +132,8 @@ export function registrantsBySession(people: FunnelPerson[], from: Date, to: Dat
   }
   return { bySession, total };
 }
+
+/** The people registered for any of these webinars (by start, ISO), each once however many of them they registered for. */
+export function registrantsOf(people: FunnelPerson[], sessions: ReadonlySet<string>): number {
+  return people.filter((p) => p.regs.some((r) => r.sessionAt && sessions.has(r.sessionAt.toISOString()))).length;
+}

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { adKey, buildPeople, countPartials, partialsByAd, partialsBySession, registrantsBySession, type ApptRecord, type RegRecord } from "./partials.ts";
+import { adKey, buildPeople, countPartials, partialsByAd, partialsBySession, registrantsBySession, registrantsOf, type ApptRecord, type RegRecord } from "./partials.ts";
 import { isTestOrTeam } from "./people.ts";
 
 const reg = (id: string, o: Partial<RegRecord>): RegRecord => ({
@@ -122,4 +122,16 @@ test("registrants per webinar are people: two emails of one person count once, a
   assert.equal(early.bySession.get(w2.toISOString()), undefined);
   assert.equal(early.total, 1);
   assert.equal(registrantsBySession(people, new Date("2026-12-02"), to).bySession.get(w1.toISOString()), undefined);
+});
+
+test("registrants of several webinars count each person once", () => {
+  const w1 = new Date("2026-12-01T17:00:00Z"), w2 = new Date("2026-12-03T19:00:00Z");
+  const people = buildPeople(
+    [reg("1", { contact_id: "c1", full_name: "A A", email: "a@x.com", session_at: w1 }),
+     reg("2", { contact_id: "c1", full_name: "A A", email: "a@x.com", session_at: w2 }),
+     reg("3", { contact_id: "c2", full_name: "B B", email: "b@x.com", session_at: w2 })],
+    [],
+  );
+  assert.equal(registrantsOf(people, new Set([w1.toISOString(), w2.toISOString()])), 2);
+  assert.equal(registrantsOf(people, new Set([w1.toISOString()])), 1);
 });
