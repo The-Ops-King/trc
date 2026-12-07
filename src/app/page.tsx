@@ -3,7 +3,7 @@ import { hasSession } from "@/lib/guard";
 import { env } from "@/lib/env";
 import { loadDashboard, laDay, PITCH_MINUTE, type PeriodFunnel, type PeriodTotals, type SessionRow } from "@/lib/metrics";
 import type { AdRow, LtvCac } from "@/lib/dash";
-import { adKey, countPartials, partialsByAd, partialsBySession, type PartialCounts } from "@/lib/partials.ts";
+import { adKey, countPartials, partialsByAd, partialsBySession, registrantsOf, type FunnelPerson, type PartialCounts } from "@/lib/partials.ts";
 import { judge, type Targets } from "@/lib/targets";
 import { GROUP_LABEL, TYPE_LABEL, dateTime, div, num, pct, sessionLabel, usd } from "@/lib/format";
 import { laWallTimeToUtc } from "@/lib/session";
@@ -53,7 +53,7 @@ function sum<K extends keyof SessionRow>(rows: SessionRow[], k: K): number {
 }
 
 /** Every number on the page from one period's data, so this period and the one before are computed the same way. */
-function figures(t: PeriodTotals, f: PeriodFunnel, held: SessionRow[], ltv: LtvCac, pc: PartialCounts) {
+function figures(t: PeriodTotals, f: PeriodFunnel, held: SessionRow[], ltv: LtvCac, pc: PartialCounts, people: FunnelPerson[]) {
   const a = held.filter((s) => s.attendees !== null);              // attendance from Zoom or the tracker
   const z = held.filter((s) => s.attendance_source === "zoom");    // stayed to pitch and attendee → buyer need Zoom
   const clicks = t.landing_page_views || t.link_clicks;
@@ -72,7 +72,8 @@ function figures(t: PeriodTotals, f: PeriodFunnel, held: SessionRow[], ltv: LtvC
     bookedRate: rate(pc.booked, pc.registrants),
     // the cost metric: ad spend ÷ registrants on days with ad data (not ÷ partials, which rises as booking improves)
     costPerContact: rate(t.ad_spend, pc.registrantsOnAdDays),
-    registered: sum(held, "registrants"),
+    // the people registered for these webinars, each once (adding up the webinars counts someone in two of them twice)
+    registered: registrantsOf(people, new Set(held.map((s) => s.session_at.toISOString()))),
     attendees: sum(a, "attendees"),
     attRegs: sum(a, "registrants"),
     attendance: a.length ? rate(sum(a, "attendees"), sum(a, "registrants")) : null,
@@ -212,8 +213,8 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
 
   // Webinar numbers are per session: sessions held in the selected window.
   const held = sessions.filter((s) => s.session_at <= now && s.session_at < to);
-  const cur = figures(totals, funnel, held, ltv, pc);
-  const prev = figures(pTotals, pFunnel, pSessions, pLtv, ppc);
+  const cur = figures(totals, funnel, held, ltv, pc, funnelPeople.people);
+  const prev = figures(pTotals, pFunnel, pSessions, pLtv, ppc, funnelPeople.people);
   const upcoming = custom ? [] : sessions.filter((s) => s.session_at > now).reverse();
   const inWeek = (start: Date, end: Date) => weekSessions.filter((x) => x.session_at >= start && x.session_at < end).slice().sort((a, b) => +a.session_at - +b.session_at);
   const thisWeek = inWeek(weeks.thisMon, weeks.nextMon), lastWeek = inWeek(weeks.lastMon, weeks.thisMon);
