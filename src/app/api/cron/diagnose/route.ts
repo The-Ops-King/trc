@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { env } from "@/lib/env";
 import { safeEqual } from "@/lib/auth";
-import { db, poolerMode, ready } from "@/lib/db";
+import { db, loadedCopy, ready } from "@/lib/db";
 import { lastSuccessfulSync, lastSync, loadDashboard, periodFunnel, periodTotals, sessionMetrics } from "@/lib/metrics";
 
 export const maxDuration = 300;
@@ -32,11 +32,6 @@ export async function GET(request: Request) {
     ["sessionMetrics", () => sessionMetrics(from, now)],
     ["lastSync", () => lastSync()],
     ["lastSuccessfulSync", () => lastSuccessfulSync()],
-    // the hourly scheduler (scripts/schedule.mjs): the job and its last runs; fails here if pg_cron is not installed
-    ["hourly scheduler", () => db()`select j.jobname, j.schedule, j.active,
-      (select json_agg(json_build_object('at', d.start_time, 'status', d.status, 'message', left(d.return_message, 200)) order by d.start_time desc)
-        from (select * from cron.job_run_details where jobid = j.jobid order by start_time desc limit 3) d) as last_runs
-      from cron.job j where j.jobname = 'trc-sync-hourly'`],
     ["recent syncs", () => db()`select trigger, started_at, finished_at, ok from trc.sync_runs order by id desc limit 5`],
   ];
   const out: Array<{ step: string; ms: number; ok: boolean; note?: string }> = [];
@@ -49,9 +44,9 @@ export async function GET(request: Request) {
         loadDashboard(from, now, new Date(from.getTime() - days * 86_400_000), new Date(now.getTime() + 14 * 86_400_000), { lastMon: new Date(now.getTime() - 14 * 86_400_000), thisMon: new Date(now.getTime() - 7 * 86_400_000), nextMon: new Date(now.getTime() + 7 * 86_400_000) }, (l, ms) => { timings[l] = ms; }),
         new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("no answer within 40s")), 40_000); }),
       ]);
-      return NextResponse.json({ region: process.env.VERCEL_REGION ?? null, pooler: poolerMode(), page: true, ok: true, totalMs: Date.now() - t0, timings });
+      return NextResponse.json({ region: process.env.VERCEL_REGION ?? null, copy: loadedCopy()?.createdAt ?? null, page: true, ok: true, totalMs: Date.now() - t0, timings });
     } catch (err) {
-      return NextResponse.json({ region: process.env.VERCEL_REGION ?? null, pooler: poolerMode(), page: true, ok: false, error: String(err), timings });
+      return NextResponse.json({ region: process.env.VERCEL_REGION ?? null, copy: loadedCopy()?.createdAt ?? null, page: true, ok: false, error: String(err), timings });
     } finally { clearTimeout(timer); }
   }
   if (new URL(request.url).searchParams.get("parallel") === "1") {
@@ -61,7 +56,7 @@ export async function GET(request: Request) {
       Promise.allSettled(steps.map(([step, run]) => { const s0 = Date.now(); return run().then(() => ({ step, ms: Date.now() - s0 })); })),
       new Promise<"timeout">((r) => setTimeout(() => r("timeout"), 40_000)),
     ]);
-    return NextResponse.json({ region: process.env.VERCEL_REGION ?? null, pooler: poolerMode(), parallel: true, totalMs: Date.now() - t0,
+    return NextResponse.json({ region: process.env.VERCEL_REGION ?? null, copy: loadedCopy()?.createdAt ?? null, parallel: true, totalMs: Date.now() - t0,
       result: settled === "timeout" ? "no answer within 40s" : settled.map((x) => (x.status === "fulfilled" ? x.value : { error: String(x.reason) })) });
   }
   for (const [step, run] of steps) {
@@ -74,5 +69,5 @@ export async function GET(request: Request) {
       out.push({ step, ms: Date.now() - t0, ok: false, note: err instanceof Error ? err.message : String(err) });
     } finally { clearTimeout(timer); }
   }
-  return NextResponse.json({ region: process.env.VERCEL_REGION ?? null, pooler: poolerMode(), days, steps: out });
+  return NextResponse.json({ region: process.env.VERCEL_REGION ?? null, copy: loadedCopy()?.createdAt ?? null, days, steps: out });
 }

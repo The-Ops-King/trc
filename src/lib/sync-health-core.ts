@@ -14,7 +14,7 @@ export const WRITE_BACK_STEPS = ["partial_tags", "sheet_check", "welcome_status"
 export const ALERT_AFTER_RUNS = 3;
 /** No data sync for this long raises an alert; the page warns at the same age. */
 export const STALE_AFTER_MS = 3 * 60 * 60 * 1000;
-/** The hourly scheduler (pg_cron, scripts/schedule.mjs) is presumed stopped when its last run is older than this. */
+/** The hourly scheduler (Vercel Cron, vercel.json) is presumed stopped when its last run is older than this. */
 export const SCHEDULER_LATE_MS = 2 * 60 * 60 * 1000;
 
 export type StepResult = { ok: boolean; skipped?: string; error?: string };
@@ -53,7 +53,7 @@ export function findIssues(
     issues.push({ key: "stale", text: lastDataOkAt ? `The dashboard's data hasn't synced since ${fmt(lastDataOkAt)}.` : "The dashboard's data has never synced." });
   }
   if (!lastHourlyAt || now.getTime() - lastHourlyAt.getTime() > SCHEDULER_LATE_MS) {
-    issues.push({ key: "scheduler", text: lastHourlyAt ? `The hourly sync hasn't run since ${fmt(lastHourlyAt)} (Supabase pg_cron job trc-sync-hourly).` : "The hourly sync has never run (Supabase pg_cron job trc-sync-hourly)." });
+    issues.push({ key: "scheduler", text: lastHourlyAt ? `The hourly sync hasn't run since ${fmt(lastHourlyAt)} (Vercel Cron, /api/cron/sync?source=hourly).` : "The hourly sync has never run (Vercel Cron, /api/cron/sync?source=hourly)." });
   }
   return issues;
 }
