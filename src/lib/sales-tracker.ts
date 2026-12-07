@@ -116,7 +116,8 @@ export type Flag =
   | "zoom_disagrees"          // Zoom says the other thing (a prospect joined a call marked otherwise, or none joined one marked showed)
   | "off_calendar"            // the appointment is not on a tracker calendar
   | "no_appointment"          // the appointment is not in the synced calendars (deleted, or a test/team booking)
-  | "no_sales_call";          // a booking with the closer that has no Sales Call (counted only with "Bookings with no Sales Call: count")
+  | "no_sales_call"           // a booking with the closer that has no Sales Call (counted only with "Bookings with no Sales Call: count")
+  | "two_closes";             // the same person closed won / deposit on two calls within 30 days: likely one sale filed twice
 
 export type Call = SalesCallRow & {
   packageFrom?: "sales_call" | "whop";   // where the package came from: the Sales Call, else the person's Whop products
@@ -183,6 +184,13 @@ export function classify(
     if (r.disposition === "follow_up" && !r.next_step_date) flags.push("follow_up_no_date");
     return { ...r, status, flags, followUp: false, offer, zoom, person: r.contact_id ? people.get(r.contact_id) ?? null : null };
   });
+  // One sale filed on two calls (Stacy Skaggs, Dec 1: closed won $7,777 on both her 12:00 and 3:00 calls) counts its cash and its
+  // close twice. Not guessed away: both are flagged until one is corrected in GHL.
+  const closesBy = new Map<string, Call[]>();
+  for (const c of out) if (c.contact_id && (c.disposition === "closed_won" || c.disposition === "deposit")) closesBy.set(c.contact_id, [...(closesBy.get(c.contact_id) ?? []), c]);
+  for (const list of closesBy.values()) for (const c of list) {
+    if (list.some((x) => x !== c && Math.abs(x.slot_at!.getTime() - c.slot_at!.getTime()) <= 30 * 86_400_000)) c.flags.push("two_closes");
+  }
   // A follow-up call: marked one, or the person already had a call that showed with this closer before this slot.
   const byContact = new Map<string, Call[]>();
   for (const c of out) if (c.contact_id) byContact.set(c.contact_id, [...(byContact.get(c.contact_id) ?? []), c]);

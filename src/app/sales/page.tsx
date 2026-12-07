@@ -40,6 +40,7 @@ const FLAG_LABEL: Record<Flag, string> = {
   off_calendar: "The booking is not on one of the tracker's calendars",
   no_appointment: "The booking is not in GHL's calendars any more (deleted or moved off them)",
   no_sales_call: "A booking with the closer that has no Sales Call (counted because of the toggle)",
+  two_closes: "The same person is closed won or deposit on two calls within 30 days: one sale filed twice counts its close and cash twice",
 };
 
 type SP = { week?: string; all?: string; basis?: string; shows?: string; bookings?: string; closer?: string };
