@@ -14,6 +14,7 @@ import { parseTarget } from "./targets";
 import { isTestOrTeam } from "./people";
 import { reconcilePartialTags, summarize } from "./partial-tags";
 import { rebuildDirty } from "./zoom-webhook";
+import { refreshWebinarMatches } from "./webinar-match";
 import { reportEvents, zoomMeetingId } from "./zoom-report";
 import { reconcileWelcomeStatus, summarizeStatus } from "./welcome-status";
 import { reconcileWebinarTags, summarizeWebinarTags } from "./webinar-tags";
@@ -492,6 +493,8 @@ export async function runSync(trigger: SyncTrigger, budgetMs = 270_000, opts: { 
   // Attendance from the Zoom webhook's events: any meeting with events no rebuild has read yet (matches need the registrations and
   // appointments synced above).
   await step("zoom_webhook_rebuild", true, async () => ({ ok: true, detail: await rebuildDirty(sql, 200) }));
+  // Who each webinar attendee is (webinar-match.ts), for attendee → buyer, attended per ad and the attended tags. After the rebuild.
+  await step("webinar_matches", true, async () => ({ ok: true, detail: await refreshWebinarMatches(sql, g ?? null, c.deadline) }));
   // The dashboard against the sheet, day by day (sheet-check.ts). After every source above. Not run when the sheet could not be read
   // this time: every cell would look blank.
   await step("sheet_check", TRACKER_SHEET_ID, async () => {

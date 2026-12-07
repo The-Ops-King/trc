@@ -1,8 +1,9 @@
 import "server-only";
 import type postgres from "postgres";
-import { EXTRA_TEAM_EMAILS, PITCH_MINUTE, SALES_TRACKER, WEBINAR_ZOOM_IDS } from "./config";
+import { EXTRA_TEAM_EMAILS, EXTRA_TEAM_NAMES, PITCH_MINUTE, SALES_TRACKER, WEBINAR_ZOOM_IDS } from "./config";
 import { isTestOrTeam } from "./people";
 import { CALL_MATCH_MS, callShowed, isBot } from "./call-attendance";
+import { nameKey } from "./webinar-match-core";
 export { eventRow, urlValidationAnswer, zoomSignatureOk } from "./zoom-webhook-core";
 
 // Turning stored Zoom joined/left events into attendance per instance (the webhook itself is in zoom-webhook-core.ts).
@@ -12,11 +13,17 @@ export { eventRow, urlValidationAnswer, zoomSignatureOk } from "./zoom-webhook-c
  * (rebuildDirty), so the numbers already stored follow the new rule. 1 = 2026-12-01: note-taker bots and EXTRA_TEAM_EMAILS are not
  * attendees, and a call showed only when a prospect stayed 5 minutes (call-attendance.ts).
  */
-export const ATTENDANCE_RULE = 1;
+export const ATTENDANCE_RULE = 2;   // 2 = 2026-12-07: the team is left out by full name too (EXTRA_TEAM_NAMES), not only by email
 
 /** The team's emails, lower case: trc.team (the GHL users, synced) and the addresses GHL doesn't have (config.ts). */
 async function team(sql: postgres.Sql | postgres.TransactionSql): Promise<Set<string>> {
   return new Set([...(await sql<{ email: string }[]>`select email from trc.team`).map((r) => r.email), ...EXTRA_TEAM_EMAILS]);
+}
+
+/** The team's full names (two words or more), squashed: the webinar room gives no email, so a team member there is known by name. */
+export async function teamNames(sql: postgres.Sql | postgres.TransactionSql): Promise<Set<string>> {
+  const names = [...(await sql<{ name: string | null }[]>`select name from trc.team`).map((r) => r.name), ...EXTRA_TEAM_NAMES];
+  return new Set(names.map((n) => nameKey(n)).filter((k) => !!k?.full).map((k) => k!.key));
 }
 
 /**
@@ -84,10 +91,10 @@ export async function rebuildInstance(sql: postgres.Sql, instanceUuid: string): 
   if (!session && !call) return unmatched();
 
   // the host, the team and note-taker bots are not attendees (and test joins are not either): the same rule as every other number
-  const teamSet = await team(sql);
+  const teamSet = await team(sql), teamNameSet = await teamNames(sql);
   const people = new Map<string, { email: string | null; name: string | null; first: number; last: number; ms: number; open: number | null }>();
   for (const e of evs) {
-    if (isTestOrTeam(e.email, e.name, teamSet) || isBot(e.name) || isBot(e.email)) continue;
+    if (isTestOrTeam(e.email, e.name, teamSet) || isBot(e.name) || isBot(e.email) || (e.name && teamNameSet.has(nameKey(e.name)?.key ?? ""))) continue;
     const p = people.get(e.participant_key) ?? { email: e.email, name: e.name, first: Infinity, last: -Infinity, ms: 0, open: null };
     const t = e.at.getTime();
     if (e.event.endsWith("joined")) { p.first = Math.min(p.first, t); if (p.open === null) p.open = t; }

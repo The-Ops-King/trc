@@ -154,3 +154,16 @@ export async function setAppointmentStatus(c: GhlCreds, id: string, status: "sho
   await fetchJson(`${BASE}/calendars/events/appointments/${id}`, { method: "PUT", headers: { ...h, "Content-Type": "application/json" }, body: JSON.stringify(body) }, 1);
   return { before, written: true };
 }
+
+/** Contacts whose name or email matches `query` (GHL's contact search, first page): for looking a person up by their exact name. */
+export async function searchContacts(c: GhlCreds, query: string): Promise<Array<{ id: string; name: string; email: string | null }>> {
+  const r = await fetchJson<{ contacts?: Array<{ id: string; firstName?: string | null; lastName?: string | null; contactName?: string | null; email?: string | null }> }>(`${BASE}/contacts/search`, {
+    method: "POST", headers: { ...headers(c), "Content-Type": "application/json" },
+    body: JSON.stringify({ locationId: c.locationId, page: 1, pageLimit: 50, query }),
+  });
+  return (r.contacts ?? []).map((k) => ({
+    id: k.id,
+    name: [k.firstName, k.lastName].filter(Boolean).join(" ") || k.contactName || "",
+    email: k.email?.trim().toLowerCase() || null,
+  }));
+}

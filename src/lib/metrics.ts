@@ -20,6 +20,7 @@ export type SessionRow = {
   attendees: number | null;        // Zoom when it has the session, else the tracker sheet's show-ups; null when neither
   attendance_source: "zoom" | "tracker" | null;
   stayed_to_pitch: number | null;   // Zoom only
+  attendees_matched: number | null; // Zoom attendees matched to a GHL contact (webinar-match.ts); the rest still count as attendees
   lm_purchases: number | null;      // $97 lead-magnet sales on the webinar (tracker sheet)
   lm_cash: number | null;
   buyers: number;
@@ -80,26 +81,23 @@ export async function sessionMetrics(from: Date, to: Date, host: string | null =
              coalesce(sum(rd.n) filter (where exists (select 1 from meta_day md where md.d = rd.d)), 0)::int as covered_rows
       from reg_day rd group by rd.session_at
     ),
+    -- people, not Zoom names: someone matched to a contact counts once however many names they joined under (webinar_people)
     web as (
-      select zi.session_at,
-             count(distinct za.person_key)::int as attendees,
-             count(distinct za.person_key) filter (
-               where za.last_leave_at >= zi.start_at + make_interval(mins => ${PITCH_MINUTE})
-             )::int as stayed
-      from trc.zoom_instances zi
-      left join trc.zoom_attendees za on za.instance_uuid = zi.uuid
-      where zi.kind = 'webinar' and zi.participants_fetched
-      group by zi.session_at
+      select session_at,
+             count(*)::int as attendees,
+             count(*) filter (where reach >= make_interval(mins => ${PITCH_MINUTE}))::int as stayed,
+             count(contact_id)::int as matched
+      from trc.webinar_people
+      group by session_at
     ),
     pa as (select * from trc.purchase_attribution where session_at is not null),
     buy as (
       select session_at, count(distinct email_key)::int as buyers, sum(cash_usd) as cash from pa group by session_at
     ),
+    -- attendees matched to a contact (webinar-match.ts) who bought; the webinar room gives Zoom no emails, so this is by the match
     att_buy as (
       select pa.session_at, count(distinct pa.email_key)::int as n
-      from pa
-      join trc.zoom_instances zi on zi.session_at = pa.session_at and zi.kind = 'webinar'
-      join trc.zoom_attendees za on za.instance_uuid = zi.uuid and za.email = pa.email_key
+      from pa join trc.webinar_people wp on wp.session_at = pa.session_at and wp.email_key = pa.email_key
       group by pa.session_at
     ),
     onb as (
@@ -141,7 +139,7 @@ export async function sessionMetrics(from: Date, to: Date, host: string | null =
       coalesce(coverage.reg_rows, 0) as reg_rows, coalesce(coverage.covered_rows, 0) as covered_rows,
       coalesce(web.attendees, sd.show_ups) as attendees,
       case when web.session_at is not null then 'zoom' when sd.show_ups is not null then 'tracker' end as attendance_source,
-      web.stayed as stayed_to_pitch,
+      web.stayed as stayed_to_pitch, web.matched as attendees_matched,
       sd.lm_purchases, sd.lm_cash,
       coalesce(buy.buyers, 0) as buyers, coalesce(buy.cash, 0) as cash,
       case when web.session_at is null then null else coalesce(att_buy.n, 0) end as attendee_buyers,

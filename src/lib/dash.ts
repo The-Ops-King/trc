@@ -55,11 +55,10 @@ export async function resultsByAd(from: Date, to: Date): Promise<AdRow[]> {
       where created_at >= ${from} and created_at < ${to} and email is not null
       group by lower(email)
     ),
+    -- attendees matched to a contact (webinar-match.ts): the webinar room gives Zoom no emails
     att as (
-      select lower(za.email) as email_key,
-             bool_or(za.last_leave_at >= zi.start_at + make_interval(mins => ${PITCH_MINUTE})) as stayed
-      from trc.zoom_attendees za join trc.zoom_instances zi on zi.uuid = za.instance_uuid
-      where zi.kind = 'webinar' and za.email is not null
+      select email_key, bool_or(reach >= make_interval(mins => ${PITCH_MINUTE})) as stayed
+      from trc.webinar_people where email_key is not null
       group by 1
     ),
     paid as (
@@ -109,9 +108,8 @@ export async function daily(from: Date, to: Date): Promise<DayRow[]> {
       from trc.registrations where created_at >= ${from} and created_at < ${to} and email is not null group by 1
     ),
     zoom as (
-      select (zi.session_at at time zone 'America/Los_Angeles')::date as d, count(distinct za.person_key)::int as n
-      from trc.zoom_instances zi join trc.zoom_attendees za on za.instance_uuid = zi.uuid
-      where zi.kind = 'webinar' group by 1
+      select (session_at at time zone 'America/Los_Angeles')::date as d, count(*)::int as n
+      from trc.webinar_people group by 1
     ),
     sheet as (select date as d, show_ups as n from trc.sheet_webinar_day)
     select to_char(days.d, 'YYYY-MM-DD') as day, ad.spend_usd as spend, coalesce(reg.n, 0) as registrants,

@@ -4,8 +4,7 @@
 import type postgres from "postgres";
 import * as ghl from "./ghl";
 import { PITCH_MINUTE } from "./config";
-import { normName } from "./people";
-import { ATTENDED_TAG, STAYED_TAG, desiredTags, matchAttendees, type AttendeeMatch } from "./webinar-tags-core";
+import { ATTENDED_TAG, STAYED_TAG, desiredTags, type AttendeeMatch } from "./webinar-tags-core";
 
 /** Only webinars from this day on are tagged (Pacific). */
 export const WEBINAR_TAGS_FROM = new Date("2026-12-01T08:00:00Z");   // 2026-12-01 00:00 PST
@@ -22,25 +21,17 @@ export type WebinarTagPlan = {
   left?: number;
 };
 
-/** Who was in each webinar from WEBINAR_TAGS_FROM on, matched to a contact where that is certain. Also read by the dashboard. */
+/** Who was in each webinar from WEBINAR_TAGS_FROM on, with the contact each was matched to (webinar-match.ts). Also read by the dashboard. */
 export async function webinarMatches(sql: postgres.Sql): Promise<{ sessions: number; matches: AttendeeMatch[] }> {
-  const attendees = await sql<Array<{ session_at: Date; name: string | null; email: string | null; stayed: boolean }>>`
-    select zi.session_at, za.name, za.email,
+  const matches = await sql<AttendeeMatch[]>`
+    select w.session_at, za.name, w.contact_id, w.why,
            coalesce(za.last_leave_at >= zi.start_at + make_interval(mins => ${PITCH_MINUTE}), false) as stayed
-    from trc.zoom_instances zi join trc.zoom_attendees za on za.instance_uuid = zi.uuid
-    where zi.kind = 'webinar' and zi.session_at >= ${WEBINAR_TAGS_FROM} and zi.participants_fetched`;
-  const sessions = [...new Set(attendees.map((a) => a.session_at.getTime()))].map((t) => new Date(t));
-  const registrants = sessions.length ? await sql<Array<{ session_at: Date; contact_id: string; name: string | null; email: string | null }>>`
-    select r.session_at, r.contact_id, coalesce(r.full_name, g.full_name) as name, lower(coalesce(r.email, g.email)) as email
-    from trc.registrations r left join trc.ghl_contacts g on g.contact_id = r.contact_id
-    where r.contact_id is not null and r.session_at = any(${sessions.map((d) => d.toISOString())}::timestamptz[])` : [];
-  const team = new Set((await sql<{ name: string | null }[]>`select name from trc.team`).map((t) => normName(t.name)).filter((n): n is string => !!n));
-  // contacts by email, for an attendee Zoom gives an email for who registered for another session
-  const emails = [...new Set(attendees.map((a) => a.email?.trim().toLowerCase()).filter((e): e is string => !!e))];
-  const byEmail = new Map<string, Set<string>>();
-  if (emails.length) for (const r of await sql<{ email: string; contact_id: string }[]>`
-    select lower(g.email) as email, g.contact_id from trc.ghl_contacts g where lower(g.email) in ${sql(emails)}`) byEmail.set(r.email, (byEmail.get(r.email) ?? new Set()).add(r.contact_id));
-  return { sessions: sessions.length, matches: matchAttendees(attendees, registrants, team, byEmail) };
+    from trc.webinar_attendee_contacts w
+    join trc.zoom_attendees za on za.instance_uuid = w.instance_uuid and za.person_key = w.person_key
+    join trc.zoom_instances zi on zi.uuid = w.instance_uuid
+    where w.session_at >= ${WEBINAR_TAGS_FROM}
+    order by w.session_at, za.name`;
+  return { sessions: new Set(matches.map((m) => m.session_at.getTime())).size, matches };
 }
 
 export async function reconcileWebinarTags(sql: postgres.Sql, creds: ghl.GhlCreds, opts: { live: boolean; maxWrites?: number; deadline?: number }): Promise<WebinarTagPlan> {
