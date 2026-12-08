@@ -98,7 +98,11 @@ function figures(t: PeriodTotals, f: PeriodFunnel, held: SessionRow[], ltv: LtvC
     htCash: f.ht_cash,
     htBuyers: f.ht_buyers,
     pif: rate(f.ht_pif, f.ht_purchases),
+    // ROAS (Jay, 2026-12-08). High-ticket is the headline, since dash cash is high-ticket only (Tyler, 2026-12-07). The $97 sales
+    // are shown beside it, not folded in: they come from the hand-typed tracker, by webinar, until the Kajabi receiver stores them.
     roas: rate(f.ht_cash, t.ad_spend),
+    roasLm: rate(sum(held, "lm_cash"), t.ad_spend),
+    roasTotal: rate(f.ht_cash + sum(held, "lm_cash"), t.ad_spend),
     cac: ltv.cac,
     ltv: ltv.ltv,
     ltvCac: ltv.ratio,
@@ -334,10 +338,14 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
             sub={`${num(funnel.ht_after_onb_attended)} high-ticket buyers of ${num(funnel.onb_attended)} who showed`}
             info={<><p>People who bought Ignite or Mastermind (on Whop, or through Shop Pay) after showing to a welcome call, ÷ people who showed to one, in this period.</p>{SHOP_PAY_NOTE}</>}
             delta={<Delta cur={cur.callToHt} prev={prev.callToHt} kind="rate" label={vsLabel} />} />
-          <Card big title="High-ticket cash" value={usd(funnel.ht_cash)} target={tgt(t.roasMin, "x")} flag={f.roas} drill={DRILL.cash}
-            sub={<>{`${times(cur.roas)} per $1 of ad spend`}<CashNames rows={funnel.rows} contactUrl={contactUrl} /></>}
-            info={<><p>Cash for Ignite and Mastermind, net of refunds, by payment date: Whop, plus Shop Pay. Its target is cash per $1 of ad spend (&quot;KPI Min ROAS&quot;).</p>{SHOP_PAY_NOTE}</>}
+          <Card big title="High-ticket cash" value={usd(funnel.ht_cash)} drill={DRILL.cash}
+            sub={<>{`${num(funnel.ht_buyers)} high-ticket buyers`}<CashNames rows={funnel.rows} contactUrl={contactUrl} /></>}
+            info={<><p>Cash for Ignite and Mastermind, net of refunds, by payment date: Whop, plus Shop Pay.</p>{SHOP_PAY_NOTE}</>}
             delta={<Delta cur={cur.htCash} prev={prev.htCash} kind="count" label={vsLabel} money />} />
+          <Card big title="ROAS" value={adNone ? "—" : times(cur.roas)} target={tgt(t.roasMin, "x")} flag={f.roas} warn={adWarn}
+            sub={adNone ? "no ad spend for these dates" : `${usd(funnel.ht_cash)} high-ticket cash ÷ ${usd(totals.ad_spend)} ad spend · with $97 sales ${times(cur.roasTotal)}`}
+            info={<><p><b>ROAS</b>: high-ticket cash (Whop and Shop Pay, by payment date, net of refunds) ÷ Meta ad spend, for the dates picked above.</p><p><b>With $97 sales</b>: the same, plus the $97 sales the team logs in the tracker for webinars held in these dates. They are kept out of the headline number because they are typed by hand.</p><p>The target is GHL&apos;s &quot;KPI Min ROAS&quot; custom value.</p></>}
+            delta={<Delta cur={cur.roas} prev={prev.roas} kind="count" label={vsLabel} />} />
         </div>
 
         {warnings.length > 0 && (
@@ -520,7 +528,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
         </Section>
 
         <Section title="Retention and unit economics">
-          <div className="grid g4">
+          <div className="grid g3">
             <Card n={14} title="Churn" value="—" needs="Kajabi" target={tgt(t.churnMax, "%", true)} />
             <Card n={15} title="LTV : CAC" value={cur.ltvCac === null ? "—" : `${cur.ltvCac.toFixed(1)} : 1`} target={tgt(t.ltvCacMin, "x")} flag={f.ltvCac}
               sub={`LTV ${usd(ltv.ltv)} · CAC ${usd(ltv.cac)}`}
@@ -529,9 +537,16 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
             <Card title="Cost per high-ticket buyer" value={usd(cur.cac)} target={tgt(t.costPerCloseMax, "$", true)} flag={f.cac}
               sub={`${usd(totals.ad_spend)} ÷ ${num(ltv.new_buyers)} new buyers`} warn={adWarn}
               delta={<Delta cur={cur.cac} prev={prev.cac} kind="count" better="down" label={vsLabel} money />} />
-            <Card title="Cash per $1 of ads" value={times(cur.roas)} target={tgt(t.roasMin, "x")} flag={f.roas}
+            <Card title="ROAS, high-ticket" value={times(cur.roas)} target={tgt(t.roasMin, "x")} flag={f.roas}
               sub="high-ticket cash ÷ ad spend" warn={adWarn}
               delta={<Delta cur={cur.roas} prev={prev.roas} kind="count" label={vsLabel} />} />
+            <Card title="ROAS, $97 sales" value={times(cur.roasLm)}
+              sub={`${usd(cur.lmCash)} in $97 sales ÷ ad spend · tracker`} warn={adWarn}
+              info={<p>$97 sales the team logs in the tracker for webinars held in these dates ÷ Meta ad spend.</p>}
+              delta={<Delta cur={cur.roasLm} prev={prev.roasLm} kind="count" label={vsLabel} />} />
+            <Card title="ROAS, total" value={times(cur.roasTotal)}
+              sub="high-ticket + $97 cash ÷ ad spend" warn={adWarn}
+              delta={<Delta cur={cur.roasTotal} prev={prev.roasTotal} kind="count" label={vsLabel} />} />
           </div>
         </Section>
 
@@ -548,7 +563,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
               <thead>
                 <tr>
                   <th>Ad</th><th>Verdict</th><th>Spend</th><th>Webinar registrants</th><th>Partials</th><th>Booked a call</th><th>Cost / contact captured</th><th>Attended</th><th>Stayed to pitch</th>
-                  <th>Bought</th><th>High-ticket buyers</th><th>High-ticket cash</th><th>Cost / HT buyer</th><th>Cash per $1</th><th>CTR</th><th>Views / person (7d)</th>
+                  <th>Bought</th><th>High-ticket buyers</th><th>High-ticket cash</th><th>Cost / HT buyer</th><th>ROAS</th><th>CTR</th><th>Views / person (7d)</th>
                 </tr>
               </thead>
               <tbody>

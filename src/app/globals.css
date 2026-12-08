@@ -181,7 +181,7 @@ ul.defs b { color: var(--text); }
 .summary { margin: 6px 0 0; font: 12px var(--sans); color: var(--muted); }
 .summary b { color: var(--text); font-weight: 600; }
 
-.glance { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-top: 6px; }
+.glance { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-top: 6px; }
 @media (max-width: 1100px) { .glance { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 700px) { .glance { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 380px) { .glance { grid-template-columns: 1fr; } }
