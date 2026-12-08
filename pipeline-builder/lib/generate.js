@@ -25,11 +25,22 @@ const QUESTIONS = [
 
 const MAX_ANSWER_CHARS = 2000;
 
-function buildUserMessage(answers) {
-  return QUESTIONS.map(([label, key]) => {
+// Today's date goes first so the model can do time math ("licensed in August")
+// instead of guessing; the prompt tells it to bracket anything it can't work out.
+function buildUserMessage(answers, now = new Date()) {
+  const today = now.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
+  const body = QUESTIONS.map(([label, key]) => {
     const raw = String(answers[key] || '').replace(/\r\n?/g, '\n').trim().slice(0, MAX_ANSWER_CHARS);
     return `${label}:\n${raw || '(no answer)'}`;
   }).join('\n\n');
+  return `Today's date: ${today}\n\n${body}`;
+}
+
+// The segment is dropped into sentences in later emails, so it is lowercase,
+// but mortgage acronyms must keep their capitals ("usda buyers" reads wrong).
+const ACRONYMS = ['USDA', 'VA', 'FHA', 'DSCR', 'HELOC', 'HOA', 'CPA'];
+function fixAcronyms(text) {
+  return ACRONYMS.reduce((t, a) => t.replace(new RegExp(`\\b${a}(s?)\\b`, 'gi'), (m, s) => a + s.toLowerCase()), text);
 }
 
 const REQUIRED_HEADERS = [
@@ -59,7 +70,7 @@ function parseOutput(text) {
   const kept = [];
   for (const line of lines) {
     const m = line.match(/^\s*SPHERE SEGMENT:\s*(.*)$/i);
-    if (m) sphereSegment = m[1].trim().replace(/[.\s]+$/, '');
+    if (m) sphereSegment = fixAcronyms(m[1].trim().replace(/[.\s]+$/, ''));
     else kept.push(line);
   }
   if (!sphereSegment) problems.push('missing SPHERE SEGMENT line');
@@ -112,4 +123,4 @@ async function generate(answers, { call = callClaude } = {}) {
   throw new Error('output failed checks twice: ' + last.problems.join('; '));
 }
 
-module.exports = { QUESTIONS, buildUserMessage, parseOutput, generate, DEFAULT_MODEL };
+module.exports = { QUESTIONS, buildUserMessage, parseOutput, generate, fixAcronyms, DEFAULT_MODEL };

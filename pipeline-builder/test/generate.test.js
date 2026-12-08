@@ -63,8 +63,8 @@ test('parseOutput rejects markdown, missing scripts, missing segment', () => {
 });
 
 test('buildUserMessage labels Q1-Q7 in order and marks blanks', () => {
-  const msg = buildUserMessage({ pb_loans_closed_last_3_months: '6', pb_market: 'Phoenix' });
-  assert.ok(msg.startsWith('Q1 Loans closed in the last 3 months:\n6'));
+  const msg = buildUserMessage({ pb_loans_closed_last_3_months: '6', pb_market: 'Phoenix' }, new Date('2026-12-08T12:00:00Z'));
+  assert.ok(msg.startsWith("Today's date: December 8, 2026\n\nQ1 Loans closed in the last 3 months:\n6"));
   assert.ok(msg.indexOf('Q6') > msg.indexOf('Q5'));
   assert.match(msg, /Q2 Where most of their business comes from:\n\(no answer\)/);
 });
@@ -206,4 +206,12 @@ test('webhook secret: stray whitespace on either side still matches; a wrong sec
     assert.ok(!l.includes('test-webhook-secret') && !l.includes('other-value'));
     assert.match(l, /env length: \d+/);
   }
+});
+
+test('sphere segment keeps mortgage acronyms capitalized and leaves ordinary words alone', () => {
+  const { fixAcronyms } = require('../lib/generate');
+  assert.equal(fixAcronyms('recent usda buyers'), 'recent USDA buyers');
+  assert.equal(fixAcronyms('va clients and cpas'), 'VA clients and CPAs');
+  assert.equal(fixAcronyms('vacation home owners, available'), 'vacation home owners, available');
+  assert.equal(parseOutput(GOOD.replace(/SPHERE SEGMENT:.*$/m, 'SPHERE SEGMENT: past fha and dscr clients.')).sphereSegment, 'past FHA and DSCR clients');
 });
