@@ -21,6 +21,8 @@ const TZ = "America/Los_Angeles";
 const PAGE_DEADLINE_MS = 25_000;
 /** Below this many leads a rate is shown but not judged against its target. */
 const MIN_SAMPLE = 10;
+/** Above this share of leads still inside their window, a rate under target reads "In progress", not "Below". */
+const OPEN_SHARE = 0.25;
 const laYmd = (d: Date) => new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
 const startOfLaDay = (ymd: string) => { const [y, m, d] = ymd.split("-").map(Number) as [number, number, number]; return laWallTimeToUtc(y, m - 1, d, 0, 0); };
 const shiftDays = (ymd: string, n: number) => new Date(Date.parse(`${ymd}T12:00:00Z`) + n * DAY).toISOString().slice(0, 10);
@@ -65,7 +67,7 @@ const ROWS: Row[] = [
   { label: "Positive engagement", info: `Last Outcome on the contact is ${[...POSITIVE_OUTCOMES].join(" or ")} ÷ leads contacted. The one number the setter sets by hand, so it is only judged once a Last Outcome is filled in on at least ${Math.round(OUTCOME_COVERAGE * 100)}% of the contacted leads; until then it shows how many are filled in.`,
     value: (n) => (n.contacted && n.outcomesFiled < OUTCOME_COVERAGE * n.contacted ? `not tracked yet (${n.outcomesFiled} of ${n.contacted} filled in)` : String(n.positive)),
     rate: (n) => ({ v: n.outcomesFiled >= OUTCOME_COVERAGE * n.contacted ? ratio(n.positive, n.contacted) : null, sample: n.contacted }), target: TARGETS.positive },
-  { label: "Booked", info: `A welcome or sales call booked inside the window (pre-webinar: before the session). Cancelled bookings don't count.`, value: (n) => String(n.booked),
+  { label: "Booked", info: `A welcome or sales call booked inside the window (pre-webinar: before the session) ÷ all leads, reachable or not (anyone can book themselves). Cancelled bookings don't count.`, value: (n) => String(n.booked),
     rate: (n) => ({ v: ratio(n.booked, n.leads), sample: n.leads }),
     target: (s) => (s === "no_show" ? TARGETS.noShowBooked : s === "attended_no_book" ? TARGETS.attendedBooked : null) },
   { label: "Responders who booked", value: (n) => String(n.respondersBooked), rate: (n) => ({ v: ratio(n.respondersBooked, n.responded), sample: n.responded }), target: TARGETS.respondersBooked },
@@ -90,7 +92,9 @@ function Cell({ row, n, seg }: { row: Row; n: SegmentNumbers; seg: Segment | "al
   const r = row.rate?.(n);
   if (r && r.v === null && n.leads > 0 && row.label === "Positive engagement") return <td className="muted">{row.value(n)}</td>;
   const t = typeof row.target === "function" ? row.target(seg) : row.target ?? null;
-  const flag = r && t && r.v !== null ? (r.sample < MIN_SAMPLE ? "thin" : r.v >= t.low - 1e-9 ? "ok" : "miss") : null;
+  // while a good share of the leads are still inside their window, a miss isn't one yet
+  const stillOpen = n.eligible > 0 && n.open / n.eligible > OPEN_SHARE;
+  const flag = r && t && r.v !== null ? (r.sample < MIN_SAMPLE ? "thin" : r.v >= t.low - 1e-9 ? "ok" : stillOpen ? "open" : "miss") : null;
   return (
     <td>
       {row.value(n)}
@@ -98,6 +102,7 @@ function Cell({ row, n, seg }: { row: Row; n: SegmentNumbers; seg: Segment | "al
       {flag === "ok" && <span className="badge ok">On target</span>}
       {flag === "miss" && <span className="badge miss">Below</span>}
       {flag === "thin" && <span className="badge thin">Too few</span>}
+      {flag === "open" && <span className="badge thin" title={`${n.open} of ${n.eligible} leads are still inside their window`}>In progress</span>}
     </td>
   );
 }
@@ -143,7 +148,8 @@ export default async function Setter({ searchParams }: { searchParams: Promise<{
   const registrants = new Set(data.inputs.registrations.filter((r) => r.createdAt >= from && r.createdAt < to)
     .map((r) => r.contactId ?? r.email?.toLowerCase()).filter(Boolean)).size;
   const sessions = data.sessions.filter((t) => t.sessionAt >= from && t.sessionAt < to);
-  const unmatched = sessions.filter((t) => t.pending < t.registrants)
+  const sorted = sessions.filter((t) => t.pending < t.registrants);
+  const unmatched = sorted
     .reduce((a, t) => { const z = data.zoomJoiners.get(t.sessionAt.toISOString()); return a + (z ? z.joined - z.matched : 0); }, 0);
   const people = activity(data.messages, data.team, from, to);
   const tagLine = !tagPlan ? null
@@ -190,25 +196,26 @@ export default async function Setter({ searchParams }: { searchParams: Promise<{
           </div>
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Session (Pacific)</th><th>Registrants</th><th>Attended</th><th>No-show</th><th>Not known</th><th>Zoom joiners (matched)</th></tr></thead>
+              <thead><tr><th>Session (Pacific)</th><th>Registrants</th><th>Attended</th><th>No-show</th><th>Not known</th><th>Not leads</th><th>Zoom joiners (matched)</th></tr></thead>
               <tbody>
-                {sessions.length === 0 && <tr><td colSpan={6} className="muted">No session this week.</td></tr>}
+                {sessions.length === 0 && <tr><td colSpan={7} className="muted">No session this week.</td></tr>}
                 {sessions.map((t) => {
                   const z = data.zoomJoiners.get(t.sessionAt.toISOString());
                   return (
                     <tr key={t.sessionAt.toISOString()}>
                       <td>{dateTime(t.sessionAt)}</td><td>{t.registrants}</td>
                       {t.pending === t.registrants
-                        ? <td colSpan={3} className="muted">Sorted {BOOK_GRACE_MIN} minutes after it ends</td>
+                        ? <td colSpan={3} className="muted">{t.attendedSoFar} attended so far · sorted {BOOK_GRACE_MIN} minutes after it ends</td>
                         : <><td>{t.attended}</td><td>{t.noShow}</td><td>{t.unknown}</td></>}
+                      <td title="Already a customer, or had a call booked: in no setter list">{t.notLeads}</td>
                       <td>{z ? `${z.joined} (${z.matched})` : "—"}</td>
                     </tr>
                   );
                 })}
-                {sessions.length > 1 && (
-                  <tr><td><b>Total</b></td><td>{sessions.reduce((a, t) => a + t.registrants, 0)}</td><td>{sessions.reduce((a, t) => a + t.attended, 0)}</td>
-                    <td>{sessions.reduce((a, t) => a + t.noShow, 0)}</td><td>{sessions.reduce((a, t) => a + t.unknown, 0)}</td>
-                    <td>{sessions.reduce((a, t) => a + (data.zoomJoiners.get(t.sessionAt.toISOString())?.joined ?? 0), 0)}</td></tr>
+                {sorted.length > 1 && (
+                  <tr><td><b>Total (sorted sessions)</b></td><td>{sorted.reduce((a, t) => a + t.registrants, 0)}</td><td>{sorted.reduce((a, t) => a + t.attended, 0)}</td>
+                    <td>{sorted.reduce((a, t) => a + t.noShow, 0)}</td><td>{sorted.reduce((a, t) => a + t.unknown, 0)}</td><td>{sorted.reduce((a, t) => a + t.notLeads, 0)}</td>
+                    <td>{sorted.reduce((a, t) => a + (data.zoomJoiners.get(t.sessionAt.toISOString())?.joined ?? 0), 0)}</td></tr>
                 )}
               </tbody>
             </table>
@@ -219,10 +226,10 @@ export default async function Setter({ searchParams }: { searchParams: Promise<{
               so up to {unmatched} of the no-shows above may have attended. Zoom registration (Jim&apos;s v6) closes this gap.
             </div>
           )}
-          <p className="muted small">&quot;Not known&quot;: Zoom reported nothing for the session and GHL&apos;s webinar fields are empty, so these registrants are in neither post-webinar list.</p>
+          <p className="muted small">&quot;Not known&quot;: Zoom reported nothing for the session and GHL&apos;s webinar fields are empty, so these registrants are in neither post-webinar list. &quot;Not leads&quot;: already a customer (their GHL tags or a closed sale) or a call already booked.</p>
         </Section>
 
-        <Section title="By segment" intro="Every number split by segment, against Jay's targets. All counts each person once. A rate with fewer than 10 leads behind it is shown but not judged.">
+        <Section title="By segment" intro="Every number split by segment, against Jay's targets. A segment column counts each person once per session; All counts each person once. A rate with fewer than 10 leads behind it is shown but not judged, and one under target while more than a quarter of the leads are still inside their window reads In progress.">
           <div className="table-wrap">
             <table>
               <thead><tr><th></th>{SEGMENTS.map((s) => <th key={s}>{SEGMENT_LABEL[s]}</th>)}<th>All</th><th>Target</th></tr></thead>

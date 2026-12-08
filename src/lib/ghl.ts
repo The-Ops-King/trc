@@ -195,15 +195,16 @@ export async function exportMessages(c: GhlCreds, channel: "Call" | "SMS", start
 
 export type SetterContact = {
   fields: Record<string, unknown>;
-  /** DND on, or on for both calls and texts, or no phone: nobody can call or text them. */
+  /** DND on, or on for both calls and texts, no phone, or a tag saying the number is invalid: nobody can call or text them. */
   unreachable: boolean;
+  tags: string[];
 };
 
 /** One contact's custom field values by field id and whether they can be called or texted; null when GHL no longer has the contact. */
 export async function getContactFields(c: GhlCreds, contactId: string): Promise<SetterContact | null> {
   try {
     const r = await fetchJson<{ contact?: {
-      phone?: string | null; dnd?: boolean;
+      phone?: string | null; dnd?: boolean; tags?: string[];
       dndSettings?: Record<string, { status?: string } | undefined>;
       customFields?: Array<{ id: string; value?: unknown }>;
     } }>(`${BASE}/contacts/${encodeURIComponent(contactId)}`, { headers: headers(c) });
@@ -213,6 +214,7 @@ export async function getContactFields(c: GhlCreds, contactId: string): Promise<
     return {
       fields: Object.fromEntries((k.customFields ?? []).map((f) => [f.id, f.value])),
       unreachable: k.dnd === true || (blocked("Call") && blocked("SMS")) || !k.phone?.trim(),
+      tags: k.tags ?? [],
     };
   } catch (err) {
     if (err instanceof HttpError && [400, 404, 422].includes(err.status)) return null;
