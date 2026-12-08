@@ -247,3 +247,24 @@ test("segmentNumbers: an unreachable lead's touches stay out of the rates; SMS r
   assert.deepEqual([n.leads, n.eligible, n.contacted, n.calls], [2, 1, 1, 1]);
   assert.deepEqual([n.texted, n.textedBack, n.responded], [0, 0, 1]);    // called, then they texted back: a response, not an SMS response
 });
+
+test("buildEpisodes: customers and people with a call already booked are nobody's lead; two contacts with one email are one person", () => {
+  const e = buildEpisodes(inputs({
+    now: at(5 * H),
+    registrations: [reg("buyer"), reg("booked"), reg("dupA", { email: "same@x.com" }), reg("dupB", { email: "same@x.com", createdAt: at(-DAY) })],
+    fields: new Map([["buyer", { attendance: null, sessionStart: null, lastOutcome: null, customer: true }]]),
+    appointments: [{ contactId: "booked", email: null, bookedAt: at(-3 * DAY), startAt: at(DAY) }],
+    zoomSessions: new Map([[S.toISOString(), at(110 * 60_000)]]),
+  }));
+  assert.deepEqual(e.episodes.map((x) => `${x.contactId}:${x.segment}`).sort(), ["dupA:no_show", "dupA:pre_webinar"]);
+  assert.equal(e.sessions[0]!.registrants, 3);
+  assert.equal(e.sessions[0]!.notLeads, 2);
+  // a sale before the window counts as a customer too
+  const sold = buildEpisodes(inputs({ now: at(-H), registrations: [reg("s")], sales: [{ contactId: "s", email: null, at: at(-3 * DAY), revenue: 1, cash: 1 }] }));
+  assert.equal(sold.episodes.length, 0);
+});
+
+test("buildEpisodes: a session not sorted yet still says who is known to have attended", () => {
+  const e = buildEpisodes(inputs({ now: at(H), registrations: [reg("a"), reg("b")], zoomAttended: new Set([`c:a|${S.toISOString()}`]) }));
+  assert.deepEqual([e.sessions[0]!.pending, e.sessions[0]!.attendedSoFar, e.sessions[0]!.attended], [2, 1, 0]);
+});

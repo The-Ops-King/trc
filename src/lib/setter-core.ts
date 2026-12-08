@@ -24,6 +24,10 @@ export const SALE_DAYS = 30;                                   // a sale counts 
 export const FIELDS = { attendance: "RzUb7vwDjQnUKYVoH8eC", sessionStart: "sQ3aeYpnN73B5oNHt2vT", lastOutcome: "rlEcwU499RWkMsDeiKtj" } as const;
 /** Last Outcome values that mean a positive conversation. */
 export const POSITIVE_OUTCOMES: ReadonlySet<string> = new Set(["Connected Callback Set", "Booked"]);
+/** GHL tags that mean the person already bought: they are nobody's setter lead (the Leap dial cadence and delivery own them). */
+export const CUSTOMER_TAG = /^(leap-buyer|stat-customer|pay-paid-full|purchased\b.*)$/i;
+/** GHL tags that mean the phone can't be reached. */
+export const UNREACHABLE_TAG = /number invalid|invalid number|undeliverable/i;
 /** A text back that only opts out is not a response. */
 export const OPT_OUT = /^\s*(stop|stop all|stopall|unsubscribe|cancel|end|quit|opt[\s-]?out|remove( me)?)\s*[.!]*\s*$/i;
 /** v6's attendance values are matched to its session only within this much of the registration's session. */
@@ -40,7 +44,13 @@ export const SEGMENT_LABEL: Record<Segment, string> = {
 };
 
 export type Registration = { contactId: string | null; email: string | null; createdAt: Date; sessionAt: Date | null };
-export type ContactFields = { attendance: string | null; sessionStart: Date | null; lastOutcome: string | null; unreachable?: boolean };
+export type ContactFields = {
+  attendance: string | null; sessionStart: Date | null; lastOutcome: string | null;
+  /** DND, no phone, or GHL tagged the number invalid. */
+  unreachable?: boolean;
+  /** Already a customer by their GHL tags (CUSTOMER_TAGS): a setter doesn't work them. */
+  customer?: boolean;
+};
 export type Appointment = { contactId: string | null; email: string | null; bookedAt: Date | null; startAt: Date; status?: string | null };
 export type Message = {
   contactId: string; channel: "call" | "sms"; direction: string; source: string | null; userId: string | null; status: string | null;
@@ -57,6 +67,8 @@ export type Inputs = {
   zoomSessions: ReadonlyMap<string, Date | null>;
   fields: ReadonlyMap<string, ContactFields>;
   appointments: Appointment[];
+  /** Closed sales (high ticket): someone who bought before a window would start is not a lead. */
+  sales?: ReadonlyArray<Sale>;
 };
 
 export type Attendance = "attended" | "no_show" | "unknown";
@@ -79,7 +91,13 @@ export type Episode = {
 };
 
 /** One session's registrants (people) and what became of them. */
-export type SessionTally = { sessionAt: Date; registrants: number; attended: number; noShow: number; unknown: number; pending: number };
+export type SessionTally = {
+  sessionAt: Date; registrants: number; attended: number; noShow: number; unknown: number;
+  /** Not sorted yet (the hour after the webinar hasn't passed); attendedSoFar is who is already known to have been there. */
+  pending: number; attendedSoFar: number;
+  /** Registrants who are already customers or had a call booked: in no setter segment. */
+  notLeads: number;
+};
 
 export type Episodes = {
   episodes: Episode[];
@@ -155,7 +173,8 @@ export function buildEpisodes(inp: Inputs): Episodes {
   // one registration per person and session: the earliest
   const regs = new Map<string, Registration & { person: string; sessionAt: Date }>();
   for (const r of inp.registrations) {
-    const person = r.contactId ?? (r.email ? `email:${r.email.toLowerCase()}` : null);
+    // by email first: two GHL contacts with one email are one person (one window, one tag on the first registration's contact)
+    const person = r.email ? `email:${r.email.toLowerCase()}` : r.contactId;
     if (!person) continue;
     if (!r.sessionAt) { noSession++; continue; }
     if (r.sessionAt < SETTER_FROM) continue;
@@ -169,27 +188,39 @@ export function buildEpisodes(inp: Inputs): Episodes {
   for (const r of regs.values()) {
     const key = iso(r.sessionAt);
     let t = tallies.get(key);
-    if (!t) tallies.set(key, (t = { sessionAt: r.sessionAt, registrants: 0, attended: 0, noShow: 0, unknown: 0, pending: 0 }));
+    if (!t) tallies.set(key, (t = { sessionAt: r.sessionAt, registrants: 0, attended: 0, noShow: 0, unknown: 0, pending: 0, attendedSoFar: 0, notLeads: 0 }));
     t.registrants++;
     const list = apptsFor(r, r.person);
     const firstBooking = (from: Date, to: Date) =>
       list.map((a) => a.bookedAt).filter((d): d is Date => !!d && d >= from && d < to).sort((a, b) => +a - +b)[0] ?? null;
-    const unreachable = !!(r.contactId && inp.fields.get(r.contactId)?.unreachable);
+    const f = r.contactId ? inp.fields.get(r.contactId) : undefined;
+    const unreachable = !!f?.unreachable;
+    const boughtBefore = (at: Date) => !!f?.customer || (inp.sales ?? []).some((x) => samePerson(x, r) && x.at <= at);
+    // a call already booked (and not cancelled) for `at` or later: they booked, nobody chases them
+    const bookedFor = (at: Date) => list.some((a) => !!a.bookedAt && a.bookedAt <= at && a.startAt >= at);
     const base = { person: r.person, contactId: r.contactId, email: r.email?.toLowerCase() ?? null, sessionAt: r.sessionAt, unreachable };
 
+    let lead = false;
     if (r.createdAt < r.sessionAt) {
       // registered before the report starts: their pre-webinar window starts with it (GHL's calls and texts are read from then)
       const start = r.createdAt < SETTER_FROM ? SETTER_FROM : r.createdAt;
-      if (start < r.sessionAt) episodes.push({ ...base, segment: "pre_webinar", enteredAt: start, touchFrom: start, endsAt: r.sessionAt, bookedAt: null });
+      if (start < r.sessionAt && !boughtBefore(start) && !bookedFor(start)) lead = true;
+      if (start < r.sessionAt && lead) episodes.push({ ...base, segment: "pre_webinar", enteredAt: start, touchFrom: start, endsAt: r.sessionAt, bookedAt: null });
     }
     const end = sessionEnd(r.sessionAt, inp.zoomSessions);
     const entered = new Date(end.getTime() + BOOK_GRACE_MIN * MIN);
     const seen = attendance(r, r.sessionAt, inp);
-    if (inp.now < entered) { t.pending++; continue; }
+    if (inp.now < entered) {
+      t.pending++;
+      if (seen === "attended") t.attendedSoFar++;
+      if (!lead) t.notLeads++;
+      continue;
+    }
     if (seen === "attended") t.attended++; else if (seen === "no_show") t.noShow++; else t.unknown++;
-    // a call already booked by then, for the session or after it: they booked, nobody chases them
+    // a call already booked by then, for the session or after it, or already a customer: nobody chases them
     const booked = list.some((a) => a.bookedAt && a.bookedAt <= entered && a.startAt >= new Date(r.sessionAt.getTime() - DAY));
-    if (booked || seen === "unknown") continue;
+    if (booked || boughtBefore(entered)) { t.notLeads++; continue; }
+    if (seen === "unknown") continue;
     episodes.push({ ...base, segment: seen === "attended" ? "attended_no_book" : "no_show", enteredAt: entered, touchFrom: end,
       endsAt: endOfLaDay(entered, CADENCE_DAYS), bookedAt: null });
   }

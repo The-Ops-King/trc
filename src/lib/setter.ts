@@ -2,7 +2,7 @@
 import "server-only";
 import type postgres from "postgres";
 import * as ghl from "./ghl";
-import { fieldDate, fieldText, CADENCE_DAYS, FIELDS, OPT_OUT, SEGMENT_TAG, SETTER_FROM, desiredTags } from "./setter-core";
+import { fieldDate, fieldText, CADENCE_DAYS, CUSTOMER_TAG, FIELDS, OPT_OUT, SEGMENT_TAG, SETTER_FROM, UNREACHABLE_TAG, desiredTags } from "./setter-core";
 import { loadSetter } from "./setter-data";
 
 export { loadSetter };
@@ -71,18 +71,21 @@ export async function syncSetterFields(sql: postgres.Sql, creds: ghl.GhlCreds, d
     select distinct r.contact_id from trc.registrations r
     left join trc.setter_contact_fields f on f.contact_id = r.contact_id
     where r.contact_id is not null and coalesce(r.session_at, r.created_at) >= ${recent}
-      and (f.contact_id is null or (not f.gone and f.fetched_at < now() - interval '3 hours'))
+      -- a contact read as gone is looked at again a day later (GHL can refuse a read for a while without the contact being deleted)
+      and (f.contact_id is null or f.fetched_at < now() - (case when f.gone then interval '24 hours' else interval '3 hours' end))
     order by r.contact_id limit ${cap}`;
   let read = 0, gone = 0;
   for (const { contact_id } of due) {
     if (Date.now() > deadline) break;
     const f = await ghl.getContactFields(creds, contact_id);
+    const unreachable = !!f && (f.unreachable || f.tags.some((t) => UNREACHABLE_TAG.test(t)));
+    const customer = !!f && f.tags.some((t) => CUSTOMER_TAG.test(t.trim()));
     await sql`
-      insert into trc.setter_contact_fields (contact_id, attendance, session_start, last_outcome, unreachable, gone)
+      insert into trc.setter_contact_fields (contact_id, attendance, session_start, last_outcome, unreachable, customer, gone)
       values (${contact_id}, ${fieldText(f?.fields[FIELDS.attendance])}, ${fieldDate(f?.fields[FIELDS.sessionStart])}, ${fieldText(f?.fields[FIELDS.lastOutcome])},
-        ${f?.unreachable ?? false}, ${f === null})
+        ${unreachable}, ${customer}, ${f === null})
       on conflict (contact_id) do update set attendance = excluded.attendance, session_start = excluded.session_start,
-        last_outcome = excluded.last_outcome, unreachable = excluded.unreachable, gone = excluded.gone, fetched_at = now()`;
+        last_outcome = excluded.last_outcome, unreachable = excluded.unreachable, customer = excluded.customer, gone = excluded.gone, fetched_at = now()`;
     if (f) read++; else gone++;
   }
   const [left] = await sql<{ n: number }[]>`

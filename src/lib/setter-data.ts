@@ -37,8 +37,8 @@ export async function loadSetter(sql: Sql, now = new Date()): Promise<SetterData
       select zi.session_at, max(za.last_leave_at) as last_leave from trc.zoom_instances zi
       join trc.zoom_attendees za on za.instance_uuid = zi.uuid
       where zi.kind = 'webinar' and zi.participants_fetched and zi.session_at >= ${SETTER_FROM} group by zi.session_at`;
-  const fieldsRows = await sql<{ contact_id: string; attendance: string | null; session_start: Date | null; last_outcome: string | null; unreachable: boolean }[]>`
-      select contact_id, attendance, session_start, last_outcome, unreachable from trc.setter_contact_fields where not gone`;
+  const fieldsRows = await sql<{ contact_id: string; attendance: string | null; session_start: Date | null; last_outcome: string | null; unreachable: boolean; customer: boolean }[]>`
+      select contact_id, attendance, session_start, last_outcome, unreachable, customer from trc.setter_contact_fields where not gone`;
   const appts = await sql<{ contact_id: string | null; email: string | null; booked_at: Date | null; start_at: Date; status: string | null }[]>`
       select contact_id, email, booked_at, start_at, appointment_status as status from trc.appointments
       where kind in ('onboarding', 'sales') and start_at >= ${new Date(SETTER_FROM.getTime() - 60 * DAY)}`;
@@ -63,12 +63,14 @@ export async function loadSetter(sql: Sql, now = new Date()): Promise<SetterData
     if (a.contact_id) zoomAttended.add(`c:${a.contact_id}|${k}`);
     if (a.email_key) zoomAttended.add(`e:${a.email_key}|${k}`);
   }
+  const sales = salesRows.map((s) => ({ contactId: s.contact_id, email: s.email, at: s.at, revenue: Number(s.revenue ?? 0), cash: Number(s.cash ?? 0) }));
   const inputs: Inputs = {
+    sales,
     now,
     registrations: regs.map((r) => ({ contactId: r.contact_id, email: r.email, createdAt: r.created_at, sessionAt: r.session_at })),
     zoomAttended,
     zoomSessions: new Map(sessions.map((s) => [s.session_at.toISOString(), s.last_leave])),
-    fields: new Map<string, ContactFields>(fieldsRows.map((f) => [f.contact_id, { attendance: f.attendance, sessionStart: f.session_start, lastOutcome: f.last_outcome, unreachable: f.unreachable }])),
+    fields: new Map<string, ContactFields>(fieldsRows.map((f) => [f.contact_id, { attendance: f.attendance, sessionStart: f.session_start, lastOutcome: f.last_outcome, unreachable: f.unreachable, customer: f.customer }])),
     appointments: appts.map((a): Appointment => ({ contactId: a.contact_id, email: a.email, bookedAt: a.booked_at, startAt: a.start_at, status: a.status })),
   };
   const gaps: string[] = [];
@@ -79,7 +81,6 @@ export async function loadSetter(sql: Sql, now = new Date()): Promise<SetterData
   const built = buildEpisodes(inputs);
   const messages = msgs.map((m): Message => ({ contactId: m.contact_id, channel: m.channel, direction: m.direction, source: m.source, userId: m.user_id, status: m.status, durationS: m.duration_s, at: m.at, optOut: m.opt_out }));
   const teamIds = new Set(team.map((t) => t.user_id));
-  const sales = salesRows.map((s) => ({ contactId: s.contact_id, email: s.email, at: s.at, revenue: Number(s.revenue ?? 0), cash: Number(s.cash ?? 0) }));
   const credited = creditSales(built.episodes, sales, (e, at) => {
     const first = touches(e, messages, teamIds).firstTouch;
     return (!!e.bookedAt && e.bookedAt <= at) || (!!first && first <= at);
