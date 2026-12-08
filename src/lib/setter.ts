@@ -3,7 +3,7 @@ import "server-only";
 import type postgres from "postgres";
 import * as ghl from "./ghl";
 import { fieldDate, fieldText, CADENCE_DAYS, CUSTOMER_TAG, FIELDS, OPT_OUT, SEGMENT_TAG, SETTER_FROM, UNREACHABLE_TAG, desiredTags } from "./setter-core";
-import { loadSetter } from "./setter-data";
+import { dueSetterContacts, loadSetter } from "./setter-data";
 
 export { loadSetter };
 
@@ -67,13 +67,7 @@ const fieldsFrom = () => new Date(Math.max(SETTER_FROM.getTime() - 14 * DAY, Dat
  */
 export async function syncSetterFields(sql: postgres.Sql, creds: ghl.GhlCreds, deadline: number, cap = 400): Promise<Record<string, unknown>> {
   const recent = fieldsFrom();
-  const due = await sql<{ contact_id: string }[]>`
-    select distinct r.contact_id from trc.registrations r
-    left join trc.setter_contact_fields f on f.contact_id = r.contact_id
-    where r.contact_id is not null and coalesce(r.session_at, r.created_at) >= ${recent}
-      -- a contact read as gone is looked at again a day later (GHL can refuse a read for a while without the contact being deleted)
-      and (f.contact_id is null or f.fetched_at < now() - (case when f.gone then interval '24 hours' else interval '3 hours' end))
-    order by r.contact_id limit ${cap}`;
+  const due = await dueSetterContacts(sql, recent, cap);
   let read = 0, gone = 0;
   for (const { contact_id } of due) {
     if (Date.now() > deadline) break;
