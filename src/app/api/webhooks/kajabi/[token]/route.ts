@@ -18,7 +18,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ tok
   try { body = await request.json(); } catch { return NextResponse.json({ error: "bad json" }, { status: 400 }); }
   const p = parseKajabiPurchase(body);
   if (!p) {
-    console.warn(`[kajabi] not a purchase with a buyer email: ${JSON.stringify(body).slice(0, 500)}`);
+    // Only the payload's shape is logged, never its values: it can carry a buyer's name, address and phone.
+    const shape = Array.isArray(body) ? `array of ${body.length}` : body && typeof body === "object" ? `keys ${Object.keys(body).join(",")}` : typeof body;
+    console.warn(`[kajabi] not a purchase with a buyer email (${shape})`);
     return NextResponse.json({ ok: true, ignored: "not a purchase with a buyer email" });
   }
   if (!isLeapOffer(p, env.kajabiLeapOfferIds())) {
