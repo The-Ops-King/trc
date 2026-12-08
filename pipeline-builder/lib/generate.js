@@ -1,18 +1,18 @@
 'use strict';
 
-// Writes a contact's 11-5 Pipeline Builder output with Claude (prompt v2.1).
+// Writes a contact's 11-5 Pipeline Builder output with Claude (prompt version in lib/prompt.js).
 // Config comes from process.env only:
 //   ANTHROPIC_API_KEY  required. One key, easy to swap when the company takes over billing.
 //   PB_MODEL           optional, default claude-opus-5-5.
-//   PB_EFFORT          optional, low | medium | high, default medium.
+//   PB_EFFORT          optional, low | medium | high | xhigh | max, default medium.
 
 const { Anthropic } = require('@anthropic-ai/sdk');
-const { SYSTEM_PROMPT } = require('./prompt');
+const { SYSTEM_PROMPT, SYSTEM_PROMPT_VERSION } = require('./prompt');
 
 const DEFAULT_MODEL = 'claude-opus-5-5';
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 
-// The 7 form answers, in the order and with the labels prompt v2.1 expects.
+// The 7 form answers, in the order and with the labels the prompt expects.
 const QUESTIONS = [
   ['Q1 Loans closed in the last 3 months', 'pb_loans_closed_last_3_months'],
   ['Q2 Where most of their business comes from', 'pb_business_source'],
@@ -27,8 +27,10 @@ const MAX_ANSWER_CHARS = 2000;
 
 // Today's date goes first so the model can do time math ("licensed in August")
 // instead of guessing; the prompt tells it to bracket anything it can't work out.
+// US Eastern, so an evening submission on the West Coast doesn't read as tomorrow
+// for most of the country (UTC rolls over at 4-5pm Pacific).
 function buildUserMessage(answers, now = new Date()) {
-  const today = now.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
+  const today = now.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'America/New_York' });
   const body = QUESTIONS.map(([label, key]) => {
     const raw = String(answers[key] || '').replace(/\r\n?/g, '\n').trim().slice(0, MAX_ANSWER_CHARS);
     return `${label}:\n${raw || '(no answer)'}`;
@@ -76,10 +78,29 @@ function parseOutput(text) {
   if (!sphereSegment) problems.push('missing SPHERE SEGMENT line');
 
   const output = kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
-  const words = clean.split(/\s+/).filter(Boolean).length;
+  const words = countWords(clean);
   if (words > 650) problems.push('too long: ' + words + ' words');
 
-  return { ok: problems.length === 0, problems, output, sphereSegment, words };
+  // Length limits from the prompt. These are "soft": a miss triggers the retry, but if
+  // the retry also misses only soft limits, the better attempt is still delivered
+  // (a script a few words long is fine to send; a broken shape is not).
+  const soft = [];
+  if (words > 575) soft.push('over 575 words: ' + words);
+  const scriptRe = /^Script (\d)\s*\nWHO:(.*)\nWHY:(.*)\n(.*)$/gm;
+  let m;
+  while ((m = scriptRe.exec(clean))) {
+    const [, n, who, why, body] = m;
+    if (countWords(who) > 10) soft.push('Script ' + n + ' WHO over 10 words: ' + countWords(who));
+    if (countWords(why) > 15) soft.push('Script ' + n + ' WHY over 15 words: ' + countWords(why));
+    if (countWords(body) > 55) soft.push('Script ' + n + ' over 55 words: ' + countWords(body));
+  }
+
+  return { ok: problems.length === 0, problems, soft, output, sphereSegment, words };
+}
+
+// Words as a reader counts them: "[first name]" is two, a lone dash is none.
+function countWords(text) {
+  return String(text || '').split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
 }
 
 function client() {
@@ -108,19 +129,27 @@ async function callClaude(userMessage) {
   return { text, model: response.model, usage: response.usage };
 }
 
-// Generates and validates, with one retry if the shape is wrong.
-// Throws if both attempts fail, so nothing malformed ever reaches a prospect.
+// Generates and validates, with one retry if the shape is wrong or a length limit is missed.
+// Throws if neither attempt has a valid shape, so nothing malformed ever reaches a prospect.
+// If both have a valid shape but miss a length limit, delivers the one with fewer misses.
 async function generate(answers, { call = callClaude } = {}) {
   const userMessage = buildUserMessage(answers);
   let last;
+  let best;
   for (let attempt = 1; attempt <= 2; attempt++) {
     const { text, model, usage } = await call(userMessage);
-    const parsed = parseOutput(text);
-    if (parsed.ok) return { ...parsed, model, usage, attempt };
+    const parsed = { ...parseOutput(text), model, usage, attempt, promptVersion: SYSTEM_PROMPT_VERSION };
+    if (parsed.ok && parsed.soft.length === 0) return parsed;
+    if (parsed.ok) {
+      console.warn('generate: attempt ' + attempt + ' missed length limits: ' + parsed.soft.join('; '));
+      if (!best || parsed.soft.length < best.soft.length) best = parsed;
+    } else {
+      console.error('generate: attempt ' + attempt + ' failed checks: ' + parsed.problems.join('; '));
+    }
     last = parsed;
-    console.error('generate: attempt ' + attempt + ' failed checks: ' + parsed.problems.join('; '));
   }
+  if (best) return best;
   throw new Error('output failed checks twice: ' + last.problems.join('; '));
 }
 
-module.exports = { QUESTIONS, buildUserMessage, parseOutput, generate, fixAcronyms, DEFAULT_MODEL };
+module.exports = { QUESTIONS, buildUserMessage, parseOutput, generate, fixAcronyms, countWords, DEFAULT_MODEL };

@@ -215,3 +215,40 @@ test('sphere segment keeps mortgage acronyms capitalized and leaves ordinary wor
   assert.equal(fixAcronyms('vacation home owners, available'), 'vacation home owners, available');
   assert.equal(parseOutput(GOOD.replace(/SPHERE SEGMENT:.*$/m, 'SPHERE SEGMENT: past fha and dscr clients.')).sphereSegment, 'past FHA and DSCR clients');
 });
+
+test('buildUserMessage uses US Eastern for today (no UTC rollover in the evening)', () => {
+  // 2026-12-01 03:00 UTC is Nov 30, 10pm Eastern.
+  const msg = buildUserMessage({}, new Date('2026-12-01T03:00:00Z'));
+  assert.ok(msg.startsWith("Today's date: November 30, 2026"), msg.slice(0, 40));
+});
+
+test('parseOutput flags length misses as soft, not as shape problems', () => {
+  const longScript = '"' + Array(60).fill('word').join(' ') + '?"';
+  const p = parseOutput(GOOD.replace('"b?"', longScript).replace('WHO: c', 'WHO: one two three four five six seven eight nine ten eleven'));
+  assert.equal(p.ok, true);
+  assert.ok(p.soft.some((s) => s.startsWith('Script 2 over 55 words')), p.soft.join('; '));
+  assert.ok(p.soft.some((s) => s.startsWith('Script 3 WHO over 10 words')), p.soft.join('; '));
+  assert.deepEqual(parseOutput(GOOD).soft, []);
+});
+
+test('generate retries a length miss and delivers the better attempt if both miss', async () => {
+  const origWarn = console.warn; console.warn = () => {};
+  const long1 = GOOD.replace('"b?"', '"' + Array(60).fill('w').join(' ') + '?"').replace('"c?"', '"' + Array(60).fill('w').join(' ') + '?"');
+  const long2 = GOOD.replace('"b?"', '"' + Array(60).fill('w').join(' ') + '?"');
+  let calls = 0;
+  const r = await generate({}, { call: async () => { calls++; return { text: calls === 1 ? long1 : long2, model: 'm' }; } });
+  assert.equal(calls, 2);
+  assert.equal(r.attempt, 2);
+  assert.equal(r.soft.length, 1);
+  calls = 0;
+  const clean = await generate({}, { call: async () => { calls++; return { text: calls === 1 ? long1 : GOOD, model: 'm' }; } });
+  assert.equal(clean.attempt, 2);
+  assert.deepEqual(clean.soft, []);
+  assert.match(clean.promptVersion, /^v\d/);
+  console.warn = origWarn;
+});
+
+test('countWords counts bracket placeholders as words and skips a lone dash', () => {
+  const { countWords } = require('../lib/generate');
+  assert.equal(countWords('Hey [first name], quick one — ok?'), 6);
+});

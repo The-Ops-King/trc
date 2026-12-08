@@ -8,7 +8,7 @@
 // 1. Checks the contact belongs to GHL_LOCATION_ID and clears pb_ai_output, pb_sphere_segment
 //    and pb_view_link, so a stale value from an earlier submission can't be sent.
 // 2. Answers 202 at once (GHL's webhook step doesn't have to wait for the AI).
-// 3. In the background: reads the 7 answers, has Claude write the output (prompt v2.1),
+// 3. In the background: reads the 7 answers, has Claude write the output (prompt version in lib/prompt.js),
 //    checks its shape, and saves pb_ai_output + pb_sphere_segment + pb_view_link in one write.
 //    pb_view_link being filled is the signal the workflow waits for before it sends anything.
 //    If generation fails, nothing is written and the workflow's wait times out to its alert branch.
@@ -43,7 +43,7 @@ async function runJob(contact, { locationId, linkSecret, baseUrl, generate = gen
       pb_view_link: viewUrl,
     });
     console.log(
-      `generate: ok contact=${contactId} model=${result.model} attempt=${result.attempt} words=${result.words} ms=${Date.now() - started}`
+      `generate: ok contact=${contactId} model=${result.model} prompt=${result.promptVersion} attempt=${result.attempt} words=${result.words}${result.soft && result.soft.length ? ' length_misses=' + result.soft.length : ''} ms=${Date.now() - started}`
     );
   } catch (err) {
     console.error(`generate: FAILED contact=${contactId} ms=${Date.now() - started}: ${err && err.message}`);

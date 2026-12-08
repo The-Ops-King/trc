@@ -8,7 +8,7 @@ Handoff, prompt testing and field keys: `docs/`.
 
 1. The Step 2 form fills the 7 answer fields (`pb_loans_closed_last_3_months`, `pb_business_source`, `pb_database_size`, `pb_marketing_frustration`, `pb_what_they_tried`, `pb_market`, `pb_90_day_goal`).
 2. The "PB 1 - Delivery" workflow calls `POST /api/generate` (custom webhook action). The app checks the contact is in `GHL_LOCATION_ID`, clears `pb_ai_output`, `pb_sphere_segment` and `pb_view_link`, and answers `202` at once.
-3. In the background (Vercel `waitUntil`, up to 300 s) it sends the answers, labeled Q1-Q7, to Claude with system prompt v2.1 (`lib/prompt.js`, verbatim from `docs/prompt-testing.md` section 5). It checks the shape (4 section headers, Script 1-5, `[webinar link]`, no markdown, a `SPHERE SEGMENT:` line, under 650 words) and retries once if it's wrong. Then, in one write, it saves:
+3. In the background (Vercel `waitUntil`, up to 300 s) it sends the answers, labeled Q1-Q7, to Claude with the system prompt in `lib/prompt.js` (version in `SYSTEM_PROMPT_VERSION`; v2.1 is `docs/prompt-testing.md` section 5, later changes are in section 7). It checks the shape (4 section headers, Script 1-5, `[webinar link]`, no markdown, a `SPHERE SEGMENT:` line, under 650 words) and retries once if it's wrong. Then, in one write, it saves:
    - `pb_ai_output`: the output with the SPHERE SEGMENT line removed and `[webinar link]` replaced by the tracked `/go/<token>` URL, so the email's bridge link fires `magnet-cta-clicked`;
    - `pb_sphere_segment`: the SPHERE SEGMENT value (for M3);
    - `pb_view_link`: `<PUBLIC_BASE_URL>/r/<token>`.
@@ -38,11 +38,11 @@ Set these in Vercel > Project > Settings > Environment Variables (Production). N
 | `WRITE_BACK` | no | Set to `true` to have `/api/mint` write the link into `pb_view_link` itself. |
 | `ANTHROPIC_API_KEY` | yes | Claude API key used by `/api/generate`. Tyler's key during testing; swap this one variable when the company takes over billing. Mark it Sensitive. |
 | `PB_MODEL` | no | Claude model id. Default `claude-opus-5-5`. |
-| `PB_EFFORT` | no | `low`, `medium` or `high`. Default `medium`. |
+| `PB_EFFORT` | no | `low`, `medium`, `high`, `xhigh` or `max`. Default `medium`. |
 
 After changing env vars, redeploy (Deployments > ... > Redeploy) so the functions pick them up.
 
-GHL custom fields used (contact model, text type): `pb_ai_output`, `pb_view_link`, `pb_first_viewed_at`. The app reads field values by key; because GHL's "get contact" response lists custom fields by id only, it looks up the key-to-id map from the location's custom field list (cached for 10 minutes).
+GHL custom fields used (contact model): the 7 answer fields (`pb_loans_closed_last_3_months`, `pb_business_source`, `pb_database_size`, `pb_marketing_frustration`, `pb_what_they_tried`, `pb_market`, `pb_90_day_goal`), plus `pb_ai_output`, `pb_sphere_segment`, `pb_view_link` and `pb_first_viewed_at`. The app reads field values by key; because GHL's "get contact" response lists custom fields by id only, it looks up the key-to-id map from the location's custom field list (cached for 10 minutes).
 
 ## Calling /api/generate from GHL (PB 1 - Delivery)
 
@@ -64,7 +64,7 @@ then read the contact's `pb_ai_output` / `pb_view_link` in GHL (or the function 
 
 ## Calling /api/mint from GHL
 
-In the workflow, after the AI step has saved `pb_ai_output`, add a **Custom Webhook** action:
+PB 1 doesn't use this: `/api/generate` writes the link itself. `/api/mint` is kept for minting a link for a contact whose `pb_ai_output` was written some other way. To use it, add a **Custom Webhook** action after `pb_ai_output` is saved:
 
 - Method: `POST`
 - URL: `<PUBLIC_BASE_URL>/api/mint`
@@ -84,7 +84,7 @@ curl -X POST "$PUBLIC_BASE_URL/api/mint" \
   -d '{"contactId":"<a test contact id>"}'
 ```
 
-(curl requests don't fire tags, see the scanner note above. Open the link in a phone browser to test tagging.)
+(curl requests to `/r/<token>` don't fire tags, so link scanners can't mark a contact as viewed. Open the link in a phone browser to test tagging.)
 
 ## Deployment protection
 

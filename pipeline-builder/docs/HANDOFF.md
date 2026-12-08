@@ -1,5 +1,7 @@
 # TRC AI Lead Magnet ("The 11-5 Pipeline Builder"): Handoff
 
+> **Status 2026-12-08:** this is the original handoff. The GHL AI step it describes was replaced by the Vercel app's `/api/generate` (Claude on the API, prompt in `lib/prompt.js`); PB 1 calls it with a Custom Webhook. See `README.md` for the current setup and `prompt-testing.md` section 7 for the prompt versions after v2.1.
+
 Read this first. It is the full context for a fresh Claude Code session that never saw the original thread. Written 2026-12-08 (UTC). No secret values appear anywhere in this bundle, only env var names.
 
 ## What this is
