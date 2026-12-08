@@ -167,3 +167,41 @@ export async function searchContacts(c: GhlCreds, query: string): Promise<Array<
     email: k.email?.trim().toLowerCase() || null,
   }));
 }
+
+/** Contacts whose email is exactly `email` (GHL's contact search), oldest first, with tags and custom field values. */
+export async function contactsByEmail(c: GhlCreds, email: string): Promise<Array<{ id: string; email: string; tags: string[]; fields: Record<string, string> }>> {
+  const r = await fetchJson<{ contacts?: Array<{ id: string; email?: string | null; tags?: string[]; dateAdded?: string; customFields?: Array<{ id: string; value?: unknown }> }> }>(`${BASE}/contacts/search`, {
+    method: "POST", headers: { ...headers(c), "Content-Type": "application/json" },
+    body: JSON.stringify({ locationId: c.locationId, page: 1, pageLimit: 20, filters: [{ field: "email", operator: "eq", value: email }] }),
+  });
+  const want = email.trim().toLowerCase();
+  return (r.contacts ?? [])
+    .filter((k) => (k.email ?? "").trim().toLowerCase() === want)
+    .sort((a, b) => (a.dateAdded ?? "").localeCompare(b.dateAdded ?? ""))
+    .map((k) => ({
+      id: k.id, email: want, tags: k.tags ?? [],
+      fields: Object.fromEntries((k.customFields ?? []).map((f) => [f.id, typeof f.value === "string" ? f.value : f.value == null ? "" : String(f.value)])),
+    }));
+}
+
+/** Sets custom field values on a contact (only the fields named; the rest are left as they are). */
+export async function setContactFields(c: GhlCreds, contactId: string, fields: Record<string, string>) {
+  await fetchJson(`${BASE}/contacts/${encodeURIComponent(contactId)}`, {
+    method: "PUT", headers: { ...headers(c), "Content-Type": "application/json" },
+    body: JSON.stringify({ customFields: Object.entries(fields).map(([id, field_value]) => ({ id, field_value })) }),
+  });
+}
+
+/** Creates a contact with tags and custom field values; returns its id. */
+export async function createContact(c: GhlCreds, k: { email: string; firstName?: string | null; lastName?: string | null; name?: string | null; tags: string[]; fields: Record<string, string>; source: string }): Promise<string> {
+  const r = await fetchJson<{ contact?: { id: string } }>(`${BASE}/contacts/`, {
+    method: "POST", headers: { ...headers(c), "Content-Type": "application/json" },
+    body: JSON.stringify({
+      locationId: c.locationId, email: k.email, firstName: k.firstName ?? undefined, lastName: k.lastName ?? undefined,
+      name: k.firstName || k.lastName ? undefined : k.name ?? undefined, tags: k.tags, source: k.source,
+      customFields: Object.entries(k.fields).map(([id, field_value]) => ({ id, field_value })),
+    }),
+  });
+  if (!r.contact?.id) throw new Error("GHL created no contact");
+  return r.contact.id;
+}
