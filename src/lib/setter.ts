@@ -95,6 +95,7 @@ export type SetterTagPlan = {
   added?: number;
   removed?: number;
   failed?: Array<{ contactId: string; tag: string; error: string }>;
+  gone?: string[];             // contacts GHL no longer has: nothing to tag, not a failure
   left?: number;
 };
 
@@ -137,6 +138,7 @@ export async function reconcileSetterTags(sql: postgres.Sql, creds: ghl.GhlCreds
   const cap = opts.maxWrites ?? Infinity;
   let added = 0, removed = 0, done = 0;
   const failed: NonNullable<SetterTagPlan["failed"]> = [];
+  const gone: string[] = [];
   for (const w of work) {
     if (done >= cap || (opts.deadline && Date.now() > opts.deadline)) break;
     done++;
@@ -144,13 +146,19 @@ export async function reconcileSetterTags(sql: postgres.Sql, creds: ghl.GhlCreds
       if (w.add) { await ghl.addTags(creds, w.contactId, [w.tag]); added++; }
       else { await ghl.removeTags(creds, w.contactId, [w.tag]); removed++; }
     } catch (err) {
+      // deleted or merged in GHL since its fields were read: mark it gone so the next run leaves it out, not a failure
+      if (await ghl.getContact(creds, w.contactId).then((k) => k === null, () => false)) {
+        await sql`update trc.setter_contact_fields set gone = true, fetched_at = now() where contact_id = ${w.contactId}`;
+        gone.push(w.contactId);
+        continue;
+      }
       failed.push({ contactId: w.contactId, tag: w.tag, error: err instanceof Error ? err.message.slice(0, 160) : String(err) });
     }
   }
-  return { ...plan, added, removed, failed, left: work.length - done };
+  return { ...plan, added, removed, failed, gone, left: work.length - done };
 }
 
 export const summarizeSetterTags = (p: SetterTagPlan) => ({
-  ...p, toAdd: p.toAdd.length, toRemove: p.toRemove.length, failed: p.failed?.length ?? 0,
+  ...p, toAdd: p.toAdd.length, toRemove: p.toRemove.length, failed: p.failed?.length ?? 0, gone: p.gone?.length ?? 0,
   sampleAdd: p.toAdd.slice(0, 5), sampleRemove: p.toRemove.slice(0, 5), failures: (p.failed ?? []).slice(0, 5),
 });

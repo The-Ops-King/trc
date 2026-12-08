@@ -20,6 +20,7 @@ test("loadSetter: the queries run on the schema and feed the segments", async ()
       await tx`insert into trc.registrations (submission_id, form_id, contact_id, email, created_at, session_at) values
         ('s1', 'f', 'A', 'a@x.com', ${at(-48 * H)}, ${S}),
         ('s2', 'f', 'C', 'c@x.com', ${at(-48 * H)}, ${S}),
+        ('s9', 'f', 'GONE', 'g@x.com', ${at(-48 * H)}, ${S}),
         ('s0', 'f', 'OLD', 'o@x.com', ${new Date("2026-11-20T00:00:00Z")}, ${new Date("2026-11-24T17:00:00Z")})`;
       await tx`insert into trc.zoom_instances (uuid, zoom_id, zoom_type, kind, start_at, session_at, participants_fetched) values
         ('z1', '1', 'meeting', 'webinar', ${S}, ${S}, true)`;
@@ -34,10 +35,11 @@ test("loadSetter: the queries run on the schema and feed the segments", async ()
         ('m2', 'A', 'sms', 'outbound', 'workflow', null, 'delivered', null, ${at(6 * H)}),
         ('m3', 'A', 'sms', 'outbound', 'app', 'U_DANIEL', 'delivered', null, ${at(7 * H)})`;
       await tx`insert into trc.setter_contact_fields (contact_id, attendance, session_start, last_outcome) values ('C', null, null, 'Booked')`;
+      await tx`insert into trc.setter_contact_fields (contact_id, gone) values ('GONE', true)`;
 
       const data = await loadSetter(tx as unknown as postgres.Sql, at(48 * H));
       const seg = (s: string) => data.episodes.filter((e) => e.segment === s).map((e) => e.contactId).sort();
-      assert.deepEqual(seg("pre_webinar"), ["A", "C"]);                      // OLD registered before SETTER_FROM
+      assert.deepEqual(seg("pre_webinar"), ["A", "C"]);                      // OLD registered before SETTER_FROM; GONE was deleted in GHL
       assert.deepEqual(seg("attended_no_book"), ["A"]);
       assert.deepEqual(seg("no_show"), ["C"]);
       const ns = segmentNumbers("no_show", data.episodes.filter((e) => e.segment === "no_show"), { now: at(48 * H), messages: data.messages, team: data.team, fields: data.inputs.fields, sales: data.sales });
