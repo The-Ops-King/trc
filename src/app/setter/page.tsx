@@ -7,8 +7,8 @@ import { dateTime, usd } from "@/lib/format";
 import { lastDataSyncAt } from "@/lib/sync-health";
 import { loadSetter } from "@/lib/setter";
 import {
-  attendance, ratio, segmentNumbers, CADENCE_DAYS, BOOK_GRACE_MIN, CONNECTED_CALL_S, POSITIVE_OUTCOMES, SALE_DAYS, SEGMENTS, SEGMENT_LABEL,
-  SEGMENT_TAG, TARGETS, type Segment, type SegmentNumbers, type Target,
+  activity, attendance, ratio, segmentNumbers, CADENCE_DAYS, BOOK_GRACE_MIN, CONNECTED_CALL_S, DIAL_COLLAPSE_MIN, POSITIVE_OUTCOMES, SALE_DAYS,
+  SEGMENTS, SEGMENT_LABEL, SEGMENT_TAG, SETTER_FROM, TARGETS, type Segment, type SegmentNumbers, type Target,
 } from "@/lib/setter-core";
 import { Section } from "../ui";
 import { Tabs } from "../tabs";
@@ -43,41 +43,43 @@ type Row = {
   only?: Segment[];
 };
 
+/** Positive engagement is judged only when Last Outcome is filled in on this share of the contacted leads. */
+const OUTCOME_COVERAGE = 0.8;
+const NOT_PRE = (t: Target) => (s: Segment | "all") => (s === "pre_webinar" ? null : t);
+
 const ROWS: Row[] = [
-  { label: "Leads", info: "Entered the segment this week.", value: (n) => String(n.leads) },
-  { label: "Still in their 10 days", info: "Not booked and the cadence still running: these numbers can still move.", value: (n) => String(n.open) },
+  { label: "Leads", info: "People who entered the segment this week (one per person and session).", value: (n) => String(n.leads) },
+  { label: "Can't be reached", info: "DND on in GHL, or no phone. Left out of the rates below and off the lists.", value: (n) => String(n.leads - n.eligible) },
+  { label: "Window still open", info: `Reachable, not booked and still inside their window (pre-webinar: until the session starts; after the webinar: to the end of day ${CADENCE_DAYS}). These numbers can still move.`, value: (n) => String(n.open) },
   { label: "Showed up to the webinar", only: ["pre_webinar"], value: (n) => `${n.showed ?? 0}`, rate: (n) => ({ v: ratio(n.showed ?? 0, n.leads), sample: n.leads }) },
-  { label: "Contacted", info: "At least one call or text from the team.", value: (n) => String(n.contacted), rate: (n) => ({ v: ratio(n.contacted, n.leads), sample: n.leads }), target: TARGETS.contacted },
-  { label: "Calls made", value: (n) => String(n.calls) },
-  { label: "Texts sent", info: "By a person on the team. Workflow texts (reminders) are not counted.", value: (n) => String(n.texts) },
-  { label: "Touches per lead", info: "Calls + texts ÷ leads contacted.", value: (n) => (n.contacted ? ((n.calls + n.texts) / n.contacted).toFixed(1) : "—"),
-    rate: (n) => ({ v: n.contacted ? (n.calls + n.texts) / n.contacted : null, sample: n.contacted }), target: TARGETS.touchesPerLead, pct: false },
-  { label: "Live connection", info: `A call of ${CONNECTED_CALL_S}s or more, either way, ÷ leads called.`, value: (n) => String(n.connected),
+  { label: "Contacted", info: "At least one call or text from the team ÷ leads who can be reached.", value: (n) => String(n.contacted), rate: (n) => ({ v: ratio(n.contacted, n.eligible), sample: n.eligible }), target: TARGETS.contacted },
+  { label: "Calls to these leads", info: `Inside each lead's window, by anyone on the team. Redials within ${DIAL_COLLAPSE_MIN} minutes count once.`, value: (n) => String(n.calls) },
+  { label: "Texts to these leads", info: "By a person on the team. Workflow texts (reminders) are not counted.", value: (n) => String(n.texts) },
+  { label: "Touches per lead", info: "Calls + texts ÷ leads who can be reached. Pre-webinar windows are shorter than the 10-day cadence, so it isn't judged there.",
+    value: (n) => (n.eligible ? ((n.calls + n.texts) / n.eligible).toFixed(1) : "—"),
+    rate: (n) => ({ v: n.eligible ? (n.calls + n.texts) / n.eligible : null, sample: n.eligible }), target: NOT_PRE(TARGETS.touchesPerLead), pct: false },
+  { label: "Live connection", info: `A call of ${CONNECTED_CALL_S}s or more, either way, after the team's first touch ÷ leads called.`, value: (n) => String(n.connected),
     rate: (n) => ({ v: ratio(n.connected, n.called), sample: n.called }), target: TARGETS.liveConnection },
-  { label: "SMS response", info: "Leads who texted back ÷ leads texted.", value: (n) => String(n.textedBack), rate: (n) => ({ v: ratio(n.textedBack, n.texted), sample: n.texted }), target: TARGETS.smsResponse },
-  { label: "Combined response", info: "Texted back or a connected call ÷ leads contacted.", value: (n) => String(n.responded), rate: (n) => ({ v: ratio(n.responded, n.contacted), sample: n.contacted }), target: TARGETS.combinedResponse },
-  { label: "Positive engagement", info: `Last Outcome on the contact is ${[...POSITIVE_OUTCOMES].join(" or ")} ÷ leads contacted. The one number Daniel sets by hand.`,
-    value: (n) => String(n.positive), rate: (n) => ({ v: ratio(n.positive, n.contacted), sample: n.contacted }), target: TARGETS.positive },
-  { label: "Booked", info: `A welcome or sales call booked inside the window (pre-webinar: before the session).`, value: (n) => String(n.booked),
+  { label: "SMS response", info: "Texted back after the team texted them (a STOP doesn't count) ÷ leads texted.", value: (n) => String(n.textedBack), rate: (n) => ({ v: ratio(n.textedBack, n.texted), sample: n.texted }), target: TARGETS.smsResponse },
+  { label: "Combined response", info: "Texted back after any team touch, or a connected call ÷ leads contacted.", value: (n) => String(n.responded), rate: (n) => ({ v: ratio(n.responded, n.contacted), sample: n.contacted }), target: TARGETS.combinedResponse },
+  { label: "Positive engagement", info: `Last Outcome on the contact is ${[...POSITIVE_OUTCOMES].join(" or ")} ÷ leads contacted. The one number the setter sets by hand, so it is only judged once a Last Outcome is filled in on at least ${Math.round(OUTCOME_COVERAGE * 100)}% of the contacted leads; until then it shows how many are filled in.`,
+    value: (n) => (n.contacted && n.outcomesFiled < OUTCOME_COVERAGE * n.contacted ? `not tracked yet (${n.outcomesFiled} of ${n.contacted} filled in)` : String(n.positive)),
+    rate: (n) => ({ v: n.outcomesFiled >= OUTCOME_COVERAGE * n.contacted ? ratio(n.positive, n.contacted) : null, sample: n.contacted }), target: TARGETS.positive },
+  { label: "Booked", info: `A welcome or sales call booked inside the window (pre-webinar: before the session). Cancelled bookings don't count.`, value: (n) => String(n.booked),
     rate: (n) => ({ v: ratio(n.booked, n.leads), sample: n.leads }),
     target: (s) => (s === "no_show" ? TARGETS.noShowBooked : s === "attended_no_book" ? TARGETS.attendedBooked : null) },
   { label: "Responders who booked", value: (n) => String(n.respondersBooked), rate: (n) => ({ v: ratio(n.respondersBooked, n.responded), sample: n.responded }), target: TARGETS.respondersBooked },
-  { label: "Sales", info: `Closed won or deposit on a Sales Call within ${SALE_DAYS} days of entering the segment.`, value: (n) => String(n.sales) },
+  { label: "Sales", info: `Closed won or deposit on a Sales Call within ${SALE_DAYS} days of entering the segment, credited to one window only: the latest one where the team reached the lead or they booked. A sale the setters never touched isn't counted.`, value: (n) => String(n.sales) },
   { label: "Revenue", value: (n) => usd(n.revenue) },
   { label: "Cash", value: (n) => usd(n.cash) },
   { label: "Revenue per lead contacted", value: (n) => (n.contacted ? usd(n.revenue / n.contacted) : "—") },
   { label: "Revenue per booked call", value: (n) => (n.booked ? usd(n.revenue / n.booked) : "—") },
 ];
 
-function total(ns: SegmentNumbers[]): SegmentNumbers {
-  const t = { ...ns[0]!, showed: null } as SegmentNumbers;
-  for (const k of Object.keys(t) as Array<keyof SegmentNumbers>) if (typeof t[k] === "number") (t as Record<string, unknown>)[k] = ns.reduce((a, n) => a + (n[k] as number), 0);
-  return t;
-}
-
 function Cell({ row, n, seg }: { row: Row; n: SegmentNumbers; seg: Segment | "all" }) {
   if (row.only && (seg === "all" || !row.only.includes(seg))) return <td className="muted">—</td>;
   const r = row.rate?.(n);
+  if (r && r.v === null && n.leads > 0 && row.label === "Positive engagement") return <td className="muted">{row.value(n)}</td>;
   const t = typeof row.target === "function" ? row.target(seg) : row.target ?? null;
   const flag = r && t && r.v !== null ? (r.sample < MIN_SAMPLE ? "thin" : r.v >= t.low - 1e-9 ? "ok" : "miss") : null;
   return (
@@ -97,7 +99,9 @@ export default async function Setter({ searchParams }: { searchParams: Promise<{
   const sp = await searchParams;
   const now = new Date();
   const today = laYmd(now);
-  const weekMon = /^\d{4}-\d{2}-\d{2}$/.test(sp.week ?? "") ? mondayOf(sp.week!) : mondayOf(today);
+  const firstMon = mondayOf(laYmd(SETTER_FROM));
+  const asked = /^\d{4}-\d{2}-\d{2}$/.test(sp.week ?? "") ? mondayOf(sp.week!) : mondayOf(today);
+  const weekMon = asked < firstMon ? firstMon : asked;
   const from = startOfLaDay(weekMon), to = startOfLaDay(shiftDays(weekMon, 7));
   const link = (wk: string) => (wk === mondayOf(today) ? "/setter" : `/setter?week=${wk}`);
 
@@ -119,16 +123,22 @@ export default async function Setter({ searchParams }: { searchParams: Promise<{
   }
   const last = steps[0]?.detail ?? {};
   const stepErrors = (["ghl_messages", "setter_fields", "setter_tags"] as const).filter((k) => last[k] && !last[k]!.ok).map((k) => `${k}: ${last[k]!.error ?? "failed"}`);
-  const tagPlan = last.setter_tags?.detail as { mode?: string; aborted?: string; open?: Record<string, number>; toAdd?: number; toRemove?: number } | undefined;
+  const tagPlan = last.setter_tags?.detail as { mode?: string; aborted?: string; toAdd?: number; toRemove?: number; added?: number; removed?: number; left?: number; failed?: number } | undefined;
 
-  const ctx = { now, messages: data.messages, team: data.team, fields: data.inputs.fields, sales: data.sales,
-    showedFor: (e: { contactId: string | null; email: string | null; sessionAt: Date }) =>
-      attendance({ contactId: e.contactId, email: e.email, createdAt: e.sessionAt, sessionAt: e.sessionAt }, e.sessionAt, data.inputs) === "attended" };
+  const ctx = { now, messages: data.messages, team: data.team, fields: data.inputs.fields, credited: data.credited,
+    showedFor: (e: { contactId: string | null; email: string | null; sessionAt: Date }) => attendance(e, e.sessionAt, data.inputs) === "attended" };
   const week = data.episodes.filter((e) => e.enteredAt >= from && e.enteredAt < to);
   const bySeg = SEGMENTS.map((s) => segmentNumbers(s, week.filter((e) => e.segment === s), ctx));
-  const all = total(bySeg);
-  const openNow = SEGMENTS.map((s) => data.episodes.filter((e) => e.segment === s && !e.bookedAt && e.enteredAt <= now && now < e.endsAt).length);
-  const registrations = data.inputs.registrations.filter((r) => r.createdAt >= from && r.createdAt < to).length;
+  const all = segmentNumbers("all", week, ctx);
+  const openNow = SEGMENTS.map((s) => new Set(data.episodes.filter((e) => e.segment === s && !e.bookedAt && !e.unreachable && e.enteredAt <= now && now < e.endsAt).map((e) => e.person)).size);
+  const registrants = new Set(data.inputs.registrations.filter((r) => r.createdAt >= from && r.createdAt < to)
+    .map((r) => r.contactId ?? r.email?.toLowerCase()).filter(Boolean)).size;
+  const sessions = data.sessions.filter((t) => t.sessionAt >= from && t.sessionAt < to);
+  const people = activity(data.messages, data.team, from, to);
+  const tagLine = !tagPlan ? null
+    : tagPlan.aborted ? `not run (${tagPlan.aborted})`
+    : tagPlan.mode === "live" ? `live. Last run added ${tagPlan.added ?? 0} and removed ${tagPlan.removed ?? 0}${tagPlan.left ? `; ${tagPlan.left} more next run` : ""}${tagPlan.failed ? `; ${tagPlan.failed} failed` : ""}.`
+    : `dry run (nothing written to GHL). It would add ${tagPlan.toAdd ?? 0} and remove ${tagPlan.toRemove ?? 0}.`;
 
   return (
     <>
@@ -148,28 +158,47 @@ export default async function Setter({ searchParams }: { searchParams: Promise<{
           <Tabs active="setter" />
           <div className="bar-filters">
             <nav className="seg" aria-label="Week">
-              <a href={link(shiftDays(weekMon, -7))}>← Week before</a>
+              {weekMon > firstMon && <a href={link(shiftDays(weekMon, -7))}>← Week before</a>}
               <a href={link(mondayOf(today))} className={weekMon === mondayOf(today) ? "active" : ""}>This week</a>
               <a href={link(shiftDays(weekMon, 7))}>Week after →</a>
             </nav>
           </div>
-          <p className="summary">Leads who entered a segment {shortDay(weekMon)} – {shortDay(shiftDays(weekMon, 6))} (Pacific), each followed for their {CADENCE_DAYS} days. Calls and texts come from GHL&apos;s conversation history: nothing is logged by hand.</p>
+          <p className="summary">Leads who entered a segment {shortDay(weekMon)} – {shortDay(shiftDays(weekMon, 6))} (Pacific), each followed through their window. Calls and texts come from GHL&apos;s conversation history: nothing is logged by hand.</p>
         </div>
       </div>
       <main>
         {stepErrors.map((e) => <div key={e} className="notice err"><b>Sync problem:</b> {e}</div>)}
         {data.gaps.map((g) => <div key={g} className="notice warn">Not complete yet: {g}.</div>)}
 
-        <Section title="This week's leads" intro="Jay's lead volume: registrations, then who each session turned into.">
+        <Section title="This week's leads" intro="Jay's lead volume: people who registered this week, then what each of this week's sessions turned into.">
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Registrations</th>{SEGMENTS.map((s) => <th key={s}>{SEGMENT_LABEL[s]}</th>)}<th>Attendance not known yet</th></tr></thead>
-              <tbody><tr><td>{registrations}</td>{bySeg.map((n) => <td key={n.segment}>{n.leads}</td>)}<td>{data.unknownAttendance}</td></tr></tbody>
+              <thead><tr><th>Registered this week</th>{SEGMENTS.map((s) => <th key={s}>{SEGMENT_LABEL[s]}</th>)}</tr></thead>
+              <tbody><tr><td>{registrants}</td>{bySeg.map((n) => <td key={n.segment}>{n.leads}</td>)}</tr></tbody>
             </table>
           </div>
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>Session (Pacific)</th><th>Registrants</th><th>Attended</th><th>No-show</th><th>Not known</th></tr></thead>
+              <tbody>
+                {sessions.length === 0 && <tr><td colSpan={5} className="muted">No session this week.</td></tr>}
+                {sessions.map((t) => (
+                  <tr key={t.sessionAt.toISOString()}>
+                    <td>{dateTime(t.sessionAt)}</td><td>{t.registrants}</td>
+                    {t.pending === t.registrants ? <td colSpan={3} className="muted">Not over yet</td> : <><td>{t.attended}</td><td>{t.noShow}</td><td>{t.unknown}</td></>}
+                  </tr>
+                ))}
+                {sessions.length > 1 && (
+                  <tr><td><b>Total</b></td><td>{sessions.reduce((a, t) => a + t.registrants, 0)}</td><td>{sessions.reduce((a, t) => a + t.attended, 0)}</td>
+                    <td>{sessions.reduce((a, t) => a + t.noShow, 0)}</td><td>{sessions.reduce((a, t) => a + t.unknown, 0)}</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+          <p className="muted small">&quot;Not known&quot;: Zoom reported nothing for the session and GHL&apos;s webinar fields are empty, so these registrants are in neither post-webinar list.</p>
         </Section>
 
-        <Section title="By segment" intro="Every number split by segment, against Jay's targets. A rate with fewer than 10 leads behind it is shown but not judged.">
+        <Section title="By segment" intro="Every number split by segment, against Jay's targets. All counts each person once. A rate with fewer than 10 leads behind it is shown but not judged.">
           <div className="table-wrap">
             <table>
               <thead><tr><th></th>{SEGMENTS.map((s) => <th key={s}>{SEGMENT_LABEL[s]}</th>)}<th>All</th><th>Target</th></tr></thead>
@@ -190,20 +219,28 @@ export default async function Setter({ searchParams }: { searchParams: Promise<{
           </div>
         </Section>
 
-        <Section title="Daniel's lists right now" intro={`Leads whose ${CADENCE_DAYS} days are running and who haven't booked. Each carries its segment's tag in GHL, which the smart lists read. Attended-didn't-book starts ${BOOK_GRACE_MIN} minutes after the webinar ends.`}>
+        <Section title="Who did the work this week" intro={`Every call and text each person made this week from GHL, to any lead (not only the segments). Calls fold redials within ${DIAL_COLLAPSE_MIN} minutes into one; dials are the raw count.`}>
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>Person</th><th>Calls</th><th>Dials</th><th>Connected</th><th>Texts</th><th>Leads touched</th></tr></thead>
+              <tbody>
+                {people.length === 0 && <tr><td colSpan={6} className="muted">No calls or texts from the team this week.</td></tr>}
+                {people.map((p) => (
+                  <tr key={p.userId}><td>{data.teamNames.get(p.userId) ?? p.userId}</td><td>{p.calls}</td><td>{p.dials}</td><td>{p.connected}</td><td>{p.texts}</td><td>{p.leads}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Section>
+
+        <Section title="Setter lists right now" intro={`Leads whose window is running, who haven't booked and can be reached. Each carries its segment's tag in GHL, which the smart lists read. The post-webinar lists start ${BOOK_GRACE_MIN} minutes after the webinar ends and run to the end of day ${CADENCE_DAYS}.`}>
           <div className="table-wrap">
             <table>
               <thead><tr><th>Segment</th><th>Open leads</th><th>GHL tag</th></tr></thead>
               <tbody>{SEGMENTS.map((s, i) => <tr key={s}><td>{SEGMENT_LABEL[s]}</td><td>{openNow[i]}</td><td><code>{SEGMENT_TAG[s]}</code></td></tr>)}</tbody>
             </table>
           </div>
-          {tagPlan && (
-            <p className="muted small">
-              Tags: {tagPlan.aborted ? `not run yet (${tagPlan.aborted})`
-                : tagPlan.mode === "live" ? `live. Last run added ${tagPlan.toAdd ?? 0} and removed ${tagPlan.toRemove ?? 0}.`
-                : `dry run (nothing written to GHL). It would add ${tagPlan.toAdd ?? 0} and remove ${tagPlan.toRemove ?? 0}.`}
-            </p>
-          )}
+          {tagLine && <p className="muted small">Tags: {tagLine}</p>}
         </Section>
       </main>
     </>
