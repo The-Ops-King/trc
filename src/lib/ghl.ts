@@ -178,6 +178,7 @@ export type ExportedMessage = {
   userId?: string;
   status?: string;
   dateAdded: string;
+  body?: string;                 // texts: read only to tell an opt-out ("STOP") from a reply; never stored
   meta?: { call?: { duration?: number; status?: string } };
 };
 
@@ -192,13 +193,27 @@ export async function exportMessages(c: GhlCreds, channel: "Call" | "SMS", start
   );
 }
 
-/** One contact's custom field values by field id; null when GHL no longer has the contact (merged or deleted). */
-export async function getContactFields(c: GhlCreds, contactId: string): Promise<Record<string, unknown> | null> {
+export type SetterContact = {
+  fields: Record<string, unknown>;
+  /** DND on, or on for both calls and texts, or no phone: nobody can call or text them. */
+  unreachable: boolean;
+};
+
+/** One contact's custom field values by field id and whether they can be called or texted; null when GHL no longer has the contact. */
+export async function getContactFields(c: GhlCreds, contactId: string): Promise<SetterContact | null> {
   try {
-    const r = await fetchJson<{ contact?: { customFields?: Array<{ id: string; value?: unknown }> } }>(
-      `${BASE}/contacts/${encodeURIComponent(contactId)}`, { headers: headers(c) });
-    if (!r.contact) return null;
-    return Object.fromEntries((r.contact.customFields ?? []).map((f) => [f.id, f.value]));
+    const r = await fetchJson<{ contact?: {
+      phone?: string | null; dnd?: boolean;
+      dndSettings?: Record<string, { status?: string } | undefined>;
+      customFields?: Array<{ id: string; value?: unknown }>;
+    } }>(`${BASE}/contacts/${encodeURIComponent(contactId)}`, { headers: headers(c) });
+    const k = r.contact;
+    if (!k) return null;
+    const blocked = (ch: string) => ["active", "permanent"].includes((k.dndSettings?.[ch]?.status ?? "").toLowerCase());
+    return {
+      fields: Object.fromEntries((k.customFields ?? []).map((f) => [f.id, f.value])),
+      unreachable: k.dnd === true || (blocked("Call") && blocked("SMS")) || !k.phone?.trim(),
+    };
   } catch (err) {
     if (err instanceof HttpError && [400, 404, 422].includes(err.status)) return null;
     throw err;

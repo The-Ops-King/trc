@@ -21,7 +21,8 @@ test("loadSetter: the queries run on the schema and feed the segments", async ()
         ('s1', 'f', 'A', 'a@x.com', ${at(-48 * H)}, ${S}),
         ('s2', 'f', 'C', 'c@x.com', ${at(-48 * H)}, ${S}),
         ('s9', 'f', 'GONE', 'g@x.com', ${at(-48 * H)}, ${S}),
-        ('s0', 'f', 'OLD', 'o@x.com', ${new Date("2026-11-20T00:00:00Z")}, ${new Date("2026-11-24T17:00:00Z")})`;
+        ('s0', 'f', 'OLD', 'o@x.com', ${new Date("2026-11-20T00:00:00Z")}, ${new Date("2026-11-24T17:00:00Z")}),
+        ('s3', 'f', 'NOV', 'n@x.com', ${new Date("2026-11-28T00:00:00Z")}, ${S})`;
       await tx`insert into trc.zoom_instances (uuid, zoom_id, zoom_type, kind, start_at, session_at, participants_fetched) values
         ('z1', '1', 'meeting', 'webinar', ${S}, ${S}, true)`;
       await tx`insert into trc.zoom_attendees (instance_uuid, person_key, email, name, first_join_at, last_leave_at, minutes) values
@@ -30,25 +31,33 @@ test("loadSetter: the queries run on the schema and feed the segments", async ()
         ('z1', 'a@x.com', ${S}, 'A', 'a@x.com', 'email')`;
       await tx`insert into trc.appointments (id, calendar_id, kind, contact_id, email, start_at, booked_at) values
         ('ap1', 'cal', 'onboarding', 'C', 'c@x.com', ${at(72 * H)}, ${at(30 * H)})`;
+      await tx`insert into trc.appointments (id, calendar_id, kind, contact_id, email, start_at, booked_at, appointment_status) values
+        ('ap2', 'cal', 'onboarding', 'NOV', 'n@x.com', ${at(72 * H)}, ${at(30 * H)}, 'cancelled')`;
       await tx`insert into trc.ghl_messages (id, contact_id, channel, direction, source, user_id, status, duration_s, at) values
         ('m1', 'C', 'call', 'outbound', 'app', 'U_DANIEL', 'completed', 45, ${at(6 * H)}),
         ('m2', 'A', 'sms', 'outbound', 'workflow', null, 'delivered', null, ${at(6 * H)}),
         ('m3', 'A', 'sms', 'outbound', 'app', 'U_DANIEL', 'delivered', null, ${at(7 * H)})`;
+      await tx`insert into trc.ghl_messages (id, contact_id, channel, direction, source, user_id, status, duration_s, at, opt_out) values
+        ('m4', 'A', 'sms', 'inbound', 'app', null, 'delivered', null, ${at(8 * H)}, true)`;
       await tx`insert into trc.setter_contact_fields (contact_id, attendance, session_start, last_outcome) values ('C', null, null, 'Booked')`;
       await tx`insert into trc.setter_contact_fields (contact_id, gone) values ('GONE', true)`;
+      await tx`insert into trc.setter_contact_fields (contact_id, unreachable) values ('NOV', true)`;
 
       const data = await loadSetter(tx as unknown as postgres.Sql, at(48 * H));
       const seg = (s: string) => data.episodes.filter((e) => e.segment === s).map((e) => e.contactId).sort();
-      assert.deepEqual(seg("pre_webinar"), ["A", "C"]);                      // OLD registered before SETTER_FROM; GONE was deleted in GHL
+      assert.deepEqual(seg("pre_webinar"), ["A", "C", "NOV"]);               // OLD's session is before SETTER_FROM; GONE was deleted in GHL
       assert.deepEqual(seg("attended_no_book"), ["A"]);
-      assert.deepEqual(seg("no_show"), ["C"]);
-      const ns = segmentNumbers("no_show", data.episodes.filter((e) => e.segment === "no_show"), { now: at(48 * H), messages: data.messages, team: data.team, fields: data.inputs.fields, sales: data.sales });
+      assert.deepEqual(seg("no_show"), ["C", "NOV"]);                         // NOV's booking was cancelled
+      assert.equal(data.episodes.find((e) => e.contactId === "NOV")!.unreachable, true);
+      assert.equal(data.teamNames.get("U_DANIEL"), "Daniel");
+      const ns = segmentNumbers("no_show", data.episodes.filter((e) => e.segment === "no_show"), { now: at(48 * H), messages: data.messages, team: data.team, fields: data.inputs.fields, credited: data.credited });
       assert.equal(ns.contacted, 1);
       assert.equal(ns.connected, 1);
       assert.equal(ns.positive, 1);
       assert.equal(ns.booked, 1);
-      const an = segmentNumbers("attended_no_book", data.episodes.filter((e) => e.segment === "attended_no_book"), { now: at(48 * H), messages: data.messages, team: data.team, fields: data.inputs.fields, sales: data.sales });
+      const an = segmentNumbers("attended_no_book", data.episodes.filter((e) => e.segment === "attended_no_book"), { now: at(48 * H), messages: data.messages, team: data.team, fields: data.inputs.fields, credited: data.credited });
       assert.equal(an.texts, 1);                                              // the workflow text is not Daniel's
+      assert.equal(an.textedBack, 0);                                         // A's only reply was STOP
       throw new Rollback();
     });
   } catch (err) {

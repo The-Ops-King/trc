@@ -2,7 +2,7 @@
 import "server-only";
 import type postgres from "postgres";
 import * as ghl from "./ghl";
-import { fieldDate, fieldText, CADENCE_DAYS, FIELDS, SEGMENT_TAG, SETTER_FROM, desiredTags } from "./setter-core";
+import { fieldDate, fieldText, CADENCE_DAYS, FIELDS, OPT_OUT, SEGMENT_TAG, SETTER_FROM, desiredTags } from "./setter-core";
 import { loadSetter } from "./setter-data";
 
 export { loadSetter };
@@ -33,12 +33,14 @@ export async function syncMessages(sql: postgres.Sql, creds: ghl.GhlCreds, deadl
         status: m.meta?.call?.status ?? m.status ?? null,
         duration_s: typeof m.meta?.call?.duration === "number" ? Math.round(m.meta.call.duration) : null,
         at: new Date(m.dateAdded),
+        // the text is read only for this and not kept
+        opt_out: channel === "SMS" && m.direction === "inbound" && OPT_OUT.test(m.body ?? ""),
       }));
       if (rows.length) {
         await sql`
           insert into trc.ghl_messages ${sql(rows)}
           on conflict (id) do update set status = excluded.status, duration_s = excluded.duration_s, user_id = excluded.user_id,
-            contact_id = excluded.contact_id, synced_at = now()`;
+            contact_id = excluded.contact_id, source = excluded.source, opt_out = excluded.opt_out, synced_at = now()`;
         n += rows.length;
         for (const row of rows) if (row.at > latest) latest = row.at;
       }
@@ -56,16 +58,19 @@ export async function syncMessages(sql: postgres.Sql, creds: ghl.GhlCreds, deadl
   return detail;
 }
 
+/** Registrants whose windows can still be open: their session (or, with none, their registration) in the last CADENCE_DAYS + 14 days. */
+const fieldsFrom = () => new Date(Math.max(SETTER_FROM.getTime() - 14 * DAY, Date.now() - (CADENCE_DAYS + 14) * DAY));
+
 /**
- * The contact fields of every registrant from SETTER_FROM whose cadence is open (registered in the last CADENCE_DAYS + 14 days): read
- * once, then again when older than 3 hours. Capped per run; the rest are read by the next.
+ * The contact fields (and DND) of every registrant whose windows can still be open: read once, then again when older than 3 hours.
+ * Capped per run; the rest are read by the next.
  */
 export async function syncSetterFields(sql: postgres.Sql, creds: ghl.GhlCreds, deadline: number, cap = 400): Promise<Record<string, unknown>> {
-  const recent = new Date(Math.max(SETTER_FROM.getTime(), Date.now() - (CADENCE_DAYS + 14) * DAY));
+  const recent = fieldsFrom();
   const due = await sql<{ contact_id: string }[]>`
     select distinct r.contact_id from trc.registrations r
     left join trc.setter_contact_fields f on f.contact_id = r.contact_id
-    where r.contact_id is not null and r.created_at >= ${recent}
+    where r.contact_id is not null and coalesce(r.session_at, r.created_at) >= ${recent}
       and (f.contact_id is null or (not f.gone and f.fetched_at < now() - interval '3 hours'))
     order by r.contact_id limit ${cap}`;
   let read = 0, gone = 0;
@@ -73,15 +78,16 @@ export async function syncSetterFields(sql: postgres.Sql, creds: ghl.GhlCreds, d
     if (Date.now() > deadline) break;
     const f = await ghl.getContactFields(creds, contact_id);
     await sql`
-      insert into trc.setter_contact_fields (contact_id, attendance, session_start, last_outcome, gone)
-      values (${contact_id}, ${fieldText(f?.[FIELDS.attendance])}, ${fieldDate(f?.[FIELDS.sessionStart])}, ${fieldText(f?.[FIELDS.lastOutcome])}, ${f === null})
+      insert into trc.setter_contact_fields (contact_id, attendance, session_start, last_outcome, unreachable, gone)
+      values (${contact_id}, ${fieldText(f?.fields[FIELDS.attendance])}, ${fieldDate(f?.fields[FIELDS.sessionStart])}, ${fieldText(f?.fields[FIELDS.lastOutcome])},
+        ${f?.unreachable ?? false}, ${f === null})
       on conflict (contact_id) do update set attendance = excluded.attendance, session_start = excluded.session_start,
-        last_outcome = excluded.last_outcome, gone = excluded.gone, fetched_at = now()`;
+        last_outcome = excluded.last_outcome, unreachable = excluded.unreachable, gone = excluded.gone, fetched_at = now()`;
     if (f) read++; else gone++;
   }
   const [left] = await sql<{ n: number }[]>`
     select count(distinct r.contact_id)::int as n from trc.registrations r
-    where r.contact_id is not null and r.created_at >= ${recent}
+    where r.contact_id is not null and coalesce(r.session_at, r.created_at) >= ${recent}
       and not exists (select 1 from trc.setter_contact_fields f where f.contact_id = r.contact_id)`;
   return { due: due.length, read, gone, neverRead: left?.n ?? 0 };
 }
@@ -110,7 +116,7 @@ export async function reconcileSetterTags(sql: postgres.Sql, creds: ghl.GhlCreds
   const [st] = await sql<{ appts_done: boolean | null; fields_left: number }[]>`
     select (select (cursor->>'backfilled')::boolean from trc.sync_state where source = 'ghl_appointments') as appts_done,
            (select count(distinct r.contact_id)::int from trc.registrations r
-             where r.contact_id is not null and r.created_at >= ${new Date(Math.max(SETTER_FROM.getTime(), Date.now() - (CADENCE_DAYS + 14) * DAY))}
+             where r.contact_id is not null and coalesce(r.session_at, r.created_at) >= ${fieldsFrom()}
                and not exists (select 1 from trc.setter_contact_fields f where f.contact_id = r.contact_id)) as fields_left`;
   if (!st?.appts_done) return { ...base, aborted: "the calendars have not been read in full yet" };
   if (st.fields_left > 0) return { ...base, aborted: `${st.fields_left} registrants' contact fields not read yet` };
