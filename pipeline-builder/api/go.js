@@ -1,0 +1,30 @@
+'use strict';
+
+// GET /go/<token>  (rewritten to /api/go?token=<token> in vercel.json)
+// Verifies the token, tags the contact magnet-cta-clicked, then 302s to REGISTER_URL.
+
+const { verifyToken } = require('../lib/token');
+const { sendHtml, redirect, isLikelyBot, tokenFrom } = require('../lib/http');
+const { renderNotFound, renderUnavailable } = require('../lib/render');
+const ghl = require('../lib/ghl');
+
+module.exports = async function go(req, res) {
+  const verified = verifyToken(tokenFrom(req), process.env.LINK_SECRET);
+  if (!verified) return sendHtml(res, 404, renderNotFound());
+
+  const target = process.env.REGISTER_URL;
+  if (!target || !/^https:\/\//i.test(target)) {
+    console.error('go: REGISTER_URL is not set or not https');
+    return sendHtml(res, 503, renderUnavailable());
+  }
+
+  if (!isLikelyBot(req)) {
+    try {
+      await ghl.addTags(verified.contactId, ['magnet-cta-clicked']);
+    } catch (err) {
+      console.error('go: tagging failed:', err.message);
+    }
+  }
+
+  return redirect(res, target);
+};

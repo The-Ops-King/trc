@@ -1,0 +1,3 @@
+Copy source: Drive file 1loqHRtIt7WW-F8iK59FVvLd9N5_jPQ5G ("AI Lead Magnet - Email & SMS Copy .md"). Re-read it from Drive before entering each message; nothing is pasted here so the source stays single.
+Workflow plan (built as drafts in GHL folder "AI Lead Magnet - Pipeline Builder (DRAFT)"):
+PB1 Delivery (Step 2 submit) | PB2 Started not finished (Step 1 submit, goal magnet-submitted) | PB3 Delivered not viewed M3 (tag magnet-delivered, goal magnet-viewed) | PB4 Viewed follow-up M4 S3 M5 S4 M6 (tag magnet-viewed, goal magnet-cta-clicked) | PB5 Bridge M7 M8 (tag magnet-cta-clicked) | PB6 Never-started A1 S1 A2 S2 A3 (no trigger; enrol Day 8 from no-show path, goal magnet-started). magnet-returned handled by output page only.

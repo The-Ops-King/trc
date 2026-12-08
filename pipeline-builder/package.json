@@ -1,0 +1,17 @@
+{
+  "name": "trc-pipeline-builder",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Output page and AI generation for The 11-5 Pipeline Builder lead magnet (Claude, signed links, GHL tagging).",
+  "engines": {
+    "node": "22.x"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "check": "node -e \"for (const f of ['api/mint.js','api/view.js','api/go.js','api/generate.js']) require('./'+f); console.log('modules load ok')\""
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.18.0",
+    "@vercel/functions": "3.12.2"
+  }
+}

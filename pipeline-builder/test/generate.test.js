@@ -1,0 +1,186 @@
+'use strict';
+
+// Generation tests. Claude and GHL are mocked; no real keys or calls.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const { parseOutput, buildUserMessage, generate } = require('../lib/generate');
+const { formatOutput } = require('../lib/render');
+const { verifyToken } = require('../lib/token');
+
+const GOOD = `SECTION 1 — Your Pipeline Read
+You closed 6 loans. Assumption: most came from two Realtors.
+
+SECTION 2 — Your First 5 Video-Text Scripts
+
+Script 1
+WHO: past clients from 2021
+WHY: they know you
+"Hey [first name], quick one. Rates moved. Want me to run your numbers?"
+
+Script 2
+WHO: b
+WHY: b
+"b?"
+
+Script 3
+WHO: c
+WHY: c
+"c?"
+
+Script 4
+WHO: d
+WHY: d
+"d?"
+
+Script 5
+WHO: e
+WHY: e
+"e?"
+
+SECTION 3 — Your Who-to-Text-First List
+1. past clients from 2021 — warmest
+
+SECTION 4 — Your Next Step
+These 5 scripts are the first move in the 11-5 Method. The full system — all 11 texts, the 5 follow-ups, and how to run it daily — gets taught live at Tiffany's next masterclass. Save your seat here: [webinar link]
+
+SPHERE SEGMENT: past clients from 2021.`;
+
+test('parseOutput accepts a well-formed output and splits off SPHERE SEGMENT', () => {
+  const p = parseOutput(GOOD);
+  assert.equal(p.ok, true, p.problems.join('; '));
+  assert.equal(p.sphereSegment, 'past clients from 2021');
+  assert.ok(!p.output.includes('SPHERE SEGMENT'));
+  assert.ok(p.output.endsWith('[webinar link]'));
+});
+
+test('parseOutput rejects markdown, missing scripts, missing segment', () => {
+  assert.ok(parseOutput(GOOD.replace('SECTION 1', '**SECTION 1')).problems.includes('contains markdown'));
+  assert.ok(parseOutput(GOOD.replace('Script 4\n', '')).problems.includes('missing Script 4'));
+  assert.ok(parseOutput(GOOD.replace(/SPHERE SEGMENT:.*$/, '')).problems.includes('missing SPHERE SEGMENT line'));
+  assert.ok(parseOutput(GOOD.replace('[webinar link]', 'https://x.test')).problems.includes('missing [webinar link]'));
+});
+
+test('buildUserMessage labels Q1-Q7 in order and marks blanks', () => {
+  const msg = buildUserMessage({ pb_loans_closed_last_3_months: '6', pb_market: 'Phoenix' });
+  assert.ok(msg.startsWith('Q1 Loans closed in the last 3 months:\n6'));
+  assert.ok(msg.indexOf('Q6') > msg.indexOf('Q5'));
+  assert.match(msg, /Q2 Where most of their business comes from:\n\(no answer\)/);
+});
+
+test('generate retries once on a bad shape, then throws', async () => {
+  const origErr = console.error; console.error = () => {};
+  let calls = 0;
+  const ok = await generate({}, { call: async () => { calls++; return { text: calls === 1 ? 'junk' : GOOD, model: 'm' }; } });
+  assert.equal(ok.attempt, 2);
+  calls = 0;
+  await assert.rejects(generate({}, { call: async () => { calls++; return { text: 'junk', model: 'm' }; } }));
+  assert.equal(calls, 2);
+  console.error = origErr;
+});
+
+test('formatOutput links the absolute /go/ URL stored for the email', () => {
+  const html = formatOutput('Save your seat here: https://example.test/go/abc.DEF-_', '/go/abc.DEF-_');
+  assert.ok(html.includes('<a class="inline-cta" href="/go/abc.DEF-_">Save my seat</a>'));
+  assert.ok(!html.includes('https://example.test/go/'));
+});
+
+// ---------- handler ----------
+
+function fakeRes() {
+  return {
+    statusCode: 200, headers: {}, body: '',
+    setHeader(k, v) { this.headers[k.toLowerCase()] = v; },
+    end(b) { this.body = b || ''; },
+  };
+}
+
+function setEnv() {
+  Object.assign(process.env, {
+    LINK_SECRET: 'test-link-secret-not-real',
+    WEBHOOK_SECRET: 'test-webhook-secret',
+    PUBLIC_BASE_URL: 'https://example.test/',
+    GHL_TOKEN: 'test-ghl-token',
+    GHL_LOCATION_ID: 'LOC1',
+    ANTHROPIC_API_KEY: 'test-key-not-real',
+  });
+}
+
+function mockGhl(contact) {
+  const calls = [];
+  global.fetch = async (url, opts) => {
+    calls.push({ url, method: opts.method, body: opts.body ? JSON.parse(opts.body) : undefined });
+    const ok = (obj) => ({ ok: true, status: 200, text: async () => JSON.stringify(obj) });
+    if (opts.method === 'GET' && /\/contacts\/[^/]+$/.test(url)) return ok({ contact });
+    if (opts.method === 'GET' && /\/customFields/.test(url)) {
+      return ok({ customFields: [
+        { id: 'F_Q1', fieldKey: 'contact.pb_loans_closed_last_3_months' },
+        { id: 'F_Q6', fieldKey: 'contact.pb_market' },
+      ] });
+    }
+    return ok({});
+  };
+  return calls;
+}
+
+const req = (body, secret = 'test-webhook-secret') => ({
+  method: 'POST', headers: { 'x-webhook-secret': secret }, body,
+});
+
+test('generate handler: auth, location check, clears then writes all fields in one PUT', async () => {
+  setEnv();
+  require('../lib/ghl')._resetCache();
+  const { handler } = require('../api/generate');
+
+  let res = fakeRes();
+  await handler(req({ contactId: 'abc' }, 'wrong'), res);
+  assert.equal(res.statusCode, 401);
+
+  mockGhl({ id: 'abc', locationId: 'OTHER' });
+  res = fakeRes();
+  await handler(req({ contactId: 'abc' }), res);
+  assert.equal(res.statusCode, 404);
+
+  const contact = { id: 'abc', locationId: 'LOC1', customFields: [{ id: 'F_Q1', value: '6' }, { id: 'F_Q6', value: 'Phoenix' }] };
+  const calls = mockGhl(contact);
+  let seen; let job;
+  res = fakeRes();
+  await handler(req({ contactId: 'abc' }), res, {
+    generate: async (answers) => { seen = answers; return { ...parseOutput(GOOD), model: 'm', attempt: 1 }; },
+    waitUntil: (p) => { job = p; },
+  });
+  assert.equal(res.statusCode, 202);
+  await job;
+
+  assert.equal(seen.pb_loans_closed_last_3_months, '6');
+  assert.equal(seen.pb_market, 'Phoenix');
+  const puts = calls.filter((c) => c.method === 'PUT');
+  assert.equal(puts.length, 2);
+  assert.deepEqual(puts[0].body.customFields.map((f) => [f.key, f.field_value]),
+    [['pb_ai_output', ''], ['pb_sphere_segment', ''], ['pb_view_link', '']]);
+  const written = Object.fromEntries(puts[1].body.customFields.map((f) => [f.key, f.field_value]));
+  assert.equal(written.pb_sphere_segment, 'past clients from 2021');
+  assert.match(written.pb_view_link, /^https:\/\/example\.test\/r\//);
+  assert.equal(verifyToken(written.pb_view_link.split('/r/')[1], process.env.LINK_SECRET).contactId, 'abc');
+  assert.ok(!written.pb_ai_output.includes('[webinar link]'));
+  assert.ok(written.pb_ai_output.includes('https://example.test/go/'));
+});
+
+test('generate handler: failed generation writes nothing after the clear', async () => {
+  setEnv();
+  require('../lib/ghl')._resetCache();
+  const { handler } = require('../api/generate');
+  const calls = mockGhl({ id: 'abc', locationId: 'LOC1', customFields: [] });
+  const origErr = console.error; console.error = () => {};
+  let job;
+  const res = fakeRes();
+  await handler(req({ contactId: 'abc' }), res, {
+    generate: async () => { throw new Error('boom'); },
+    waitUntil: (p) => { job = p; },
+  });
+  await job;
+  console.error = origErr;
+  assert.equal(res.statusCode, 202);
+  assert.equal(calls.filter((c) => c.method === 'PUT').length, 1);
+});

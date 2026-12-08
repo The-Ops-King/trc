@@ -1,0 +1,109 @@
+'use strict';
+
+// POST /api/generate  — called by the "PB 1 - Delivery" GHL workflow (custom webhook action),
+// right after the Step 2 form is submitted.
+// Header: x-webhook-secret: <WEBHOOK_SECRET>
+// Body:   { "contactId": "<GHL contact id>" }
+//
+// 1. Checks the contact belongs to GHL_LOCATION_ID and clears pb_ai_output, pb_sphere_segment
+//    and pb_view_link, so a stale value from an earlier submission can't be sent.
+// 2. Answers 202 at once (GHL's webhook step doesn't have to wait for the AI).
+// 3. In the background: reads the 7 answers, has Claude write the output (prompt v2.1),
+//    checks its shape, and saves pb_ai_output + pb_sphere_segment + pb_view_link in one write.
+//    pb_view_link being filled is the signal the workflow waits for before it sends anything.
+//    If generation fails, nothing is written and the workflow's wait times out to its alert branch.
+
+const { waitUntil } = require('@vercel/functions');
+const { signToken, safeEqual, isValidContactId } = require('../lib/token');
+const { sendJson } = require('../lib/http');
+const { readBody } = require('../lib/body');
+const ghl = require('../lib/ghl');
+const gen = require('../lib/generate');
+
+const OUTPUT_FIELDS = ['pb_ai_output', 'pb_sphere_segment', 'pb_view_link'];
+
+async function runJob(contact, { locationId, linkSecret, baseUrl, generate = gen.generate }) {
+  const contactId = contact.id;
+  const started = Date.now();
+  try {
+    const answers = {};
+    for (const [, key] of gen.QUESTIONS) {
+      answers[key] = await ghl.readCustomField(contact, key, locationId);
+    }
+    const result = await generate(answers);
+    const token = signToken(contactId, linkSecret);
+    const viewUrl = baseUrl + '/r/' + token;
+    const goUrl = baseUrl + '/go/' + token;
+    // In the email the bridge must be the tracked CTA link, not the literal placeholder.
+    const output = result.output.split('[webinar link]').join(goUrl);
+    await ghl.setCustomFields(contactId, {
+      pb_ai_output: output,
+      pb_sphere_segment: result.sphereSegment,
+      pb_view_link: viewUrl,
+    });
+    console.log(
+      `generate: ok contact=${contactId} model=${result.model} attempt=${result.attempt} words=${result.words} ms=${Date.now() - started}`
+    );
+  } catch (err) {
+    console.error(`generate: FAILED contact=${contactId} ms=${Date.now() - started}: ${err && err.message}`);
+  }
+}
+
+async function handler(req, res, deps = {}) {
+  if (req.method !== 'POST') {
+    res.setHeader('Allow', 'POST');
+    return sendJson(res, 405, { error: 'method_not_allowed' });
+  }
+
+  const expected = process.env.WEBHOOK_SECRET;
+  const given = req.headers['x-webhook-secret'];
+  if (!expected || !safeEqual(String(given || ''), expected)) {
+    return sendJson(res, 401, { error: 'unauthorized' });
+  }
+
+  const linkSecret = process.env.LINK_SECRET;
+  const baseUrl = String(process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
+  const locationId = process.env.GHL_LOCATION_ID;
+  if (!linkSecret || !baseUrl || !locationId || !process.env.GHL_TOKEN || !process.env.ANTHROPIC_API_KEY) {
+    console.error('generate: missing one of LINK_SECRET, PUBLIC_BASE_URL, GHL_LOCATION_ID, GHL_TOKEN, ANTHROPIC_API_KEY');
+    return sendJson(res, 500, { error: 'not_configured' });
+  }
+
+  let body;
+  try {
+    body = await readBody(req);
+  } catch (_) {
+    return sendJson(res, 400, { error: 'invalid_json' });
+  }
+  const contactId = body && (body.contactId || body.contact_id);
+  if (!isValidContactId(contactId)) {
+    return sendJson(res, 400, { error: 'invalid_contactId' });
+  }
+
+  let contact;
+  try {
+    contact = await ghl.getContact(contactId);
+  } catch (err) {
+    console.error('generate: contact fetch failed:', err.message);
+    return sendJson(res, 502, { error: 'ghl_unavailable' });
+  }
+  if (!contact || contact.locationId !== locationId) {
+    return sendJson(res, 404, { error: 'contact_not_found' });
+  }
+  if (!contact.id) contact.id = contactId;
+
+  try {
+    await ghl.setCustomFields(contactId, Object.fromEntries(OUTPUT_FIELDS.map((k) => [k, ''])));
+  } catch (err) {
+    console.error('generate: clearing old output failed:', err.message);
+    return sendJson(res, 502, { error: 'ghl_unavailable' });
+  }
+
+  const job = runJob(contact, { locationId, linkSecret, baseUrl, generate: deps.generate });
+  (deps.waitUntil || waitUntil)(job);
+  return sendJson(res, 202, { status: 'started' });
+}
+
+module.exports = (req, res) => handler(req, res);
+module.exports.handler = handler;
+module.exports.runJob = runJob;
