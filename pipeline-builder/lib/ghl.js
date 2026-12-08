@@ -15,8 +15,13 @@ function headers() {
   };
 }
 
-async function request(method, path, body) {
-  if (!process.env.GHL_TOKEN) throw new Error('GHL_TOKEN is not set');
+// Every call this app makes is safe to repeat (read a contact, set fields to fixed values,
+// add tags), so a timeout, 429 or 5xx is retried twice with a short backoff. One slow GHL
+// response must not cost a lead their scripts.
+const RETRY_DELAYS_MS = [500, 1500];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function requestOnce(method, path, body) {
   const res = await fetch(BASE + path, {
     method,
     headers: headers(),
@@ -26,9 +31,26 @@ async function request(method, path, body) {
   const text = await res.text();
   if (!res.ok) {
     // Log status only; never log the token or full payloads.
-    throw new Error(`GHL ${method} ${path.split('?')[0]} failed: HTTP ${res.status}`);
+    const err = new Error(`GHL ${method} ${path.split('?')[0]} failed: HTTP ${res.status}`);
+    err.retryable = res.status === 429 || res.status >= 500;
+    throw err;
   }
   return text ? JSON.parse(text) : {};
+}
+
+async function request(method, path, body, { delays = RETRY_DELAYS_MS } = {}) {
+  if (!process.env.GHL_TOKEN) throw new Error('GHL_TOKEN is not set');
+  for (let i = 0; ; i++) {
+    try {
+      return await requestOnce(method, path, body);
+    } catch (err) {
+      // fetch throws TimeoutError/AbortError on our timeout and TypeError on network failure.
+      const retryable = err.retryable || ['TimeoutError', 'AbortError', 'TypeError'].includes(err.name);
+      if (!retryable || i >= delays.length) throw err;
+      console.warn(`GHL ${method} ${path.split('?')[0]} retry ${i + 1}: ${err.message}`);
+      await sleep(delays[i]);
+    }
+  }
 }
 
 async function getContact(contactId) {
@@ -90,4 +112,4 @@ function valueOf(f) {
   return Array.isArray(v) ? v.join('\n') : String(v);
 }
 
-module.exports = { getContact, addTags, setCustomFields, readCustomField, _resetCache: () => { fieldCache = { at: 0, locationId: null, byKey: null }; } };
+module.exports = { request, getContact, addTags, setCustomFields, readCustomField, _resetCache: () => { fieldCache = { at: 0, locationId: null, byKey: null }; } };

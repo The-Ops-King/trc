@@ -312,3 +312,27 @@ test('generate keeps a good first attempt when the retry call fails, and bounds 
   const r2 = await generate({}, { now: () => clock, call: async () => { calls++; if (calls === 1) throw new Error('timeout'); return { text: GOOD, model: 'm' }; } });
   assert.equal(r2.attempt, 2);
 });
+
+test('GHL requests retry a timeout or 5xx, but not a 4xx', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const ghl = require('../lib/ghl');
+  const prevToken = process.env.GHL_TOKEN;
+  process.env.GHL_TOKEN = 'test-token';
+  const answers = [];
+  t.mock.method(globalThis, 'fetch', async () => {
+    const next = answers.shift();
+    if (next === 'timeout') { const e = new Error('The operation was aborted due to timeout'); e.name = 'TimeoutError'; throw e; }
+    return { ok: next < 400, status: next, text: async () => '{"contact":{"id":"x"}}' };
+  });
+  try {
+    answers.push('timeout', 502, 200);
+    assert.deepEqual(await ghl.request('GET', '/contacts/x', undefined, { delays: [0, 0] }), { contact: { id: 'x' } });
+    answers.push(404);
+    await assert.rejects(ghl.request('GET', '/contacts/x', undefined, { delays: [0, 0] }), /HTTP 404/);
+    assert.equal(answers.length, 0);
+    answers.push(503, 503, 503);
+    await assert.rejects(ghl.request('GET', '/contacts/x', undefined, { delays: [0, 0] }), /HTTP 503/);
+  } finally {
+    if (prevToken === undefined) delete process.env.GHL_TOKEN; else process.env.GHL_TOKEN = prevToken;
+  }
+});
