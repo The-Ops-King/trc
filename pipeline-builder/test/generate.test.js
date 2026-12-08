@@ -184,3 +184,26 @@ test('generate handler: failed generation writes nothing after the clear', async
   assert.equal(res.statusCode, 202);
   assert.equal(calls.filter((c) => c.method === 'PUT').length, 1);
 });
+
+test('webhook secret: stray whitespace on either side still matches; a wrong secret does not and logs no values', async () => {
+  const { checkWebhookSecret } = require('../lib/auth');
+  const logs = [];
+  const origWarn = console.warn; console.warn = (m) => logs.push(m);
+  try {
+    process.env.WEBHOOK_SECRET = 'test-webhook-secret\n';
+    assert.equal(checkWebhookSecret({ headers: { 'x-webhook-secret': ' test-webhook-secret ' } }, 't'), true);
+    process.env.WEBHOOK_SECRET = 'test-webhook-secret';
+    assert.equal(checkWebhookSecret({ headers: { 'x-webhook-secret': 'other-value' } }, 't'), false);
+    assert.equal(checkWebhookSecret({ headers: {} }, 't'), false);
+    process.env.WEBHOOK_SECRET = '   ';
+    assert.equal(checkWebhookSecret({ headers: { 'x-webhook-secret': '   ' } }, 't'), false);
+  } finally {
+    console.warn = origWarn;
+    process.env.WEBHOOK_SECRET = 'test-webhook-secret';
+  }
+  assert.equal(logs.length, 3);
+  for (const l of logs) {
+    assert.ok(!l.includes('test-webhook-secret') && !l.includes('other-value'));
+    assert.match(l, /env length: \d+/);
+  }
+});

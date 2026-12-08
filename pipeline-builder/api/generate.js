@@ -14,7 +14,8 @@
 //    If generation fails, nothing is written and the workflow's wait times out to its alert branch.
 
 const { waitUntil } = require('@vercel/functions');
-const { signToken, safeEqual, isValidContactId } = require('../lib/token');
+const { signToken, isValidContactId } = require('../lib/token');
+const { checkWebhookSecret } = require('../lib/auth');
 const { sendJson } = require('../lib/http');
 const { readBody } = require('../lib/body');
 const ghl = require('../lib/ghl');
@@ -55,9 +56,7 @@ async function handler(req, res, deps = {}) {
     return sendJson(res, 405, { error: 'method_not_allowed' });
   }
 
-  const expected = process.env.WEBHOOK_SECRET;
-  const given = req.headers['x-webhook-secret'];
-  if (!expected || !safeEqual(String(given || ''), expected)) {
+  if (!checkWebhookSecret(req, 'generate')) {
     return sendJson(res, 401, { error: 'unauthorized' });
   }
 

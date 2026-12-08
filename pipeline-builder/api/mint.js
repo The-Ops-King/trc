@@ -5,7 +5,8 @@
 // Body:   { "contactId": "<GHL contact id>" }
 // Returns { url } where url = PUBLIC_BASE_URL + "/r/" + signed token.
 
-const { signToken, safeEqual, isValidContactId } = require('../lib/token');
+const { signToken, isValidContactId } = require('../lib/token');
+const { checkWebhookSecret } = require('../lib/auth');
 const { sendJson } = require('../lib/http');
 const ghl = require('../lib/ghl');
 const { readBody } = require('../lib/body');
@@ -16,9 +17,7 @@ module.exports = async function mint(req, res) {
     return sendJson(res, 405, { error: 'method_not_allowed' });
   }
 
-  const expected = process.env.WEBHOOK_SECRET;
-  const given = req.headers['x-webhook-secret'];
-  if (!expected || !safeEqual(String(given || ''), expected)) {
+  if (!checkWebhookSecret(req, 'mint')) {
     return sendJson(res, 401, { error: 'unauthorized' });
   }
 
