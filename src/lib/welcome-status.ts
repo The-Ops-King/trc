@@ -10,11 +10,8 @@
 // so a host's correction in GHL always stands. Writes only when WELCOME_STATUS=live; otherwise a dry run that lists what it would mark.
 import type postgres from "postgres";
 import * as ghl from "./ghl";
-import { markFor, type Evidence } from "./welcome-status-core";
-export { markFor };
-
-/** Only calls from this day on are marked (Pacific). Calls before it have no Zoom record (the webhook started Nov 11). */
-export const WELCOME_STATUS_FROM = new Date("2026-11-01T07:00:00Z");   // 2026-11-01 00:00 PDT
+import { markFor, markFrom, type Evidence } from "./welcome-status-core";
+export { markFor, markFrom };
 /** A call is marked this long after its start: the meeting has ended and Zoom's events have been rebuilt. */
 export const SETTLE_HOURS = 3;
 
@@ -31,8 +28,11 @@ export type StatusPlan = {
   left?: number;
 };
 
-export async function reconcileWelcomeStatus(sql: postgres.Sql, creds: ghl.GhlCreds, opts: { live: boolean; maxWrites?: number; deadline?: number }): Promise<StatusPlan> {
+export async function reconcileWelcomeStatus(sql: postgres.Sql, creds: ghl.GhlCreds, opts: { live: boolean; from: string | null | undefined; maxWrites?: number; deadline?: number }): Promise<StatusPlan> {
   const mode = opts.live ? "live" : "dry-run";
+  // only calls from the WELCOME_STATUS_FROM setting on are marked (welcome-status-core.ts markFrom)
+  const start = markFrom(opts.from, opts.live);
+  if ("error" in start) return { mode, aborted: start.error, unmarked: 0, toMark: [], noEvidence: 0 };
   const [state] = await sql<{ appts_done: boolean | null }[]>`
     select (select (cursor->>'backfilled')::boolean from trc.sync_state where source = 'ghl_appointments') as appts_done`;
   if (!state?.appts_done) return { mode, aborted: "the calendars have not been read in full yet", unmarked: 0, toMark: [], noEvidence: 0 };
@@ -43,7 +43,7 @@ export async function reconcileWelcomeStatus(sql: postgres.Sql, creds: ghl.GhlCr
     select x.id, x.start_at, x.email_key as email, x.attended, x.attended_by
     from trc.onboarding_attribution x
     where x.appointment_status = 'confirmed'
-      and x.start_at >= ${WELCOME_STATUS_FROM} and x.start_at < now() - make_interval(hours => ${SETTLE_HOURS})
+      and x.start_at >= ${start.from} and x.start_at < now() - make_interval(hours => ${SETTLE_HOURS})
       and not exists (select 1 from trc.welcome_status_writes w where w.appointment_id = x.id)
     order by x.start_at`;
   const toMark: StatusMark[] = rows.flatMap((r) => {

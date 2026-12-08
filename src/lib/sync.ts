@@ -558,7 +558,7 @@ export async function runSync(trigger: SyncTrigger, budgetMs = 270_000): Promise
   // status. After Zoom (its rebuild above) and the Sales Calls. Writes only with WELCOME_STATUS=live; otherwise a dry run that lists
   // what it would mark.
   await step("welcome_status", g, async () => {
-    const plan = await reconcileWelcomeStatus(sql, g!, { live: process.env.WELCOME_STATUS?.trim() === "live", maxWrites: 100, deadline: c.deadline });
+    const plan = await reconcileWelcomeStatus(sql, g!, { live: process.env.WELCOME_STATUS?.trim() === "live", from: process.env.WELCOME_STATUS_FROM, maxWrites: 100, deadline: c.deadline });
     const failed = plan.failed ?? [];
     const error = plan.aborted ? `not run: ${plan.aborted}`
       : failed.length ? `${failed.length} status write${failed.length === 1 ? "" : "s"} failed, e.g. ${failed[0]!.appointment_id}: ${failed[0]!.error}` : undefined;
