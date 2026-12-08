@@ -86,7 +86,7 @@ const DAY_COLUMNS: ReadonlyArray<[Exclude<keyof SheetDay, "date">, readonly stri
   ["spend", ["Ad Spend", "Ads Spend"]],
   ["registered", ["Registered GHL", "Reg GHL", "Registered"]],
   ["sessionRegs", ["Session Regs (GHL)"]],
-  ["attend", ["Attend", "Show Ups"]],
+  ["attend", ["Attend", "Show Ups", "Attend #'s"]],
   ["booked", ["Booked (GHL)"]],
   ["callShows", ["Call Show Ups"]],
   ["purchases", ["Purchases"]],
@@ -94,6 +94,8 @@ const DAY_COLUMNS: ReadonlyArray<[Exclude<keyof SheetDay, "date">, readonly stri
   ["cash", ["Cash Collected"]],
   ["contract", ["Contract", "Upsell Full Amount"]],
 ];
+
+const ATTEND_NAMES = DAY_COLUMNS.find(([f]) => f === "attend")![1];
 
 export const monthTabName = (year: number, month0: number) => `Tiffany Rose LEAP - ${MONTHS[month0]} ${year}`;
 
@@ -115,7 +117,8 @@ export function parseMonthDays(rows: string[][], year: number, month0: number): 
   let foreign = 0;
   for (const r of rows) {
     const di = r.findIndex((c) => c.trim() === "Date");
-    if (di >= 0 && r.some((c) => c.trim() === "Show Ups" || c.trim() === "Attend")) {
+    // a block's header: "Date" plus a column the dash reads (Jay renames columns: "Attend" became "Attend #'s" in Dec 2026)
+    if (di >= 0 && r.some((c) => c.trim() === "Purchases" || ATTEND_NAMES.includes(c.trim()))) {
       const at: Partial<Record<Exclude<keyof SheetDay, "date">, number>> = {};
       for (const [field, names] of DAY_COLUMNS) {
         for (const name of names) {
@@ -140,6 +143,15 @@ export function parseMonthDays(rows: string[][], year: number, month0: number): 
     out.push(day);
   }
   if (!out.length && foreign) return []; // Google handed back another tab: this month's tab does not exist yet
+  // Day rows but no header the dash knows: a renamed column. Fail loudly (the sync shows it on the dash) rather than read the
+  // month as empty, which silently zeroed the $97 sales and tracker attendance in Dec 2026.
+  if (!cols && rows.some((r) => r.some((c) => /^[A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}\s*$/.test(c.trim())))) {
+    throw new Error(`tracker sheet: month tab has day rows but no header row with "Date" and "Purchases" or an attendance column (${ATTEND_NAMES.join(", ")}); a column was renamed`);
+  }
+  for (const [field, names] of DAY_COLUMNS) {
+    if (cols && cols.at[field] === undefined && (field === "purchases" || field === "attend"))
+      throw new Error(`tracker sheet: month tab has no "${names.join('" / "')}" column; it was renamed`);
+  }
   return out;
 }
 
