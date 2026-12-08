@@ -14,7 +14,7 @@ const inputs = (o: Partial<Inputs>): Inputs => ({
   now: at(5 * H), registrations: [], zoomAttended: new Set(), zoomSessions: new Map([[S.toISOString(), at(110 * 60_000)]]),
   fields: new Map(), appointments: [], ...o,
 });
-const msg = (contactId: string, o: Partial<Message>): Message => ({ contactId, channel: "call", direction: "outbound", userId: "daniel", status: "completed", durationS: 5, at: at(4 * H), ...o });
+const msg = (contactId: string, o: Partial<Message>): Message => ({ contactId, channel: "call", direction: "outbound", source: "app", userId: "daniel", status: "completed", durationS: 5, at: at(4 * H), ...o });
 
 test("fieldDate: epoch ms, epoch seconds, ISO and junk", () => {
   assert.equal(fieldDate(1796749200000)?.toISOString(), "2026-12-08T17:00:00.000Z");
@@ -90,7 +90,8 @@ test("touches: only the team's calls and texts count; workflow texts don't; a re
   const team = new Set(["daniel"]);
   const t = touches(ep!, [
     msg("c", {}),                                                                  // short call: a touch, not a connect
-    msg("c", { channel: "sms", userId: null, status: "delivered" }),               // workflow text: not a touch
+    msg("c", { channel: "sms", source: "workflow", userId: null, status: "delivered" }),       // workflow text: not a touch
+    msg("c", { channel: "sms", source: "workflow", userId: "daniel", status: "delivered" }),   // workflow text sent "as" a user: not a touch
     msg("c", { channel: "sms", status: "delivered" }),                             // Daniel's text
     msg("c", { channel: "sms", direction: "inbound", userId: null }),              // they texted back
     msg("c", { at: at(-DAY) }),                                                    // before the segment: not this segment's
@@ -98,6 +99,9 @@ test("touches: only the team's calls and texts count; workflow texts don't; a re
   ], team);
   assert.deepEqual(t, { calls: 1, texts: 1, called: true, texted: true, connected: false, textedBack: true });
   assert.equal(touches(ep!, [msg("c", { durationS: 45 })], team).connected, true);
+  // they texted back a reminder workflow, and nobody on the team reached out: no response yet
+  const only = touches(ep!, [msg("c", { channel: "sms", source: "workflow", userId: null }), msg("c", { channel: "sms", direction: "inbound", userId: null })], team);
+  assert.equal(only.textedBack, false);
 });
 
 test("segmentNumbers: contacted, responded, positive, booked and sales", () => {

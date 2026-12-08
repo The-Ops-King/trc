@@ -29,7 +29,8 @@ const shortDay = (ymd: string) => new Intl.DateTimeFormat("en-US", { timeZone: "
 const pctText = (r: number | null) => (r === null ? "—" : `${(r * 100).toFixed(1)}%`);
 const targetText = (t: Target, pct = true) => {
   const f = (v: number) => (pct ? `${Math.round(v * 100)}%` : String(v));
-  return t.high === null ? `${f(t.low)}+` : `${f(t.low)}–${f(t.high)}`;
+  if (t.high === null) return pct && t.low >= 1 ? "100%" : `${f(t.low)}+`;
+  return `${f(t.low)}–${f(t.high)}`;
 };
 
 type Row = {

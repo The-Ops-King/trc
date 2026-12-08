@@ -36,7 +36,7 @@ export const SEGMENT_LABEL: Record<Segment, string> = {
 export type Registration = { contactId: string | null; email: string | null; createdAt: Date; sessionAt: Date | null };
 export type ContactFields = { attendance: string | null; sessionStart: Date | null; lastOutcome: string | null };
 export type Appointment = { contactId: string | null; email: string | null; bookedAt: Date | null; startAt: Date };
-export type Message = { contactId: string; channel: "call" | "sms"; direction: string; userId: string | null; status: string | null; durationS: number | null; at: Date };
+export type Message = { contactId: string; channel: "call" | "sms"; direction: string; source: string | null; userId: string | null; status: string | null; durationS: number | null; at: Date };
 export type Sale = { contactId: string | null; email: string | null; at: Date; revenue: number; cash: number };
 
 export type Inputs = {
@@ -167,13 +167,15 @@ export type Touches = { calls: number; texts: number; connected: boolean; texted
 export function touches(e: Episode, messages: ReadonlyArray<Message>, team: ReadonlySet<string>): Touches {
   const to = e.bookedAt && e.bookedAt < e.endsAt ? e.bookedAt : e.endsAt;
   const mine = messages.filter((m) => m.contactId === e.contactId && m.at >= e.enteredAt && m.at <= to);
-  const human = mine.filter((m) => m.direction === "outbound" && m.userId && team.has(m.userId));
+  // A workflow's text can carry a user id too (GHL sends some "as" Tiffany), so the source has to say a person sent it.
+  const human = mine.filter((m) => m.direction === "outbound" && m.source !== "workflow" && m.userId && team.has(m.userId));
   const calls = human.filter((m) => m.channel === "call").length;
   const texts = human.filter((m) => m.channel === "sms").length;
   return {
     calls, texts, called: calls > 0, texted: texts > 0,
-    connected: mine.some(connected),
-    textedBack: mine.some((m) => m.channel === "sms" && m.direction === "inbound"),
+    // a response is to the team's outreach: a reply to a reminder text, or a call nobody on the team made, is not one
+    connected: calls > 0 && mine.some(connected),
+    textedBack: texts > 0 && mine.some((m) => m.channel === "sms" && m.direction === "inbound"),
   };
 }
 
