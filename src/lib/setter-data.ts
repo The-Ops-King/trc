@@ -14,6 +14,8 @@ export type SetterData = Episodes & {
   /** GHL user id → name, for the per-person table. */
   teamNames: Map<string, string>;
   sales: Sale[];
+  /** Per session (iso): people Zoom saw in the webinar room, and how many of them were matched to a registrant's contact. */
+  zoomJoiners: Map<string, { joined: number; matched: number }>;
   /** Each sale's window (only sales the setters worked: contacted or booked in a window). */
   credited: Map<Episode, Sale[]>;
   /** What the numbers can't see yet. */
@@ -51,8 +53,13 @@ export async function loadSetter(sql: Sql, now = new Date()): Promise<SetterData
       where sc.disposition in ('closed_won', 'deposit') and sc.slot_at >= ${new Date(SETTER_FROM.getTime() - 14 * DAY)}`;
   const state = await sql<{ source: string; cursor: { through?: string } }[]>`select source, cursor from trc.sync_state where source like 'ghl_messages_%'`;
   const zoomAttended = new Set<string>();
+  const zoomJoiners = new Map<string, { joined: number; matched: number }>();
   for (const a of attended) {
     const k = a.session_at.toISOString();
+    const j = zoomJoiners.get(k) ?? { joined: 0, matched: 0 };
+    j.joined++;
+    if (a.contact_id || a.email_key) j.matched++;
+    zoomJoiners.set(k, j);
     if (a.contact_id) zoomAttended.add(`c:${a.contact_id}|${k}`);
     if (a.email_key) zoomAttended.add(`e:${a.email_key}|${k}`);
   }
@@ -78,7 +85,7 @@ export async function loadSetter(sql: Sql, now = new Date()): Promise<SetterData
     return (!!e.bookedAt && e.bookedAt <= at) || (!!first && first <= at);
   });
   return {
-    ...built, inputs, gaps, messages, team: teamIds, sales, credited,
+    ...built, inputs, gaps, messages, team: teamIds, sales, credited, zoomJoiners,
     teamNames: new Map(team.map((t) => [t.user_id, t.name?.trim() || t.email])),
   };
 }
