@@ -34,6 +34,7 @@ export type CalendarEvent = {
   contactId?: string;
   assignedUserId?: string;
   startTime: string;
+  dateAdded?: string;
   appointmentStatus?: string;
   address?: string;
   deleted?: boolean;
@@ -71,10 +72,10 @@ export async function listCalendars(c: GhlCreds): Promise<Array<{ id: string; na
   return (r.calendars ?? []).map((k) => ({ id: k.id, name: k.name ?? k.id }));
 }
 
-/** The location's users (the team). */
-export async function listUsers(c: GhlCreds): Promise<Array<{ email: string; name: string }>> {
-  const r = await fetchJson<{ users?: Array<{ email?: string; name?: string }> }>(`${BASE}/users/?${qs({ locationId: c.locationId })}`, { headers: headers(c) });
-  return (r.users ?? []).filter((u) => u.email).map((u) => ({ email: u.email!.trim().toLowerCase(), name: u.name ?? "" }));
+/** The location's users (the team), with their GHL user id (a call or text names the user who made it). */
+export async function listUsers(c: GhlCreds): Promise<Array<{ id: string | null; email: string; name: string }>> {
+  const r = await fetchJson<{ users?: Array<{ id?: string; email?: string; name?: string }> }>(`${BASE}/users/?${qs({ locationId: c.locationId })}`, { headers: headers(c) });
+  return (r.users ?? []).filter((u) => u.email).map((u) => ({ id: u.id || null, email: u.email!.trim().toLowerCase(), name: u.name ?? "" }));
 }
 
 /** Contacts carrying a tag (GHL's contact search), each with its tags. */
@@ -166,6 +167,42 @@ export async function searchContacts(c: GhlCreds, query: string): Promise<Array<
     name: [k.firstName, k.lastName].filter(Boolean).join(" ") || k.contactName || "",
     email: k.email?.trim().toLowerCase() || null,
   }));
+}
+
+export type ExportedMessage = {
+  id: string;
+  contactId?: string;
+  messageType?: string;          // TYPE_CALL | TYPE_SMS
+  direction?: string;            // inbound | outbound
+  source?: string;               // app | mobile | workflow | …
+  userId?: string;
+  status?: string;
+  dateAdded: string;
+  meta?: { call?: { duration?: number; status?: string } };
+};
+
+/**
+ * One page of the location's calls or texts (GHL's conversation export, oldest first), with the cursor for the next page. Needs the
+ * PIT scope conversations/message.readonly. Message bodies are not kept.
+ */
+export async function exportMessages(c: GhlCreds, channel: "Call" | "SMS", startIso: string, endIso: string, cursor?: string) {
+  return fetchJson<{ messages?: ExportedMessage[]; nextCursor?: string | null; total?: number }>(
+    `${BASE}/conversations/messages/export?${qs({ locationId: c.locationId, channel, startDate: startIso, endDate: endIso, limit: 500, sortBy: "createdAt", sortOrder: "asc", ...(cursor ? { cursor } : {}) })}`,
+    { headers: { ...headers(c), Version: "2021-04-15" } },
+  );
+}
+
+/** One contact's custom field values by field id; null when GHL no longer has the contact (merged or deleted). */
+export async function getContactFields(c: GhlCreds, contactId: string): Promise<Record<string, unknown> | null> {
+  try {
+    const r = await fetchJson<{ contact?: { customFields?: Array<{ id: string; value?: unknown }> } }>(
+      `${BASE}/contacts/${encodeURIComponent(contactId)}`, { headers: headers(c) });
+    if (!r.contact) return null;
+    return Object.fromEntries((r.contact.customFields ?? []).map((f) => [f.id, f.value]));
+  } catch (err) {
+    if (err instanceof HttpError && [400, 404, 422].includes(err.status)) return null;
+    throw err;
+  }
 }
 
 /** Contacts whose email is exactly `email` (GHL's contact search), oldest first, with tags and custom field values. */

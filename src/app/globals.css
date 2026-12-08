@@ -119,6 +119,7 @@ table.mini td + td { padding-left: 10px; }
 /* Notices, details, definitions */
 .notice { padding: 10px 14px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); margin-top: 14px; font: 13px var(--sans); }
 .notice.err { border-color: color-mix(in srgb, var(--bad) 50%, transparent); background: #fdf1ef; color: var(--bad); }
+.notice.warn { border-color: color-mix(in srgb, var(--warn) 45%, transparent); background: #fdf8ec; color: var(--warn); }
 details.more { margin-top: 18px; border-top: 1px solid var(--border); padding-top: 8px; }
 details.more summary { cursor: pointer; color: var(--muted); font: 13px var(--sans); padding: 6px 0; }
 details.more summary:hover { color: var(--gold); }

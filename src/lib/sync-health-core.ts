@@ -8,7 +8,9 @@
  * Steps that do not read data for the page: the partial tag writes to GHL, the sheet check only compares (sheet-check.ts). Their
  * failure is alerted on but never makes the data look stale.
  */
-export const WRITE_BACK_STEPS = ["partial_tags", "sheet_check", "welcome_status", "webinar_tags"];
+// The setter steps (setter.ts) feed only the setter tab, which says itself when its calls and texts are behind: a failure there alerts
+// but does not mark the webinar and sales numbers stale.
+export const WRITE_BACK_STEPS = ["partial_tags", "sheet_check", "welcome_status", "webinar_tags", "ghl_messages", "setter_fields", "setter_tags"];
 
 /** A step failing on this many syncs in a row raises an alert (one failed hour is usually GHL or the network having a moment). */
 export const ALERT_AFTER_RUNS = 3;

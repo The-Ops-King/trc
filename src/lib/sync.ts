@@ -23,6 +23,7 @@ import { reconcileWebinarTags, summarizeWebinarTags } from "./webinar-tags";
 import { CALL_MATCH_MS } from "./call-attendance";
 import { checkSyncHealth } from "./sync-health";
 import { runSheetCheck } from "./sheet-check";
+import { reconcileSetterTags, summarizeSetterTags, syncMessages, syncSetterFields } from "./setter";
 
 const DAY = 86_400_000;
 
@@ -56,7 +57,7 @@ async function syncTeam(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
   if (!users.length) throw new Error("GHL returned no users; the team list was left as it was");
   await c.sql.begin(async (tx) => {
     await tx`delete from trc.team`;
-    await tx`insert into trc.team ${tx(users.map((u) => ({ email: u.email, name: u.name })))} on conflict (email) do nothing`;
+    await tx`insert into trc.team ${tx(users.map((u) => ({ email: u.email, name: u.name, user_id: u.id })))} on conflict (email) do nothing`;
     // team addresses GHL doesn't have (config.ts)
     await tx`insert into trc.team ${tx(EXTRA_TEAM_EMAILS.map((email) => ({ email, name: null })))} on conflict (email) do nothing`;
   });
@@ -173,6 +174,7 @@ async function syncAppointments(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
         host_user_id: e.assignedUserId || null,
         email: e.appointmentMeta?.defaultFormDetails?.email?.trim() || null,
         start_at: new Date(e.startTime),
+        booked_at: e.dateAdded ? new Date(e.dateAdded) : null,
         appointment_status: e.appointmentStatus ?? null,
         meeting_url: e.address ?? null,
       }));
@@ -183,6 +185,7 @@ async function syncAppointments(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
             calendar_id = excluded.calendar_id, kind = excluded.kind, contact_id = excluded.contact_id,
             email = coalesce(excluded.email, trc.appointments.email), start_at = excluded.start_at,
             appointment_status = excluded.appointment_status, meeting_url = excluded.meeting_url, host_user_id = excluded.host_user_id,
+            booked_at = coalesce(excluded.booked_at, trc.appointments.booked_at),
             synced_at = now()`;
         upserted += rows.length;
       }
@@ -571,6 +574,18 @@ export async function runSync(trigger: SyncTrigger, budgetMs = 270_000): Promise
     const failed = plan.failed ?? [];
     const error = failed.length ? `${failed.length} tag write${failed.length === 1 ? "" : "s"} failed, e.g. ${failed[0]!.contactId}: ${failed[0]!.error}` : undefined;
     return { ok: !failed.length, ...(error ? { error } : {}), detail: summarizeWebinarTags(plan) };
+  });
+  // The setter report (setter.ts): GHL's calls and texts, and the registrants' webinar outcome and Last Outcome fields.
+  await step("ghl_messages", g, async () => ({ ok: true, detail: await syncMessages(sql, g!, c.deadline) }));
+  await step("setter_fields", g, async () => ({ ok: true, detail: await syncSetterFields(sql, g!, c.deadline) }));
+  // The segment tags Daniel's smart lists read (setter-core.ts). Writes only with SETTER_TAGS=live; otherwise a dry run that lists
+  // what it would add and remove.
+  await step("setter_tags", g, async () => {
+    const plan = await reconcileSetterTags(sql, g!, { live: process.env.SETTER_TAGS?.trim() === "live", maxWrites: 200, deadline: c.deadline });
+    const failed = plan.failed ?? [];
+    const error = failed.length ? `${failed.length} tag write${failed.length === 1 ? "" : "s"} failed, e.g. ${failed[0]!.contactId}: ${failed[0]!.error}` : undefined;
+    // not yet able to run (fields still being read) is not a failure
+    return { ok: !failed.length, ...(error ? { error } : {}), detail: summarizeSetterTags(plan) };
   });
   await step("partial_tags", g, async () => {
     const plan = await reconcilePartialTags(sql, g!, { live: process.env.PARTIAL_TAGS?.trim() === "live", deadline: c.deadline });
