@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type postgres from "postgres";
 import { openStore } from "./store.ts";
-import { loadSetter } from "./setter-data.ts";
+import { dueSetterContacts, loadSetter } from "./setter-data.ts";
 import { segmentNumbers } from "./setter-core.ts";
 
 const S = new Date("2026-12-08T17:00:00Z");   // Tue Dec 8, 9 AM Pacific
@@ -65,4 +65,30 @@ test("loadSetter: the queries run on the schema and feed the segments", async ()
   } finally {
     await store.close();
   }
+});
+
+test("dueSetterContacts: never-read registrants come before re-reads, and fresh reads wait", async () => {
+  const store = await openStore(null);
+  const sql = store.sql;
+  try {
+    await sql.begin(async (tx) => {
+      const now = Date.now();
+      const ago = (h: number) => new Date(now - h * H);
+      await tx`insert into trc.registrations (submission_id, form_id, contact_id, email, created_at, session_at) values
+        ('r1', 'f', 'A_STALE', 'a@x.com', ${ago(48)}, ${ago(24)}),
+        ('r2', 'f', 'B_STALE', 'b@x.com', ${ago(48)}, ${ago(24)}),
+        ('r3', 'f', 'Z_NEW', 'z@x.com', ${ago(48)}, ${ago(24)}),
+        ('r4', 'f', 'Z_NEW', 'z@x.com', ${ago(30)}, ${ago(20)}),
+        ('r5', 'f', 'C_FRESH', 'c@x.com', ${ago(48)}, ${ago(24)}),
+        ('r6', 'f', 'D_GONE', 'd@x.com', ${ago(48)}, ${ago(24)})`;
+      await tx`insert into trc.setter_contact_fields (contact_id, gone, fetched_at) values
+        ('A_STALE', false, ${ago(5)}), ('B_STALE', false, ${ago(4)}), ('C_FRESH', false, ${ago(1)}), ('D_GONE', true, ${ago(5)})`;
+      const recent = ago(24 * 30);
+      assert.deepEqual((await dueSetterContacts(tx as unknown as postgres.Sql, recent, 10)).map((r) => r.contact_id), ["Z_NEW", "A_STALE", "B_STALE"]);
+      // the cap keeps the never-read one even when re-reads sort first by id
+      assert.deepEqual((await dueSetterContacts(tx as unknown as postgres.Sql, recent, 1)).map((r) => r.contact_id), ["Z_NEW"]);
+      throw new Rollback();
+    });
+  } catch (e) { if (!(e instanceof Rollback)) throw e; }
+  finally { await store.close(); }
 });

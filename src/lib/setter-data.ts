@@ -90,3 +90,19 @@ export async function loadSetter(sql: Sql, now = new Date()): Promise<SetterData
     teamNames: new Map(team.map((t) => [t.user_id, t.name?.trim() || t.email])),
   };
 }
+
+/**
+ * The registrants whose contact fields (and DND) the next sync reads, at most `cap`: never read first, because until every registrant
+ * is read the segment tags wait (reconcileSetterTags) and re-reads must not crowd them out; then the oldest reads (3 hours, or 24 for
+ * a contact GHL refused, which can be temporary).
+ */
+export async function dueSetterContacts(sql: Sql, recent: Date, cap: number): Promise<Array<{ contact_id: string }>> {
+  return sql<{ contact_id: string }[]>`
+    select r.contact_id from trc.registrations r
+    left join trc.setter_contact_fields f on f.contact_id = r.contact_id
+    where r.contact_id is not null and coalesce(r.session_at, r.created_at) >= ${recent}
+      and (f.contact_id is null or f.fetched_at < now() - (case when f.gone then interval '24 hours' else interval '3 hours' end))
+    group by r.contact_id, f.contact_id, f.fetched_at
+    order by (f.contact_id is null) desc, f.fetched_at nulls first, r.contact_id
+    limit ${cap}`;
+}
