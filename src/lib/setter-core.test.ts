@@ -130,7 +130,7 @@ test("touches: only the team's calls and texts count; workflow texts don't; a re
     msg("c", { at: at(-DAY) }),                                                    // before the segment: not this segment's
     msg("other", {}),
   ], team);
-  assert.deepEqual(t, { calls: 1, texts: 1, called: true, texted: true, connected: false, textedBack: true, firstTouch: at(4 * H) });
+  assert.deepEqual(t, { calls: 1, texts: 1, called: true, texted: true, connected: false, textedBack: true, replied: true, firstTouch: at(4 * H) });
   assert.equal(touches(ep!, [msg("c", { durationS: 45 })], team).connected, true);
   // they texted back a reminder workflow, and nobody on the team reached out: no response yet
   const only = touches(ep!, [msg("c", { channel: "sms", source: "workflow", userId: null }), msg("c", { channel: "sms", direction: "inbound", userId: null })], team);
@@ -207,4 +207,43 @@ test("desiredTags: open, unbooked leads carry their segment's tag; closed window
   assert.equal(desiredTags(e, at(12 * DAY)).size, 0);
   // before the session: everyone is a pre-webinar lead
   assert.deepEqual([...desiredTags(e, at(-H)).get("a")!], ["setter-pre-webinar"]);
+});
+
+test("buildEpisodes: with two sessions ahead, the next session's pre-webinar window wins; the older no-show window is dropped", () => {
+  const B = at(2 * DAY);
+  const e = buildEpisodes(inputs({ now: at(DAY), registrations: [reg("p", { createdAt: at(-3 * DAY) }), reg("p", { createdAt: at(-2 * DAY), sessionAt: B })] }));
+  const got = e.episodes.map((x) => `${x.segment}@${+x.sessionAt === +S ? "A" : "B"}`).sort();
+  assert.deepEqual(got, ["pre_webinar@A", "pre_webinar@B"]);
+  const preB = e.episodes.find((x) => +x.sessionAt === +B)!;
+  assert.equal(preB.enteredAt.getTime(), S.getTime());                   // starts when session A starts
+  assert.deepEqual([...desiredTags(e.episodes, at(5 * H)).get("p")!], ["setter-pre-webinar"]);
+});
+
+test("buildEpisodes: a November registrant's pre-webinar window starts at SETTER_FROM", () => {
+  const D1 = new Date("2026-12-01T19:00:00Z");
+  const e = buildEpisodes(inputs({ now: D1, registrations: [reg("n", { createdAt: new Date("2026-11-25T00:00:00Z"), sessionAt: D1 })] }));
+  assert.equal(e.episodes[0]!.enteredAt.toISOString(), "2026-12-01T08:00:00.000Z");
+});
+
+test("creditSales: work after the sale doesn't earn it; a deposit and its close are one sale at the larger amounts", () => {
+  const eps = buildEpisodes(inputs({ now: at(3 * DAY), registrations: [reg("c")] })).episodes;
+  const touchAt = at(6 * DAY);
+  const workedBefore = (_e: Episode, saleAt: Date) => touchAt <= saleAt;
+  assert.equal(creditSales(eps, [{ contactId: "c", email: null, at: at(5 * DAY), revenue: 1, cash: 1 }], workedBefore).size, 0);
+  const cr = creditSales(eps, [
+    { contactId: "c", email: null, at: at(7 * DAY), revenue: 1000, cash: 1000 },
+    { contactId: "c", email: null, at: at(8 * DAY), revenue: 10000, cash: 9000 },
+  ], workedBefore);
+  assert.deepEqual([...cr.values()].flat().map((s) => [s.revenue, s.cash]), [[10000, 9000]]);
+});
+
+test("segmentNumbers: an unreachable lead's touches stay out of the rates; SMS response needs a team text", () => {
+  const eps = buildEpisodes(inputs({ now: at(3 * DAY), registrations: [reg("c"), reg("dnd")], fields: new Map([["dnd", { attendance: null, sessionStart: null, lastOutcome: null, unreachable: true }]]) }))
+    .episodes.filter((x) => x.segment === "no_show");
+  const n = segmentNumbers("no_show", eps, {
+    now: at(3 * DAY), team: new Set(["daniel"]), fields: new Map(), credited: new Map(),
+    messages: [msg("dnd", {}), msg("c", {}), msg("c", { channel: "sms", direction: "inbound", userId: null, at: at(5 * H) })],
+  });
+  assert.deepEqual([n.leads, n.eligible, n.contacted, n.calls], [2, 1, 1, 1]);
+  assert.deepEqual([n.texted, n.textedBack, n.responded], [0, 0, 1]);    // called, then they texted back: a response, not an SMS response
 });

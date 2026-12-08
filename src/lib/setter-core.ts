@@ -178,7 +178,9 @@ export function buildEpisodes(inp: Inputs): Episodes {
     const base = { person: r.person, contactId: r.contactId, email: r.email?.toLowerCase() ?? null, sessionAt: r.sessionAt, unreachable };
 
     if (r.createdAt < r.sessionAt) {
-      episodes.push({ ...base, segment: "pre_webinar", enteredAt: r.createdAt, touchFrom: r.createdAt, endsAt: r.sessionAt, bookedAt: null });
+      // registered before the report starts: their pre-webinar window starts with it (GHL's calls and texts are read from then)
+      const start = r.createdAt < SETTER_FROM ? SETTER_FROM : r.createdAt;
+      if (start < r.sessionAt) episodes.push({ ...base, segment: "pre_webinar", enteredAt: start, touchFrom: start, endsAt: r.sessionAt, bookedAt: null });
     }
     const end = sessionEnd(r.sessionAt, inp.zoomSessions);
     const entered = new Date(end.getTime() + BOOK_GRACE_MIN * MIN);
@@ -192,18 +194,45 @@ export function buildEpisodes(inp: Inputs): Episodes {
       endsAt: endOfLaDay(entered, CADENCE_DAYS), bookedAt: null });
   }
 
-  // a person's window ends when their next one starts (a re-registration), so they carry one segment tag at a time
+  // One window per person at a time. Where a person's windows overlap (they registered again), the next session comes first: a
+  // pre-webinar window beats a post-webinar one (getting them to the session they signed up for is the job), the earliest session's
+  // pre-webinar window beats a later one's, and the newest post-webinar window beats an older one. Each window keeps the first stretch
+  // it owns; a window that owns nothing is dropped.
+  const rank = (e: Episode) => (e.segment === "pre_webinar" ? [0, +e.sessionAt] : [1, -e.enteredAt]) as [number, number];
+  const beats = (a: Episode, b: Episode) => { const x = rank(a), y = rank(b); return x[0] !== y[0] ? x[0] < y[0] : x[1] < y[1]; };
+  const kept: Episode[] = [];
   const byWho = new Map<string, Episode[]>();
   for (const e of episodes) { const l = byWho.get(e.person) ?? []; l.push(e); byWho.set(e.person, l); }
   for (const list of byWho.values()) {
-    list.sort((a, b) => +a.enteredAt - +b.enteredAt);
-    for (let i = 0; i + 1 < list.length; i++) if (list[i + 1]!.enteredAt < list[i]!.endsAt) list[i]!.endsAt = list[i + 1]!.enteredAt;
+    if (list.length === 1) { kept.push(list[0]!); continue; }
+    // a post-webinar window never runs past the start of a later session the person signed up for: from there it's that session's lead
+    for (const e of list) {
+      if (e.segment === "pre_webinar") continue;
+      const next = list.filter((x) => x.sessionAt > e.sessionAt).reduce<Date | null>((a, x) => (!a || x.sessionAt < a ? x.sessionAt : a), null);
+      if (next && next < e.endsAt) e.endsAt = next;
+    }
+    const cuts = [...new Set(list.flatMap((e) => [+e.touchFrom, +e.endsAt]))].sort((a, b) => a - b);
+    const owned = new Map<Episode, [number, number]>();
+    for (let i = 0; i + 1 < cuts.length; i++) {
+      const lo = cuts[i]!, hi = cuts[i + 1]!;
+      const live = list.filter((e) => +e.touchFrom <= lo && hi <= +e.endsAt);
+      if (!live.length) continue;
+      const owner = live.reduce((a, b) => (beats(b, a) ? b : a));
+      const run = owned.get(owner);
+      if (!run) owned.set(owner, [lo, hi]);
+      else if (run[1] === lo) run[1] = hi;       // still its first stretch; a later stretch is not its
+    }
+    for (const [e, [lo, hi]] of owned) {
+      if (lo > +e.touchFrom) { e.touchFrom = new Date(lo); if (+e.enteredAt < lo) e.enteredAt = new Date(lo); }
+      e.endsAt = new Date(hi);
+      if (e.enteredAt < e.endsAt) kept.push(e);
+    }
   }
-  for (const e of episodes) {
+  for (const e of kept) {
     const list = apptsFor(e, e.person);
     e.bookedAt = list.map((a) => a.bookedAt).filter((d): d is Date => !!d && d >= e.enteredAt && d < e.endsAt).sort((a, b) => +a - +b)[0] ?? null;
   }
-  return { episodes, sessions: [...tallies.values()].sort((a, b) => +a.sessionAt - +b.sessionAt), noSession };
+  return { episodes: kept, sessions: [...tallies.values()].sort((a, b) => +a.sessionAt - +b.sessionAt), noSession };
 }
 
 /** Whether a call reached a person. */
@@ -226,7 +255,14 @@ export function collapseDials(calls: ReadonlyArray<Message>): Message[] {
   return out;
 }
 
-export type Touches = { calls: number; texts: number; connected: boolean; texted: boolean; called: boolean; textedBack: boolean; firstTouch: Date | null };
+export type Touches = {
+  calls: number; texts: number; connected: boolean; texted: boolean; called: boolean;
+  /** Texted back after the team texted them (Jay's SMS response). */
+  textedBack: boolean;
+  /** Texted back after any team touch (counts toward the combined response). */
+  replied: boolean;
+  firstTouch: Date | null;
+};
 
 /** What the team did with one lead in one window, and whether the lead answered after the team reached out. */
 export function touches(e: Episode, messages: ReadonlyArray<Message>, team: ReadonlySet<string>): Touches {
@@ -237,27 +273,31 @@ export function touches(e: Episode, messages: ReadonlyArray<Message>, team: Read
   const texts = human.filter((m) => m.channel === "sms").length;
   const firstTouch = human.length ? human.reduce((a, m) => (m.at < a ? m.at : a), human[0]!.at) : null;
   const after = firstTouch ? mine.filter((m) => m.at >= firstTouch) : [];
+  // a response answers the team's outreach: a reply to a reminder before anyone reached out, or an opt-out, is not one
+  const replied = after.some((m) => m.channel === "sms" && m.direction === "inbound" && !m.optOut);
   return {
-    calls, texts, called: calls > 0, texted: texts > 0, firstTouch,
-    // a response answers the team's outreach: a reply to a reminder before anyone reached out, or an opt-out, is not one
+    calls, texts, called: calls > 0, texted: texts > 0, firstTouch, replied,
     connected: calls > 0 && after.some(connected),
-    textedBack: after.some((m) => m.channel === "sms" && m.direction === "inbound" && !m.optOut),
+    textedBack: texts > 0 && replied,
   };
 }
 
 /**
- * Which window each sale belongs to: the same person's latest window entered before the sale (within SALE_DAYS) where the team
- * reached them or they booked. A sale with no such window is not the setters'. A second close by the same person within SALE_DAYS of
- * an earlier close is the same sale entered twice and is dropped.
+ * Which window each sale belongs to: the same person's latest window entered before the sale (within SALE_DAYS) where, before the sale,
+ * the team reached them or they booked. A sale with no such window is not the setters'. Closes by the same person within SALE_DAYS of
+ * each other are one sale entered twice (or a deposit and its close): kept once, with the larger revenue and cash of the two.
  */
-export function creditSales(eps: ReadonlyArray<Episode>, sales: ReadonlyArray<Sale>, worked: (e: Episode) => boolean): Map<Episode, Sale[]> {
-  const out = new Map<Episode, Sale[]>();
-  const seen: Sale[] = [];
+export function creditSales(eps: ReadonlyArray<Episode>, sales: ReadonlyArray<Sale>, workedBefore: (e: Episode, at: Date) => boolean): Map<Episode, Sale[]> {
+  const merged: Sale[] = [];
   for (const s of [...sales].sort((a, b) => +a.at - +b.at)) {
-    if (seen.some((c) => samePerson(c, s) && s.at.getTime() - c.at.getTime() <= SALE_DAYS * DAY)) continue;
-    seen.push(s);
+    const first = merged.find((c) => samePerson(c, s) && s.at.getTime() - c.at.getTime() <= SALE_DAYS * DAY);
+    if (first) { first.revenue = Math.max(first.revenue, s.revenue); first.cash = Math.max(first.cash, s.cash); continue; }
+    merged.push({ ...s });
+  }
+  const out = new Map<Episode, Sale[]>();
+  for (const s of merged) {
     const e = eps
-      .filter((x) => samePerson(s, x) && x.enteredAt <= s.at && s.at.getTime() - x.enteredAt.getTime() <= SALE_DAYS * DAY && worked(x))
+      .filter((x) => samePerson(s, x) && x.enteredAt <= s.at && s.at.getTime() - x.enteredAt.getTime() <= SALE_DAYS * DAY && workedBefore(x, s.at))
       .sort((a, b) => +b.enteredAt - +a.enteredAt)[0];
     if (!e) continue;
     const l = out.get(e) ?? [];
@@ -270,8 +310,8 @@ export function creditSales(eps: ReadonlyArray<Episode>, sales: ReadonlyArray<Sa
 export type SegmentNumbers = {
   segment: Segment | "all";
   leads: number;
-  eligible: number;           // leads the setters can reach (not DND, has a phone)
-  open: number;               // window still running and not booked: their numbers can still move
+  eligible: number;           // leads the setters can reach (not DND, has a phone); every setter number below is over these
+  open: number;               // reachable, window still running and not booked: their numbers can still move
   showed: number | null;      // pre-webinar only: attended their session
   contacted: number;
   called: number;
@@ -314,18 +354,25 @@ export function segmentNumbers(seg: Segment | "all", eps: ReadonlyArray<Episode>
   }
   for (const list of groups.values()) {
     n.leads++;
-    const reachable = list.some((e) => !e.unreachable);
-    if (reachable) n.eligible++;
-    if (list.some((e) => ctx.now < e.endsAt && !e.bookedAt)) n.open++;
     if (n.showed !== null && list.some((e) => ctx.showedFor?.(e))) n.showed++;
-    let called = false, texted = false, conn = false, back = false, booked = false;
+    let booked = false;
     for (const e of list) {
-      const t = touches(e, ctx.messages, ctx.team);
-      n.calls += t.calls; n.texts += t.texts;
-      called ||= t.called; texted ||= t.texted; conn ||= t.connected; back ||= t.textedBack; booked ||= !!e.bookedAt;
+      booked ||= !!e.bookedAt;
       for (const s of ctx.credited.get(e) ?? []) { n.sales++; n.revenue += s.revenue; n.cash += s.cash; }
     }
-    const contacted = called || texted, responded = conn || back;
+    if (booked) n.booked++;
+    // DND or no phone: counted as a lead, booking and sale, but left out of everything the setters are judged on
+    if (list.every((e) => e.unreachable)) continue;
+    n.eligible++;
+    if (list.some((e) => ctx.now < e.endsAt && !e.bookedAt)) n.open++;
+    let called = false, texted = false, conn = false, back = false, replied = false;
+    for (const e of list) {
+      if (e.unreachable) continue;
+      const t = touches(e, ctx.messages, ctx.team);
+      n.calls += t.calls; n.texts += t.texts;
+      called ||= t.called; texted ||= t.texted; conn ||= t.connected; back ||= t.textedBack; replied ||= t.replied;
+    }
+    const contacted = called || texted, responded = conn || replied;
     if (called) n.called++;
     if (texted) n.texted++;
     if (contacted) n.contacted++;
@@ -334,7 +381,7 @@ export function segmentNumbers(seg: Segment | "all", eps: ReadonlyArray<Episode>
     if (responded) n.responded++;
     const outcome = list[0]!.contactId ? ctx.fields.get(list[0]!.contactId)?.lastOutcome : null;
     if (contacted && outcome) { n.outcomesFiled++; if (POSITIVE_OUTCOMES.has(outcome)) n.positive++; }
-    if (booked) { n.booked++; if (responded) n.respondersBooked++; }
+    if (booked && responded) n.respondersBooked++;
   }
   return n;
 }

@@ -6,3 +6,5 @@ alter table trc.ghl_messages add column if not exists opt_out boolean not null d
 -- Every stored row predates the DND read (all read as reachable). Drop them (a cache of GHL, re-read by the next syncs; deleted contacts
 -- are kept) so the tag step waits until each registrant has been read again rather than tagging a DND lead for a few hours.
 delete from trc.setter_contact_fields where not gone;
+-- Texts already stored were read before opt-outs were marked: read them all again from the start (the export is idempotent by id).
+delete from trc.sync_state where source = 'ghl_messages_sms';

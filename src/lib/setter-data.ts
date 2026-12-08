@@ -73,7 +73,10 @@ export async function loadSetter(sql: Sql, now = new Date()): Promise<SetterData
   const messages = msgs.map((m): Message => ({ contactId: m.contact_id, channel: m.channel, direction: m.direction, source: m.source, userId: m.user_id, status: m.status, durationS: m.duration_s, at: m.at, optOut: m.opt_out }));
   const teamIds = new Set(team.map((t) => t.user_id));
   const sales = salesRows.map((s) => ({ contactId: s.contact_id, email: s.email, at: s.at, revenue: Number(s.revenue ?? 0), cash: Number(s.cash ?? 0) }));
-  const credited = creditSales(built.episodes, sales, (e) => !!e.bookedAt || touches(e, messages, teamIds).firstTouch !== null);
+  const credited = creditSales(built.episodes, sales, (e, at) => {
+    const first = touches(e, messages, teamIds).firstTouch;
+    return (!!e.bookedAt && e.bookedAt <= at) || (!!first && first <= at);
+  });
   return {
     ...built, inputs, gaps, messages, team: teamIds, sales, credited,
     teamNames: new Map(team.map((t) => [t.user_id, t.name?.trim() || t.email])),

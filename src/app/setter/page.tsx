@@ -43,12 +43,14 @@ type Row = {
   only?: Segment[];
 };
 
+/** Positive engagement is judged only when Last Outcome is filled in on this share of the contacted leads. */
+const OUTCOME_COVERAGE = 0.8;
 const NOT_PRE = (t: Target) => (s: Segment | "all") => (s === "pre_webinar" ? null : t);
 
 const ROWS: Row[] = [
   { label: "Leads", info: "People who entered the segment this week (one per person and session).", value: (n) => String(n.leads) },
   { label: "Can't be reached", info: "DND on in GHL, or no phone. Left out of the rates below and off the lists.", value: (n) => String(n.leads - n.eligible) },
-  { label: "Window still open", info: `Not booked and still inside their window (pre-webinar: until the session starts; after the webinar: to the end of day ${CADENCE_DAYS}). These numbers can still move.`, value: (n) => String(n.open) },
+  { label: "Window still open", info: `Reachable, not booked and still inside their window (pre-webinar: until the session starts; after the webinar: to the end of day ${CADENCE_DAYS}). These numbers can still move.`, value: (n) => String(n.open) },
   { label: "Showed up to the webinar", only: ["pre_webinar"], value: (n) => `${n.showed ?? 0}`, rate: (n) => ({ v: ratio(n.showed ?? 0, n.leads), sample: n.leads }) },
   { label: "Contacted", info: "At least one call or text from the team ÷ leads who can be reached.", value: (n) => String(n.contacted), rate: (n) => ({ v: ratio(n.contacted, n.eligible), sample: n.eligible }), target: TARGETS.contacted },
   { label: "Calls to these leads", info: `Inside each lead's window, by anyone on the team. Redials within ${DIAL_COLLAPSE_MIN} minutes count once.`, value: (n) => String(n.calls) },
@@ -58,11 +60,11 @@ const ROWS: Row[] = [
     rate: (n) => ({ v: n.eligible ? (n.calls + n.texts) / n.eligible : null, sample: n.eligible }), target: NOT_PRE(TARGETS.touchesPerLead), pct: false },
   { label: "Live connection", info: `A call of ${CONNECTED_CALL_S}s or more, either way, after the team's first touch ÷ leads called.`, value: (n) => String(n.connected),
     rate: (n) => ({ v: ratio(n.connected, n.called), sample: n.called }), target: TARGETS.liveConnection },
-  { label: "SMS response", info: "Texted back after the team's first touch (a STOP doesn't count) ÷ leads texted.", value: (n) => String(n.textedBack), rate: (n) => ({ v: ratio(n.textedBack, n.texted), sample: n.texted }), target: TARGETS.smsResponse },
-  { label: "Combined response", info: "Texted back or a connected call ÷ leads contacted.", value: (n) => String(n.responded), rate: (n) => ({ v: ratio(n.responded, n.contacted), sample: n.contacted }), target: TARGETS.combinedResponse },
-  { label: "Positive engagement", info: `Last Outcome on the contact is ${[...POSITIVE_OUTCOMES].join(" or ")} ÷ leads contacted. The one number the setter sets by hand: until a Last Outcome is filled in on the contacted leads, it shows "not tracked yet".`,
-    value: (n) => (n.contacted && !n.outcomesFiled ? "not tracked yet" : String(n.positive)),
-    rate: (n) => ({ v: n.outcomesFiled ? ratio(n.positive, n.contacted) : null, sample: n.contacted }), target: TARGETS.positive },
+  { label: "SMS response", info: "Texted back after the team texted them (a STOP doesn't count) ÷ leads texted.", value: (n) => String(n.textedBack), rate: (n) => ({ v: ratio(n.textedBack, n.texted), sample: n.texted }), target: TARGETS.smsResponse },
+  { label: "Combined response", info: "Texted back after any team touch, or a connected call ÷ leads contacted.", value: (n) => String(n.responded), rate: (n) => ({ v: ratio(n.responded, n.contacted), sample: n.contacted }), target: TARGETS.combinedResponse },
+  { label: "Positive engagement", info: `Last Outcome on the contact is ${[...POSITIVE_OUTCOMES].join(" or ")} ÷ leads contacted. The one number the setter sets by hand, so it is only judged once a Last Outcome is filled in on at least ${Math.round(OUTCOME_COVERAGE * 100)}% of the contacted leads; until then it shows how many are filled in.`,
+    value: (n) => (n.contacted && n.outcomesFiled < OUTCOME_COVERAGE * n.contacted ? `not tracked yet (${n.outcomesFiled} of ${n.contacted} filled in)` : String(n.positive)),
+    rate: (n) => ({ v: n.outcomesFiled >= OUTCOME_COVERAGE * n.contacted ? ratio(n.positive, n.contacted) : null, sample: n.contacted }), target: TARGETS.positive },
   { label: "Booked", info: `A welcome or sales call booked inside the window (pre-webinar: before the session). Cancelled bookings don't count.`, value: (n) => String(n.booked),
     rate: (n) => ({ v: ratio(n.booked, n.leads), sample: n.leads }),
     target: (s) => (s === "no_show" ? TARGETS.noShowBooked : s === "attended_no_book" ? TARGETS.attendedBooked : null) },
