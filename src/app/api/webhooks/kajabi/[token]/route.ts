@@ -1,0 +1,44 @@
+import { NextResponse } from "next/server";
+import { env } from "@/lib/env";
+import { isLeapOffer, parseKajabiPurchase, tokenOk } from "@/lib/kajabi-core";
+import { alertLeapFailure, recordLeapPurchase } from "@/lib/leap-buyers";
+
+export const maxDuration = 30;
+
+/**
+ * Kajabi purchase webhook (the LEAP offer's, or the site's checkout webhook): each LEAP buyer gets the leap-buyer tag and LEAP Buyer
+ * Date in GHL (leap-buyers.ts). Kajabi does not sign its webhooks, so the path carries a secret (KAJABI_WEBHOOK_TOKEN). Purchases of
+ * other offers are acknowledged and left alone. A failed GHL write answers 503 (so Kajabi may send it again) and alerts.
+ */
+export async function POST(request: Request, { params }: { params: Promise<{ token: string }> }) {
+  const { token } = await params;
+  if (!tokenOk(env.kajabiWebhookToken(), token)) return NextResponse.json({ error: "not found" }, { status: 404 });
+
+  let body: unknown;
+  try { body = await request.json(); } catch { return NextResponse.json({ error: "bad json" }, { status: 400 }); }
+  const p = parseKajabiPurchase(body);
+  if (!p) {
+    console.warn(`[kajabi] not a purchase with a buyer email: ${JSON.stringify(body).slice(0, 500)}`);
+    return NextResponse.json({ ok: true, ignored: "not a purchase with a buyer email" });
+  }
+  if (!isLeapOffer(p, env.kajabiLeapOfferIds())) {
+    console.log(`[kajabi] not LEAP: offer ${p.offerId ?? "?"} "${p.offerTitle ?? ""}" (${p.email})`);
+    return NextResponse.json({ ok: true, ignored: "not a LEAP offer", offer: p.offerTitle });
+  }
+
+  const g = env.ghl();
+  if (!g) {
+    await alertLeapFailure(p, "GHL is not configured on the dashboard");
+    return NextResponse.json({ error: "GHL is not configured" }, { status: 503 });
+  }
+  try {
+    const r = await recordLeapPurchase(g, p, { live: env.leapBuyersLive() });
+    console.log(`[kajabi] LEAP ${r.mode} ${p.email} offer "${p.offerTitle ?? p.offerId}": ${JSON.stringify(r.write)}${r.duplicates ? ` (${r.duplicates} duplicate contact(s) left alone)` : ""}`);
+    return NextResponse.json({ ok: true, ...r });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[kajabi] LEAP write failed for ${p.email}: ${msg}`);
+    await alertLeapFailure(p, msg);
+    return NextResponse.json({ error: "could not write the buyer to GHL" }, { status: 503 });
+  }
+}
