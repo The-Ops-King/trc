@@ -45,7 +45,7 @@ type Row = {
 
 /** Positive engagement is judged only when Last Outcome is filled in on this share of the contacted leads. */
 const OUTCOME_COVERAGE = 0.8;
-const NOT_PRE = (t: Target) => (s: Segment | "all") => (s === "pre_webinar" ? null : t);
+const NOT_PRE = (t: Target) => (s: Segment | "all") => (s === "pre_webinar" || s === "all" ? null : t);
 
 const ROWS: Row[] = [
   { label: "Leads", info: "People who entered the segment this week (one per person and session).", value: (n) => String(n.leads) },
@@ -75,6 +75,15 @@ const ROWS: Row[] = [
   { label: "Revenue per lead contacted", value: (n) => (n.contacted ? usd(n.revenue / n.contacted) : "—") },
   { label: "Revenue per booked call", value: (n) => (n.booked ? usd(n.revenue / n.booked) : "—") },
 ];
+
+function targetCell(row: Row): string {
+  if (!row.target) return "";
+  if (typeof row.target !== "function") return targetText(row.target, row.pct !== false);
+  const ns = row.target("no_show"), an = row.target("attended_no_book");
+  if (!ns || !an) return "";
+  const f = (t: Target) => targetText(t, row.pct !== false);
+  return f(ns) === f(an) ? `After the webinar: ${f(ns)}` : `No-shows ${f(ns)} · Attended ${f(an)}`;
+}
 
 function Cell({ row, n, seg }: { row: Row; n: SegmentNumbers; seg: Segment | "all" }) {
   if (row.only && (seg === "all" || !row.only.includes(seg))) return <td className="muted">—</td>;
@@ -134,6 +143,8 @@ export default async function Setter({ searchParams }: { searchParams: Promise<{
   const registrants = new Set(data.inputs.registrations.filter((r) => r.createdAt >= from && r.createdAt < to)
     .map((r) => r.contactId ?? r.email?.toLowerCase()).filter(Boolean)).size;
   const sessions = data.sessions.filter((t) => t.sessionAt >= from && t.sessionAt < to);
+  const unmatched = sessions.filter((t) => t.pending < t.registrants)
+    .reduce((a, t) => { const z = data.zoomJoiners.get(t.sessionAt.toISOString()); return a + (z ? z.joined - z.matched : 0); }, 0);
   const people = activity(data.messages, data.team, from, to);
   const tagLine = !tagPlan ? null
     : tagPlan.aborted ? `not run (${tagPlan.aborted})`
@@ -179,22 +190,35 @@ export default async function Setter({ searchParams }: { searchParams: Promise<{
           </div>
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Session (Pacific)</th><th>Registrants</th><th>Attended</th><th>No-show</th><th>Not known</th></tr></thead>
+              <thead><tr><th>Session (Pacific)</th><th>Registrants</th><th>Attended</th><th>No-show</th><th>Not known</th><th>Zoom joiners (matched)</th></tr></thead>
               <tbody>
-                {sessions.length === 0 && <tr><td colSpan={5} className="muted">No session this week.</td></tr>}
-                {sessions.map((t) => (
-                  <tr key={t.sessionAt.toISOString()}>
-                    <td>{dateTime(t.sessionAt)}</td><td>{t.registrants}</td>
-                    {t.pending === t.registrants ? <td colSpan={3} className="muted">Not over yet</td> : <><td>{t.attended}</td><td>{t.noShow}</td><td>{t.unknown}</td></>}
-                  </tr>
-                ))}
+                {sessions.length === 0 && <tr><td colSpan={6} className="muted">No session this week.</td></tr>}
+                {sessions.map((t) => {
+                  const z = data.zoomJoiners.get(t.sessionAt.toISOString());
+                  return (
+                    <tr key={t.sessionAt.toISOString()}>
+                      <td>{dateTime(t.sessionAt)}</td><td>{t.registrants}</td>
+                      {t.pending === t.registrants
+                        ? <td colSpan={3} className="muted">Sorted {BOOK_GRACE_MIN} minutes after it ends</td>
+                        : <><td>{t.attended}</td><td>{t.noShow}</td><td>{t.unknown}</td></>}
+                      <td>{z ? `${z.joined} (${z.matched})` : "—"}</td>
+                    </tr>
+                  );
+                })}
                 {sessions.length > 1 && (
                   <tr><td><b>Total</b></td><td>{sessions.reduce((a, t) => a + t.registrants, 0)}</td><td>{sessions.reduce((a, t) => a + t.attended, 0)}</td>
-                    <td>{sessions.reduce((a, t) => a + t.noShow, 0)}</td><td>{sessions.reduce((a, t) => a + t.unknown, 0)}</td></tr>
+                    <td>{sessions.reduce((a, t) => a + t.noShow, 0)}</td><td>{sessions.reduce((a, t) => a + t.unknown, 0)}</td>
+                    <td>{sessions.reduce((a, t) => a + (data.zoomJoiners.get(t.sessionAt.toISOString())?.joined ?? 0), 0)}</td></tr>
                 )}
               </tbody>
             </table>
           </div>
+          {unmatched > 0 && (
+            <div className="notice warn">
+              {unmatched} people Zoom saw in this week&apos;s webinars couldn&apos;t be matched to a registrant (the webinar room gives names, not emails),
+              so up to {unmatched} of the no-shows above may have attended. Zoom registration (Jim&apos;s v6) closes this gap.
+            </div>
+          )}
           <p className="muted small">&quot;Not known&quot;: Zoom reported nothing for the session and GHL&apos;s webinar fields are empty, so these registrants are in neither post-webinar list.</p>
         </Section>
 
@@ -210,7 +234,7 @@ export default async function Setter({ searchParams }: { searchParams: Promise<{
                       <td title={row.info}>{row.label}{row.info && <span className="muted"> ⓘ</span>}</td>
                       {bySeg.map((n) => <Cell key={n.segment} row={row} n={n} seg={n.segment} />)}
                       <Cell row={row} n={all} seg="all" />
-                      <td className="muted">{t ? targetText(t, row.pct !== false) : typeof row.target === "function" ? "No-shows 10%+ · Attended 20%+" : ""}</td>
+                      <td className="muted">{targetCell(row)}</td>
                     </tr>
                   );
                 })}
