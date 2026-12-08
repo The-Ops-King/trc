@@ -20,7 +20,10 @@ export type SetterData = Episodes & {
 export async function loadSetter(sql: Sql, now = new Date()): Promise<SetterData> {
   // one query after another: the in-memory store takes one at a time (db-serial.test.ts)
   const regs = await sql<{ contact_id: string | null; email: string | null; created_at: Date; session_at: Date | null }[]>`
-      select contact_id, email, created_at, session_at from trc.registrations where created_at >= ${SETTER_FROM}`;
+      select r.contact_id, r.email, r.created_at, r.session_at from trc.registrations r
+      where r.created_at >= ${SETTER_FROM}
+        -- a contact GHL no longer has (deleted or merged) is nobody's lead: it can't be called, texted or tagged
+        and not exists (select 1 from trc.setter_contact_fields f where f.contact_id = r.contact_id and f.gone)`;
   const attended = await sql<{ contact_id: string | null; email_key: string | null; session_at: Date }[]>`
       select contact_id, email_key, session_at from trc.webinar_people where session_at >= ${SETTER_FROM}`;
   const sessions = await sql<{ session_at: Date; last_leave: Date | null }[]>`
