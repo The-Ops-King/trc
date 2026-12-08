@@ -103,3 +103,32 @@ test("month tab id: Excel's 31-character tab names", () => {
   assert.equal(monthTabId(tabs, 2026, 2), "2");
   assert.equal(monthTabId(tabs, 2026, 11), undefined);
 });
+
+// Dec 2026 (Jay): "Attend" renamed "Attend #'s". Reading no block made every month empty and the $97 sales $0 on the dash.
+test("month tab (Dec 2026 layout): \"Attend #'s\" column is read", () => {
+  const rows = parseCsv([
+    ",,,,,,Tiffany Rose LEAP,,,",
+    ',"Tue, Dec 1 - Sun, Dec 6 2026",,,',
+    ",Date,Ad Spend,Registered GHL,Attend #'s,Attend %,Purchases,Upsells,Cash Collected,Contract,Grand Total",
+    ',"Tue, Dec 1 ","$1,200.00",40,45,30%,6,,,,"PARTIAL: purchases $582"',
+    ',"Wed, Dec 2 ",$900.00,30,,,,,,,',
+    ',"Thu, Dec 3 ","$1,809.54",44,48,27.59%,10,,,,',
+  ].join("\n"));
+  assert.deepEqual(parseMonthTab(rows, 2026, 11), [
+    { date: "2026-12-01", showUps: 45, purchases: 6, cash: 582 },
+    { date: "2026-12-03", showUps: 48, purchases: 10, cash: 970 },
+  ]);
+});
+
+test("month tab: day rows under a header the dash can't read fail loudly instead of reading as empty", () => {
+  const rows = parseCsv([
+    ",Date,Ad Spend,Attendance,Front-end buys",
+    ',"Tue, Dec 1 ","$1,200.00",45,6',
+  ].join("\n"));
+  assert.throws(() => parseMonthTab(rows, 2026, 11), /no header row/);
+  const noPurchases = parseCsv([
+    ",Date,Ad Spend,Attend,Front-end buys",
+    ',"Tue, Dec 1 ","$1,200.00",45,6',
+  ].join("\n"));
+  assert.throws(() => parseMonthTab(noPurchases, 2026, 11), /"Purchases" column/);
+});

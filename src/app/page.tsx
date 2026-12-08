@@ -343,7 +343,8 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
             info={<><p>Cash for Ignite and Mastermind, net of refunds, by payment date: Whop, plus Shop Pay.</p>{SHOP_PAY_NOTE}</>}
             delta={<Delta cur={cur.htCash} prev={prev.htCash} kind="count" label={vsLabel} money />} />
           <Card big title="ROAS" value={adNone ? "—" : times(cur.roas)} target={tgt(t.roasMin, "x")} flag={f.roas} warn={adWarn}
-            sub={adNone ? "no ad spend for these dates" : `${usd(funnel.ht_cash)} high-ticket cash ÷ ${usd(totals.ad_spend)} ad spend · with $97 sales ${times(cur.roasTotal)}`}
+            sub={adNone ? "no ad spend for these dates" : <>{`${usd(funnel.ht_cash)} high-ticket cash ÷ ${usd(totals.ad_spend)} ad spend`}<br />
+              <b>{`With $97 sales: ${times(cur.roasTotal)}`}</b>{` (+${usd(cur.lmCash)}, ${num(cur.lmBuys)} sales from the tracker)`}</>}
             info={<><p><b>ROAS</b>: high-ticket cash (Whop and Shop Pay, by payment date, net of refunds) ÷ Meta ad spend, for the dates picked above.</p><p><b>With $97 sales</b>: the same, plus the $97 sales the team logs in the tracker for webinars held in these dates. They are kept out of the headline number because they are typed by hand.</p><p>The target is GHL&apos;s &quot;KPI Min ROAS&quot; custom value.</p></>}
             delta={<Delta cur={cur.roas} prev={prev.roas} kind="count" label={vsLabel} />} />
         </div>
