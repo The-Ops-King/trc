@@ -32,8 +32,8 @@ export async function loadSetter(sql: Sql, now = new Date()): Promise<SetterData
   const appts = await sql<{ contact_id: string | null; email: string | null; booked_at: Date | null; start_at: Date }[]>`
       select contact_id, email, booked_at, start_at from trc.appointments
       where kind in ('onboarding', 'sales') and start_at >= ${new Date(SETTER_FROM.getTime() - 60 * DAY)}`;
-  const msgs = await sql<{ contact_id: string; channel: "call" | "sms"; direction: string; user_id: string | null; status: string | null; duration_s: number | null; at: Date }[]>`
-      select contact_id, channel, direction, user_id, status, duration_s, at from trc.ghl_messages where at >= ${SETTER_FROM}`;
+  const msgs = await sql<{ contact_id: string; channel: "call" | "sms"; direction: string; source: string | null; user_id: string | null; status: string | null; duration_s: number | null; at: Date }[]>`
+      select contact_id, channel, direction, source, user_id, status, duration_s, at from trc.ghl_messages where at >= ${SETTER_FROM}`;
   const team = await sql<{ user_id: string }[]>`select user_id from trc.team where user_id is not null`;
   const salesRows = await sql<{ contact_id: string | null; email: string | null; at: Date; revenue: string | null; cash: string | null }[]>`
       select sc.contact_id, coalesce(g.email, a.email) as email, sc.slot_at as at, sc.contract_value as revenue, sc.cash_collected as cash
@@ -63,7 +63,7 @@ export async function loadSetter(sql: Sql, now = new Date()): Promise<SetterData
   if (unbooked) gaps.push(`${unbooked} bookings have no booked time yet`);
   return {
     ...buildEpisodes(inputs), inputs, gaps,
-    messages: msgs.map((m) => ({ contactId: m.contact_id, channel: m.channel, direction: m.direction, userId: m.user_id, status: m.status, durationS: m.duration_s, at: m.at })),
+    messages: msgs.map((m) => ({ contactId: m.contact_id, channel: m.channel, direction: m.direction, source: m.source, userId: m.user_id, status: m.status, durationS: m.duration_s, at: m.at })),
     team: new Set(team.map((t) => t.user_id)),
     sales: salesRows.map((s) => ({ contactId: s.contact_id, email: s.email, at: s.at, revenue: Number(s.revenue ?? 0), cash: Number(s.cash ?? 0) })),
   };
