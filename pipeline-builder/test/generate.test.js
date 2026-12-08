@@ -231,8 +231,8 @@ test('parseOutput flags length misses as soft, not as shape problems', () => {
   assert.deepEqual(parseOutput(GOOD).soft, []);
 });
 
-test('generate retries a length miss and delivers the better attempt if both miss', async () => {
-  const origWarn = console.warn; console.warn = () => {};
+test('generate retries a length miss and delivers the better attempt if both miss', async (t) => {
+  t.mock.method(console, 'warn', () => {});
   const long1 = GOOD.replace('"b?"', '"' + Array(60).fill('w').join(' ') + '?"').replace('"c?"', '"' + Array(60).fill('w').join(' ') + '?"');
   const long2 = GOOD.replace('"b?"', '"' + Array(60).fill('w').join(' ') + '?"');
   let calls = 0;
@@ -245,7 +245,32 @@ test('generate retries a length miss and delivers the better attempt if both mis
   assert.equal(clean.attempt, 2);
   assert.deepEqual(clean.soft, []);
   assert.match(clean.promptVersion, /^v\d/);
-  console.warn = origWarn;
+});
+
+test('generate skips the retry when the first attempt used up the time budget', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  const long = GOOD.replace('"b?"', '"' + Array(60).fill('w').join(' ') + '?"');
+  let clock = 0;
+  let calls = 0;
+  const r = await generate({}, { now: () => clock, call: async () => { calls++; clock += 150000; return { text: long, model: 'm' }; } });
+  assert.equal(calls, 1);
+  assert.equal(r.soft.length, 1);
+  clock = 0; calls = 0;
+  await assert.rejects(generate({}, { now: () => clock, call: async () => { calls++; clock += 150000; return { text: 'junk', model: 'm' }; } }));
+  assert.equal(calls, 1);
+});
+
+test('parseOutput counts multi-line scripts whole, checks Section 1 and Section 3, and evens header spacing', () => {
+  const split = GOOD.replace('"b?"', '"' + Array(30).fill('w').join(' ') + '\n' + Array(30).fill('w').join(' ') + '?"');
+  assert.ok(parseOutput(split).soft.some((x) => x.startsWith('Script 2 over 55 words: 60')));
+  const s1 = GOOD.replace('You closed 6 loans.', Array(70).fill('w').join(' '));
+  assert.ok(parseOutput(s1).soft.some((x) => x.startsWith('Section 1 over 65 words')));
+  const s3 = GOOD.replace('1. past clients from 2021 — warmest', '1. ' + Array(16).fill('w').join(' '));
+  assert.ok(parseOutput(s3).soft.includes('Section 3 line 1 over 15 words: 16'));
+  const p = parseOutput(GOOD);
+  assert.match(p.output, /^SECTION 1 — Your Pipeline Read\n\nYou closed/);
+  assert.match(p.output, /SECTION 3 — Your Who-to-Text-First List\n\n1\./);
 });
 
 test('countWords counts bracket placeholders as words and skips a lone dash', () => {

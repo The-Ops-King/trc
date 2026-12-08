@@ -53,7 +53,9 @@ const REQUIRED_HEADERS = [
 ];
 
 // Checks the shape the workflow and the page rely on. Returns
-// { ok, problems, output, sphereSegment } where output has the SPHERE SEGMENT line removed.
+// { ok, problems, soft, output, sphereSegment, words }: problems are shape failures, soft are
+// missed length limits, and output has the SPHERE SEGMENT line removed and one blank line
+// after each section header, so every output is laid out the same way.
 function parseOutput(text) {
   const problems = [];
   const clean = String(text || '').replace(/\r\n?/g, '\n').trim();
@@ -77,7 +79,9 @@ function parseOutput(text) {
   }
   if (!sphereSegment) problems.push('missing SPHERE SEGMENT line');
 
-  const output = kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  let output = kept.join('\n');
+  for (const h of REQUIRED_HEADERS) output = output.replace(new RegExp('^(' + h + ')[ \\t]*\\n+', 'm'), '$1\n\n');
+  output = output.replace(/\n{3,}/g, '\n\n').trim();
   const words = countWords(clean);
   if (words > 650) problems.push('too long: ' + words + ' words');
 
@@ -86,13 +90,35 @@ function parseOutput(text) {
   // (a script a few words long is fine to send; a broken shape is not).
   const soft = [];
   if (words > 575) soft.push('over 575 words: ' + words);
-  const scriptRe = /^Script (\d)\s*\nWHO:(.*)\nWHY:(.*)\n(.*)$/gm;
-  let m;
-  while ((m = scriptRe.exec(clean))) {
-    const [, n, who, why, body] = m;
+
+  const section = (n) => {
+    const start = clean.indexOf(REQUIRED_HEADERS[n - 1]);
+    if (start < 0) return '';
+    const from = start + REQUIRED_HEADERS[n - 1].length;
+    const end = n < REQUIRED_HEADERS.length ? clean.indexOf(REQUIRED_HEADERS[n], from) : -1;
+    return clean.slice(from, end < 0 ? undefined : end).trim();
+  };
+
+  const s1 = countWords(section(1));
+  if (s1 > 65) soft.push('Section 1 over 65 words: ' + s1);
+
+  // Each script block runs from its "Script N" line to the next one (or the end of Section 2),
+  // so a script split over several lines is counted whole.
+  const blocks = section(2).split(/^(?=Script \d\s*$)/m).filter((b) => /^Script \d/.test(b));
+  for (const block of blocks) {
+    const n = block.match(/^Script (\d)/)[1];
+    const who = (block.match(/^WHO:(.*)$/m) || [, ''])[1];
+    const why = (block.match(/^WHY:(.*)$/m) || [, ''])[1];
+    const body = block.split('\n').filter((l) => l.trim() && !/^(Script \d|WHO:|WHY:)/.test(l.trim())).join(' ');
     if (countWords(who) > 10) soft.push('Script ' + n + ' WHO over 10 words: ' + countWords(who));
     if (countWords(why) > 15) soft.push('Script ' + n + ' WHY over 15 words: ' + countWords(why));
     if (countWords(body) > 55) soft.push('Script ' + n + ' over 55 words: ' + countWords(body));
+    if (!countWords(body)) problems.push('Script ' + n + ' is empty');
+  }
+
+  for (const line of section(3).split('\n')) {
+    const item = line.match(/^\s*(\d)\.\s+(.*)$/);
+    if (item && countWords(item[2]) > 15) soft.push('Section 3 line ' + item[1] + ' over 15 words: ' + countWords(item[2]));
   }
 
   return { ok: problems.length === 0, problems, soft, output, sphereSegment, words };
@@ -105,7 +131,7 @@ function countWords(text) {
 
 function client() {
   if (!process.env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY is not set');
-  return new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, timeout: 120 * 1000 });
+  return new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, timeout: 110 * 1000, maxRetries: 1 });
 }
 
 async function callClaude(userMessage) {
@@ -132,11 +158,19 @@ async function callClaude(userMessage) {
 // Generates and validates, with one retry if the shape is wrong or a length limit is missed.
 // Throws if neither attempt has a valid shape, so nothing malformed ever reaches a prospect.
 // If both have a valid shape but miss a length limit, delivers the one with fewer misses.
-async function generate(answers, { call = callClaude } = {}) {
+// The whole job must finish inside Vercel's 300 s waitUntil budget, so the retry only
+// starts if the first attempt left enough time for a second one.
+const RETRY_CUTOFF_MS = 140 * 1000;
+async function generate(answers, { call = callClaude, now = Date.now } = {}) {
   const userMessage = buildUserMessage(answers);
+  const started = now();
   let last;
   let best;
   for (let attempt = 1; attempt <= 2; attempt++) {
+    if (attempt === 2 && now() - started > RETRY_CUTOFF_MS) {
+      console.error('generate: no time left for a retry');
+      break;
+    }
     const { text, model, usage } = await call(userMessage);
     const parsed = { ...parseOutput(text), model, usage, attempt, promptVersion: SYSTEM_PROMPT_VERSION };
     if (parsed.ok && parsed.soft.length === 0) return parsed;
@@ -149,7 +183,7 @@ async function generate(answers, { call = callClaude } = {}) {
     last = parsed;
   }
   if (best) return best;
-  throw new Error('output failed checks twice: ' + last.problems.join('; '));
+  throw new Error('output failed checks: ' + last.problems.join('; '));
 }
 
 module.exports = { QUESTIONS, buildUserMessage, parseOutput, generate, fixAcronyms, countWords, DEFAULT_MODEL };
