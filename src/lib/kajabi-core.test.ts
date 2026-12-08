@@ -1,0 +1,74 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { isLeapOffer, leapBuyerDate, parseKajabiPurchase, planLeapWrite, tokenOk } from "./kajabi-core.ts";
+
+test("offer Purchase webhook shape: buyer, offer and no time", () => {
+  const p = parseKajabiPurchase({
+    id: 991, offer: { id: 2149562833, title: "LEAP Membership" },
+    member: { id: 5, email: " Buyer@Example.com ", name: "Ann Buyer", first_name: "Ann", last_name: "Buyer" },
+  });
+  assert.deepEqual(p, {
+    purchaseId: "991", offerId: "2149562833", offerTitle: "LEAP Membership", email: "buyer@example.com",
+    firstName: "Ann", lastName: "Buyer", name: "Ann Buyer", purchasedAt: null,
+  });
+});
+
+test("Public API purchase event shape (Kajabi's sample), bare or under data", () => {
+  const resources = [
+    { id: "7", type: "purchases", attributes: { amount_in_cents: 9700, created_at: "2026-12-03T19:44:10.000Z" },
+      relationships: { customer: { data: { id: "3", type: "customers" } }, offer: { data: { id: "9", type: "offers" } }, products: { data: [] } } },
+    { id: "9", type: "offers", attributes: { title: "LEAP" } },
+    { id: "3", type: "customers", attributes: { name: "Jo Van Dyke", email: "JO@x.com" } },
+  ];
+  for (const body of [resources, { data: resources }]) {
+    const p = parseKajabiPurchase(body)!;
+    assert.equal(p.email, "jo@x.com");
+    assert.equal(p.offerId, "9");
+    assert.equal(p.offerTitle, "LEAP");
+    assert.equal(p.firstName, "Jo");
+    assert.equal(p.lastName, "Van Dyke");
+    assert.equal(p.purchasedAt?.toISOString(), "2026-12-03T19:44:10.000Z");
+  }
+});
+
+test("not a purchase, or no email: null", () => {
+  assert.equal(parseKajabiPurchase({ id: 1, offer: { title: "LEAP" }, member: { name: "x" } }), null);
+  assert.equal(parseKajabiPurchase([{ type: "contacts", attributes: { email: "a@b.c" } }]), null);
+  assert.equal(parseKajabiPurchase("nope"), null);
+  assert.equal(parseKajabiPurchase(null), null);
+});
+
+test("LEAP offer: configured ids win, else LEAP as a word in the title", () => {
+  assert.equal(isLeapOffer({ offerId: "1", offerTitle: "LEAP Membership" }, []), true);
+  assert.equal(isLeapOffer({ offerId: "1", offerTitle: "Leap - $97/mo" }, []), true);
+  assert.equal(isLeapOffer({ offerId: "1", offerTitle: "Leapfrog Course" }, []), false);
+  assert.equal(isLeapOffer({ offerId: "1", offerTitle: "Ignite" }, []), false);
+  assert.equal(isLeapOffer({ offerId: "2", offerTitle: "LEAP" }, ["1"]), false);
+  assert.equal(isLeapOffer({ offerId: "1", offerTitle: "Anything" }, ["1"]), true);
+});
+
+test("LEAP Buyer Date: the Zap's format, Pacific time", () => {
+  assert.equal(leapBuyerDate(new Date("2026-11-25T19:44:00Z")), "11/25/2026 11:44");   // PST
+  assert.equal(leapBuyerDate(new Date("2026-12-01T17:05:00Z")), "12/1/2026 09:05");
+  assert.equal(leapBuyerDate(new Date("2026-07-01T16:00:00Z")), "7/1/2026 09:00");     // PDT
+});
+
+test("plan: create, add only what is missing, never overwrite a first purchase date", () => {
+  const at = new Date("2026-12-03T19:44:00Z");
+  assert.deepEqual(planLeapWrite(null, "leap-buyer", at), { action: "create", tag: "leap-buyer", date: "12/3/2026 11:44" });
+  assert.deepEqual(planLeapWrite({ id: "c", tags: ["attended"], date: null }, "leap-buyer", at),
+    { action: "update", contactId: "c", addTag: "leap-buyer", setDate: "12/3/2026 11:44" });
+  assert.deepEqual(planLeapWrite({ id: "c", tags: ["Leap-Buyer"], date: "" }, "leap-buyer", at),
+    { action: "update", contactId: "c", addTag: null, setDate: "12/3/2026 11:44" });
+  assert.deepEqual(planLeapWrite({ id: "c", tags: [], date: "6/25/2026 11:46" }, "leap-buyer", at),
+    { action: "update", contactId: "c", addTag: "leap-buyer", setDate: null });
+  assert.deepEqual(planLeapWrite({ id: "c", tags: ["leap-buyer"], date: "6/25/2026 11:46" }, "leap-buyer", at), { action: "none", contactId: "c" });
+});
+
+test("token: exact match only", () => {
+  assert.equal(tokenOk("abc123", "abc123"), true);
+  assert.equal(tokenOk("abc123", "abc124"), false);
+  assert.equal(tokenOk("abc123", "abc1234"), false);
+  assert.equal(tokenOk(null, "abc"), false);
+  assert.equal(tokenOk("abc", null), false);
+});

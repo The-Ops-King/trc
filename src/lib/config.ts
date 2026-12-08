@@ -110,3 +110,13 @@ export const SALES_TRACKER = {
     [/leap/i, "leap"],
   ] as ReadonlyArray<readonly [RegExp, string]>,
 } as const;
+
+/**
+ * LEAP buyers in GHL (kajabi-core.ts, leap-buyers.ts): the tag and the contact field the Zap wrote until about 11/25, kept as they
+ * were so the GHL workflows and the engine that read them (e.g. "Apply Date from LEAP Purchase", TRC's dial cadence) see the same
+ * thing. The field is "LEAP Buyer Date" (contact.leap_buyer_date, text).
+ */
+export const LEAP_BUYERS = {
+  tag: "leap-buyer",
+  dateFieldId: "wBBJ6RihlgpQyz1ueKzI",
+} as const;

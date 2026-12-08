@@ -38,6 +38,12 @@ export const env = {
   },
   /** The Zoom "Webhook only" app's Secret Token: verifies Zoom's joined/left events (no Server-to-Server OAuth needed). */
   zoomWebhookSecret: () => read("ZOOM_WEBHOOK_SECRET_TOKEN"),
+  /** The secret path segment of the Kajabi purchase webhook (api/webhooks/kajabi/<token>): Kajabi does not sign its webhooks. */
+  kajabiWebhookToken: () => read("KAJABI_WEBHOOK_TOKEN"),
+  /** Kajabi offer ids that are LEAP, comma separated. Unset: any offer whose title says LEAP (kajabi-core.ts isLeapOffer). */
+  kajabiLeapOfferIds: () => (read("KAJABI_LEAP_OFFER_IDS") ?? "").split(",").map((s) => s.trim()).filter(Boolean),
+  /** LEAP_BUYERS=live writes Kajabi buyers to GHL; anything else is a dry run that only logs what it would write. */
+  leapBuyersLive: () => read("LEAP_BUYERS") === "live",
   slackWebhookUrl: () => read("SLACK_WEBHOOK_URL"),
   /** Where sync problems are posted (sync-health.ts); falls back to the daily report's webhook. */
   slackAlertWebhookUrl: () => read("SLACK_ALERT_WEBHOOK_URL") ?? read("SLACK_WEBHOOK_URL"),
