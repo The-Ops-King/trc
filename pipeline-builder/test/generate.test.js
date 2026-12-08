@@ -41,6 +41,10 @@ WHY: e
 
 SECTION 3 — Your Who-to-Text-First List
 1. past clients from 2021 — warmest
+2. b — b
+3. c — c
+4. d — d
+5. e — e
 
 SECTION 4 — Your Next Step
 These 5 scripts are the first move in the 11-5 Method. The full system — all 11 texts, the 5 follow-ups, and how to run it daily — gets taught live at Tiffany's next masterclass. Save your seat here: [webinar link]
@@ -59,7 +63,8 @@ test('parseOutput rejects markdown, missing scripts, missing segment', () => {
   assert.ok(parseOutput(GOOD.replace('SECTION 1', '**SECTION 1')).problems.includes('contains markdown'));
   assert.ok(parseOutput(GOOD.replace('Script 4\n', '')).problems.includes('missing Script 4'));
   assert.ok(parseOutput(GOOD.replace(/SPHERE SEGMENT:.*$/, '')).problems.includes('missing SPHERE SEGMENT line'));
-  assert.ok(parseOutput(GOOD.replace('[webinar link]', 'https://x.test')).problems.includes('missing [webinar link]'));
+  // A reworded or missing link in Section 4 is not a failure: Section 4 is always replaced.
+  assert.ok(parseOutput(GOOD.replace('[webinar link]', 'https://x.test')).output.endsWith('[webinar link]'));
 });
 
 test('buildUserMessage labels Q1-Q7 in order and marks blanks', () => {
@@ -335,4 +340,22 @@ test('GHL requests retry a timeout or 5xx, but not a 4xx', async (t) => {
   } finally {
     if (prevToken === undefined) delete process.env.GHL_TOKEN; else process.env.GHL_TOKEN = prevToken;
   }
+});
+
+test('parseOutput rejects stray text in Section 2 and 3, a sixth script, an empty script, and a short Section 3', () => {
+  const has = (t, msg) => parseOutput(t).problems.some((p) => p.startsWith(msg));
+  assert.ok(has(GOOD.replace('SECTION 2 — Your First 5 Video-Text Scripts\n', 'SECTION 2 — Your First 5 Video-Text Scripts\nHere you go:\n'), 'text before Script 1'));
+  assert.ok(has(GOOD.replace('5. e — e', '5. e — e\nNote: text them soon.'), 'Section 3 is not exactly 5 numbered lines'));
+  assert.ok(has(GOOD.replace('4. d — d\n', ''), 'Section 3 is not exactly 5 numbered lines'));
+  assert.ok(has(GOOD.replace('"e?"', '"e?"\n\nScript 6\nWHO: f\nWHY: f\n"f?"'), 'expected 5 scripts'));
+  assert.ok(has(GOOD.replace('"c?"', '""'), 'Script 3 is not exactly'));
+  assert.ok(has(GOOD.replace('WHO: d\n', 'WHO: d\n\n'), 'Script 4 is not exactly'));
+});
+
+test('generate keeps every call inside an absolute deadline', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  let clock = 1000;
+  const timeouts = [];
+  await assert.rejects(generate({}, { now: () => clock, deadline: 1000 + 100000, call: async (_m, { timeoutMs }) => { timeouts.push(timeoutMs); clock += timeoutMs; throw new Error('timeout'); } }));
+  assert.deepEqual(timeouts, [100000]);
 });

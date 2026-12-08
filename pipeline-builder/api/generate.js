@@ -23,15 +23,20 @@ const gen = require('../lib/generate');
 
 const OUTPUT_FIELDS = ['pb_ai_output', 'pb_sphere_segment', 'pb_view_link'];
 
-async function runJob(contact, { locationId, linkSecret, baseUrl, generate = gen.generate }) {
+// The function has 300 s (vercel.json maxDuration) from the moment the request arrived.
+// Claude must be done JOB_CLAUDE_DEADLINE_MS after that, which leaves room for the final
+// GHL write with its retries (about 17 s worst case).
+const JOB_CLAUDE_DEADLINE_MS = 260 * 1000;
+
+async function runJob(contact, { locationId, linkSecret, baseUrl, generate = gen.generate, requestStart = Date.now() }) {
   const contactId = contact.id;
-  const started = Date.now();
+  const started = requestStart;
   try {
     const answers = {};
     for (const [, key] of gen.QUESTIONS) {
       answers[key] = await ghl.readCustomField(contact, key, locationId);
     }
-    const result = await generate(answers);
+    const result = await generate(answers, { deadline: requestStart + JOB_CLAUDE_DEADLINE_MS });
     const token = signToken(contactId, linkSecret);
     const viewUrl = baseUrl + '/r/' + token;
     const goUrl = baseUrl + '/go/' + token;
@@ -51,6 +56,7 @@ async function runJob(contact, { locationId, linkSecret, baseUrl, generate = gen
 }
 
 async function handler(req, res, deps = {}) {
+  const requestStart = Date.now();
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
     return sendJson(res, 405, { error: 'method_not_allowed' });
@@ -81,7 +87,7 @@ async function handler(req, res, deps = {}) {
 
   let contact;
   try {
-    contact = await ghl.getContact(contactId);
+    contact = await ghl.getContact(contactId, ghl.FAST_RETRY);
   } catch (err) {
     console.error('generate: contact fetch failed:', err.message);
     return sendJson(res, 502, { error: 'ghl_unavailable' });
@@ -92,13 +98,13 @@ async function handler(req, res, deps = {}) {
   if (!contact.id) contact.id = contactId;
 
   try {
-    await ghl.setCustomFields(contactId, Object.fromEntries(OUTPUT_FIELDS.map((k) => [k, ''])));
+    await ghl.setCustomFields(contactId, Object.fromEntries(OUTPUT_FIELDS.map((k) => [k, ''])), ghl.FAST_RETRY);
   } catch (err) {
     console.error('generate: clearing old output failed:', err.message);
     return sendJson(res, 502, { error: 'ghl_unavailable' });
   }
 
-  const job = runJob(contact, { locationId, linkSecret, baseUrl, generate: deps.generate });
+  const job = runJob(contact, { locationId, linkSecret, baseUrl, generate: deps.generate, requestStart });
   (deps.waitUntil || waitUntil)(job);
   return sendJson(res, 202, { status: 'started' });
 }

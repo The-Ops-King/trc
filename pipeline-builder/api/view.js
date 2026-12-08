@@ -7,6 +7,7 @@
 const { verifyToken } = require('../lib/token');
 const { sendHtml, isLikelyBot, tokenFrom } = require('../lib/http');
 const { renderOutputPage, renderNotFound, renderUnavailable } = require('../lib/render');
+const background = require('../lib/background');
 const ghl = require('../lib/ghl');
 
 async function trackView(contact, locationId) {
@@ -50,7 +51,7 @@ module.exports = async function view(req, res) {
 
   let contact;
   try {
-    contact = await ghl.getContact(verified.contactId);
+    contact = await ghl.getContact(verified.contactId, ghl.FAST_RETRY);
   } catch (err) {
     console.error('view: contact fetch failed:', err.message);
     return sendHtml(res, 503, renderUnavailable());
@@ -62,19 +63,15 @@ module.exports = async function view(req, res) {
 
   let output = '';
   try {
-    output = await ghl.readCustomField(contact, 'pb_ai_output', locationId);
+    output = await ghl.readCustomField(contact, 'pb_ai_output', locationId, ghl.FAST_RETRY);
   } catch (err) {
     console.error('view: reading pb_ai_output failed:', err.message);
     return sendHtml(res, 503, renderUnavailable());
   }
 
-  // Tagging must never break the page.
+  // Tagging must never break or slow the page: it runs after the response.
   if (!isLikelyBot(req)) {
-    try {
-      await trackView(contact, locationId);
-    } catch (err) {
-      console.error('view: tracking error:', err && err.message);
-    }
+    background.run(trackView(contact, locationId).catch((err) => console.error('view: tracking error:', err && err.message)));
   }
 
   return sendHtml(res, 200, renderOutputPage({ firstName: contact.firstName, output, token }));

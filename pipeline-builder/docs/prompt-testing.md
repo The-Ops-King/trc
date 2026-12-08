@@ -533,7 +533,7 @@ These 5 scripts are the first move in the 11-5 Method. The full system — all 1
 SPHERE SEGMENT: past clients from the last 2-3 years
 ```
 
-## 7. Live runs after v2.1 (v2.2, v2.3, v2.4)
+## 7. Live runs after v2.1 (v2.2 to v2.6)
 
 All runs below went through the deployed app (`/api/generate` on the test Vercel project, model `claude-opus-5-5`, effort medium) on the PB Test contact, one set at a time. Each output was then checked by a separate reviewer against the answers, not just the format.
 
@@ -570,5 +570,14 @@ Result: all 6 delivered. A, C and D passed on attempt 1; B, E and F missed a Sec
 Changes from v2.4:
 - Prompt: a WHO is a group, never one person; keep their own amounts ("some" stays "some"); "exactly four lines, with nothing else between them".
 - Code: each script block must be exactly Script / WHO / WHY / one quoted line, or it's a shape failure (catches stray lines). Section 4 is always replaced with the fixed text. Sections must be in order. A failed call is retried, and a good first attempt is kept if the retry fails. Calls share a 240 s budget, 120 s per call, no SDK retries; the retry needs 60 s left.
+- GHL calls retry timeouts, 429 and 5xx (one GHL timeout failed Set C's webhook during this run).
+
+Result: all 6 delivered (34-126 s); every output inside every format and length limit; no blockers. All six ran on one test contact, so every saved view link shows the last run's output (a link is per contact, not per run). Remaining fact slips: A turned "80% from Realtors, mostly two agents" into "80% from two agents"; B's Script 5 WHY said people know the new job when the answers say nobody does; B's family script mentioned the cousin's refi (a client's loan told to others); small amount drift in D; C again implied the pop-by was this year. In code: the 240 s budget started after the GHL calls, so the worst case could pass 300 s; GHL retries could slow page loads and clicks; stray text outside script blocks and a short Section 3 still passed.
+
+### v2.6 (2026-12-08)
+
+Changes from v2.5:
+- Prompt: keep their numbers exactly and attached to what they described; never contradict an answer; never mention one client's loan to anyone else.
+- Code: Claude must finish within 260 s of the request arriving; GHL retries once where someone is waiting and twice in the background; tagging on /r/ and /go/ runs after the response; Section 2 must be exactly 5 four-line blocks with nothing else, Section 3 exactly 5 numbered lines; the word total is counted on what is delivered.
 
 Result: see below.

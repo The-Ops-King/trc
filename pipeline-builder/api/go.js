@@ -1,11 +1,13 @@
 'use strict';
 
 // GET /go/<token>  (rewritten to /api/go?token=<token> in vercel.json)
-// Verifies the token, tags the contact magnet-cta-clicked, then 302s to REGISTER_URL.
+// Verifies the token, 302s to REGISTER_URL at once, and tags the contact magnet-cta-clicked
+// in the background, so a slow GHL never holds up the click.
 
 const { verifyToken } = require('../lib/token');
 const { sendHtml, redirect, isLikelyBot, tokenFrom } = require('../lib/http');
 const { renderNotFound, renderUnavailable } = require('../lib/render');
+const background = require('../lib/background');
 const ghl = require('../lib/ghl');
 
 module.exports = async function go(req, res) {
@@ -19,11 +21,9 @@ module.exports = async function go(req, res) {
   }
 
   if (!isLikelyBot(req)) {
-    try {
-      await ghl.addTags(verified.contactId, ['magnet-cta-clicked']);
-    } catch (err) {
-      console.error('go: tagging failed:', err.message);
-    }
+    background.run(
+      ghl.addTags(verified.contactId, ['magnet-cta-clicked']).catch((err) => console.error('go: tagging failed:', err.message))
+    );
   }
 
   return redirect(res, target);

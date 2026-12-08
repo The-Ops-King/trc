@@ -19,6 +19,8 @@ function headers() {
 // add tags), so a timeout, 429 or 5xx is retried twice with a short backoff. One slow GHL
 // response must not cost a lead their scripts.
 const RETRY_DELAYS_MS = [500, 1500];
+// For calls someone is waiting on (the webhook's answer, a page load): one quick retry only.
+const FAST_RETRY = { delays: [300] };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function requestOnce(method, path, body) {
@@ -53,8 +55,8 @@ async function request(method, path, body, { delays = RETRY_DELAYS_MS } = {}) {
   }
 }
 
-async function getContact(contactId) {
-  const data = await request('GET', '/contacts/' + encodeURIComponent(contactId));
+async function getContact(contactId, opts) {
+  const data = await request('GET', '/contacts/' + encodeURIComponent(contactId), undefined, opts);
   return data && data.contact ? data.contact : null;
 }
 
@@ -62,10 +64,10 @@ async function addTags(contactId, tags) {
   return request('POST', '/contacts/' + encodeURIComponent(contactId) + '/tags', { tags });
 }
 
-async function setCustomFields(contactId, fields) {
+async function setCustomFields(contactId, fields, opts) {
   // fields: { key: value, ... } using the custom field key (without the "contact." prefix)
   const customFields = Object.entries(fields).map(([key, field_value]) => ({ key, field_value }));
-  return request('PUT', '/contacts/' + encodeURIComponent(contactId), { customFields });
+  return request('PUT', '/contacts/' + encodeURIComponent(contactId), { customFields }, opts);
 }
 
 // The GET contact response lists custom fields as { id, value } without the key,
@@ -77,12 +79,12 @@ function normalizeKey(k) {
   return String(k || '').replace(/^contact\./, '').trim();
 }
 
-async function getFieldIdMap(locationId) {
+async function getFieldIdMap(locationId, opts) {
   const now = Date.now();
   if (fieldCache.byKey && fieldCache.locationId === locationId && now - fieldCache.at < FIELD_CACHE_MS) {
     return fieldCache.byKey;
   }
-  const data = await request('GET', '/locations/' + encodeURIComponent(locationId) + '/customFields?model=contact');
+  const data = await request('GET', '/locations/' + encodeURIComponent(locationId) + '/customFields?model=contact', undefined, opts);
   const byKey = {};
   for (const f of (data && data.customFields) || []) {
     if (f && f.id && f.fieldKey) byKey[normalizeKey(f.fieldKey)] = f.id;
@@ -92,14 +94,14 @@ async function getFieldIdMap(locationId) {
 }
 
 // Read a custom field value from a contact by key. Handles both shapes GHL returns.
-async function readCustomField(contact, key, locationId) {
+async function readCustomField(contact, key, locationId, opts) {
   const list = Array.isArray(contact && contact.customFields) ? contact.customFields : [];
   const wanted = normalizeKey(key);
   for (const f of list) {
     const k = normalizeKey(f.key || f.fieldKey);
     if (k && k === wanted) return valueOf(f);
   }
-  const byKey = await getFieldIdMap(locationId);
+  const byKey = await getFieldIdMap(locationId, opts);
   const id = byKey[wanted];
   if (!id) return '';
   const hit = list.find((f) => f && f.id === id);
@@ -112,4 +114,4 @@ function valueOf(f) {
   return Array.isArray(v) ? v.join('\n') : String(v);
 }
 
-module.exports = { request, getContact, addTags, setCustomFields, readCustomField, _resetCache: () => { fieldCache = { at: 0, locationId: null, byKey: null }; } };
+module.exports = { FAST_RETRY, request, getContact, addTags, setCustomFields, readCustomField, _resetCache: () => { fieldCache = { at: 0, locationId: null, byKey: null }; } };

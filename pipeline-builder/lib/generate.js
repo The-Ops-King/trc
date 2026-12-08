@@ -72,7 +72,6 @@ function parseOutput(text) {
   for (let n = 1; n <= 5; n++) {
     if (!new RegExp('^Script ' + n + '\\s*$', 'm').test(clean)) problems.push('missing Script ' + n);
   }
-  if (!clean.includes('[webinar link]')) problems.push('missing [webinar link]');
   if (/\*\*|^#{1,6}\s/m.test(clean)) problems.push('contains markdown');
 
   const lines = clean.split('\n');
@@ -90,7 +89,7 @@ function parseOutput(text) {
   const s4 = output.indexOf(REQUIRED_HEADERS[3]);
   if (s4 >= 0) output = output.slice(0, s4) + REQUIRED_HEADERS[3] + '\n\n' + SECTION_4_TEXT;
   output = output.replace(/\n[ \t]*(?=\n)/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-  const words = countWords(clean);
+  const words = countWords(output) + countWords('SPHERE SEGMENT: ' + sphereSegment);
   if (words > 650) problems.push('too long: ' + words + ' words');
 
   // Length limits from the prompt. These are "soft": a miss triggers the retry, but if
@@ -113,12 +112,16 @@ function parseOutput(text) {
   // Each script block must be exactly four lines: "Script N", "WHO: ...", "WHY: ..." and the
   // quoted script on one line. Anything else (a stray note, a missing line, a script split
   // over lines) is a shape failure, because the block is shown to the prospect as written.
-  const blocks = section(2).split(/^(?=Script \d\s*$)/m).filter((b) => /^Script \d/.test(b));
+  const s2 = section(2);
+  const parts = s2.split(/^(?=Script \d\s*$)/m);
+  if (parts[0] && !/^Script \d/.test(parts[0]) && parts[0].trim()) problems.push('text before Script 1');
+  const blocks = parts.filter((b) => /^Script \d/.test(b));
+  if (blocks.length !== 5) problems.push('expected 5 scripts, got ' + blocks.length);
   for (const block of blocks) {
     const n = block.match(/^Script (\d)/)[1];
-    const lines = block.split('\n').map((l) => l.trim()).filter(Boolean);
+    const lines = block.trim().split('\n').map((l) => l.trim());
     const [, whoLine = '', whyLine = '', body = ''] = lines;
-    if (lines.length !== 4 || !/^WHO:/.test(whoLine) || !/^WHY:/.test(whyLine) || !/^["“].*["”]$/.test(body)) {
+    if (lines.length !== 4 || !/^WHO:/.test(whoLine) || !/^WHY:/.test(whyLine) || !/^["“].*["”]$/.test(body) || !countWords(body)) {
       problems.push('Script ' + n + ' is not exactly Script/WHO/WHY/quoted script');
       continue;
     }
@@ -129,10 +132,13 @@ function parseOutput(text) {
     if (countWords(body) > 55) soft.push('Script ' + n + ' over 55 words: ' + countWords(body));
   }
 
-  for (const line of section(3).split('\n')) {
-    const item = line.match(/^\s*(\d)\.\s+(.*)$/);
-    if (item && countWords(item[2]) > 15) soft.push('Section 3 line ' + item[1] + ' over 15 words: ' + countWords(item[2]));
-  }
+  // Section 3: exactly five numbered lines, 1-5 in order, and nothing else.
+  const s3 = section(3).split('\n').map((l) => l.trim()).filter(Boolean);
+  if (s3.length !== 5 || !s3.every((l, i) => l.startsWith(i + 1 + '. '))) problems.push('Section 3 is not exactly 5 numbered lines');
+  s3.forEach((line, i) => {
+    const words = countWords(line.replace(/^\d+\.\s*/, ''));
+    if (words > 15) soft.push('Section 3 line ' + (i + 1) + ' over 15 words: ' + words);
+  });
 
   return { ok: problems.length === 0, problems, soft, output, sphereSegment, words };
 }
@@ -171,23 +177,23 @@ async function callClaude(userMessage, { timeoutMs = 120 * 1000 } = {}) {
 
 // Generates and validates, with one retry if the shape is wrong, a length limit is missed,
 // or the call itself fails (timeout, overload, refusal).
-// Every call is bounded by what is left of BUDGET_MS, which keeps the whole job (plus the GHL
-// reads and the final write) inside Vercel's 300 s waitUntil limit. A retry only starts if at
-// least MIN_RETRY_MS is left.
+// Every call is bounded by the time left before `deadline` (absolute ms; api/generate.js sets
+// it from when the request arrived, so the GHL calls before and after fit inside Vercel's
+// 300 s limit). A retry only starts if at least MIN_RETRY_MS is left.
 // Returns the first attempt that passes everything; otherwise the attempt with a good shape and
 // the fewest length misses. Throws only if no attempt had a good shape, so nothing malformed
 // ever reaches a prospect.
 const BUDGET_MS = 240 * 1000;
 const PER_CALL_MS = 120 * 1000;
 const MIN_RETRY_MS = 60 * 1000;
-async function generate(answers, { call = callClaude, now = Date.now } = {}) {
+async function generate(answers, { call = callClaude, now = Date.now, deadline } = {}) {
   const userMessage = buildUserMessage(answers);
-  const started = now();
+  const end = deadline || now() + BUDGET_MS;
   let best;
   let lastError = 'no attempt ran';
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const left = BUDGET_MS - (now() - started);
-    if (attempt === 2 && left < MIN_RETRY_MS) {
+    const left = end - now();
+    if (left < MIN_RETRY_MS && (attempt === 2 || left <= 0)) {
       console.error('generate: no time left for a retry');
       break;
     }

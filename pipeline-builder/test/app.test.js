@@ -8,6 +8,15 @@ const assert = require('node:assert/strict');
 
 const { signToken, verifyToken, safeEqual } = require('../lib/token');
 const { formatOutput } = require('../lib/render');
+const background = require('../lib/background');
+
+// Collect background work (tagging after the response) so tests can wait for it.
+let pending = [];
+background.run = (p) => { pending.push(p); };
+async function settleBackground() {
+  const all = pending; pending = [];
+  await Promise.allSettled(all);
+}
 
 const SECRET = 'test-link-secret-not-real';
 
@@ -166,6 +175,7 @@ test('view: renders output, tags first view, sets pb_first_viewed_at', async () 
   const token = signToken('abc', SECRET);
   const res = fakeRes();
   await view(fakeReq({ query: { token } }), res);
+  await settleBackground();
   assert.equal(res.statusCode, 200);
   assert.ok(res.body.includes('Jo&lt;script&gt;'));
   assert.ok(!res.body.includes('SPHERE SEGMENT'));
@@ -193,6 +203,7 @@ test('view: returning visitor gets magnet-returned, Clarity when set, wrong loca
   const token = signToken('abc', SECRET);
   let res = fakeRes();
   await view(fakeReq({ query: { token } }), res);
+  await settleBackground();
   assert.equal(res.statusCode, 200);
   assert.ok(res.body.includes('clarity.ms/tag/'));
   assert.deepEqual(calls.find((c) => c.url.endsWith('/tags')).body, { tags: ['magnet-viewed', 'magnet-returned'] });
@@ -216,6 +227,7 @@ test('view: tagging failure does not break render', async () => {
   const view = require('../api/view');
   const res = fakeRes();
   await view(fakeReq({ query: { token: signToken('abc', SECRET) } }), res);
+  await settleBackground();
   console.error = origErr;
   assert.equal(res.statusCode, 200);
   assert.ok(res.body.includes('Hello'));
@@ -234,5 +246,6 @@ test('go: bad token 404; good token tags and 302s', async () => {
   await go(fakeReq({ query: { token: signToken('abc', SECRET) } }), res);
   assert.equal(res.statusCode, 302);
   assert.equal(res.headers.location, 'https://register.example.test/live');
+  await settleBackground();
   assert.deepEqual(calls[0].body, { tags: ['magnet-cta-clicked'] });
 });
