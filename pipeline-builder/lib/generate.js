@@ -45,6 +45,10 @@ function fixAcronyms(text) {
   return ACRONYMS.reduce((t, a) => t.replace(new RegExp(`\\b${a}(s?)\\b`, 'gi'), (m, s) => a + s.toLowerCase()), text);
 }
 
+// Section 4 is fixed copy (the call to action). The model is told to output it exactly;
+// the parser puts the canonical text back regardless, so a reworded CTA can never ship.
+const SECTION_4_TEXT = "These 5 scripts are the first move in the 11-5 Method. The full system — all 11 texts, the 5 follow-ups, and how to run it daily — gets taught live at Tiffany's next masterclass. Save your seat here: [webinar link]";
+
 const REQUIRED_HEADERS = [
   'SECTION 1 — Your Pipeline Read',
   'SECTION 2 — Your First 5 Video-Text Scripts',
@@ -63,6 +67,8 @@ function parseOutput(text) {
   for (const h of REQUIRED_HEADERS) {
     if (!clean.includes(h)) problems.push('missing header: ' + h);
   }
+  const at = REQUIRED_HEADERS.map((h) => clean.indexOf(h));
+  if (at.every((i) => i >= 0) && !at.every((i, k) => k === 0 || i > at[k - 1])) problems.push('sections out of order');
   for (let n = 1; n <= 5; n++) {
     if (!new RegExp('^Script ' + n + '\\s*$', 'm').test(clean)) problems.push('missing Script ' + n);
   }
@@ -81,7 +87,9 @@ function parseOutput(text) {
 
   let output = kept.join('\n');
   for (const h of REQUIRED_HEADERS) output = output.replace(new RegExp('^(' + h + ')[ \\t]*\\n+', 'm'), '$1\n\n');
-  output = output.replace(/\n{3,}/g, '\n\n').trim();
+  const s4 = output.indexOf(REQUIRED_HEADERS[3]);
+  if (s4 >= 0) output = output.slice(0, s4) + REQUIRED_HEADERS[3] + '\n\n' + SECTION_4_TEXT;
+  output = output.replace(/\n[ \t]*(?=\n)/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   const words = countWords(clean);
   if (words > 650) problems.push('too long: ' + words + ' words');
 
@@ -102,18 +110,23 @@ function parseOutput(text) {
   const s1 = countWords(section(1));
   if (s1 > 65) soft.push('Section 1 over 65 words: ' + s1);
 
-  // Each script block runs from its "Script N" line to the next one (or the end of Section 2),
-  // so a script split over several lines is counted whole.
+  // Each script block must be exactly four lines: "Script N", "WHO: ...", "WHY: ..." and the
+  // quoted script on one line. Anything else (a stray note, a missing line, a script split
+  // over lines) is a shape failure, because the block is shown to the prospect as written.
   const blocks = section(2).split(/^(?=Script \d\s*$)/m).filter((b) => /^Script \d/.test(b));
   for (const block of blocks) {
     const n = block.match(/^Script (\d)/)[1];
-    const who = (block.match(/^WHO:(.*)$/m) || [, ''])[1];
-    const why = (block.match(/^WHY:(.*)$/m) || [, ''])[1];
-    const body = block.split('\n').filter((l) => l.trim() && !/^(Script \d|WHO:|WHY:)/.test(l.trim())).join(' ');
+    const lines = block.split('\n').map((l) => l.trim()).filter(Boolean);
+    const [, whoLine = '', whyLine = '', body = ''] = lines;
+    if (lines.length !== 4 || !/^WHO:/.test(whoLine) || !/^WHY:/.test(whyLine) || !/^["“].*["”]$/.test(body)) {
+      problems.push('Script ' + n + ' is not exactly Script/WHO/WHY/quoted script');
+      continue;
+    }
+    const who = whoLine.slice(4);
+    const why = whyLine.slice(4);
     if (countWords(who) > 10) soft.push('Script ' + n + ' WHO over 10 words: ' + countWords(who));
     if (countWords(why) > 15) soft.push('Script ' + n + ' WHY over 15 words: ' + countWords(why));
     if (countWords(body) > 55) soft.push('Script ' + n + ' over 55 words: ' + countWords(body));
-    if (!countWords(body)) problems.push('Script ' + n + ' is empty');
   }
 
   for (const line of section(3).split('\n')) {
@@ -131,10 +144,11 @@ function countWords(text) {
 
 function client() {
   if (!process.env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY is not set');
-  return new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, timeout: 110 * 1000, maxRetries: 1 });
+  // No SDK-level retries: generate() owns retries, so it can keep every call inside the time budget.
+  return new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, maxRetries: 0 });
 }
 
-async function callClaude(userMessage) {
+async function callClaude(userMessage, { timeoutMs = 120 * 1000 } = {}) {
   const model = process.env.PB_MODEL || DEFAULT_MODEL;
   const effort = EFFORTS.has(process.env.PB_EFFORT) ? process.env.PB_EFFORT : 'medium';
   const response = await client().beta.messages.create({
@@ -145,7 +159,7 @@ async function callClaude(userMessage) {
     output_config: { effort },
     system: SYSTEM_PROMPT,
     messages: [{ role: 'user', content: userMessage }],
-  });
+  }, { timeout: timeoutMs });
   if (response.stop_reason === 'refusal') {
     const cat = response.stop_details && response.stop_details.category;
     throw new Error('Claude declined the request' + (cat ? ' (' + cat + ')' : ''));
@@ -155,35 +169,49 @@ async function callClaude(userMessage) {
   return { text, model: response.model, usage: response.usage };
 }
 
-// Generates and validates, with one retry if the shape is wrong or a length limit is missed.
-// Throws if neither attempt has a valid shape, so nothing malformed ever reaches a prospect.
-// If both have a valid shape but miss a length limit, delivers the one with fewer misses.
-// The whole job must finish inside Vercel's 300 s waitUntil budget, so the retry only
-// starts if the first attempt left enough time for a second one.
-const RETRY_CUTOFF_MS = 140 * 1000;
+// Generates and validates, with one retry if the shape is wrong, a length limit is missed,
+// or the call itself fails (timeout, overload, refusal).
+// Every call is bounded by what is left of BUDGET_MS, which keeps the whole job (plus the GHL
+// reads and the final write) inside Vercel's 300 s waitUntil limit. A retry only starts if at
+// least MIN_RETRY_MS is left.
+// Returns the first attempt that passes everything; otherwise the attempt with a good shape and
+// the fewest length misses. Throws only if no attempt had a good shape, so nothing malformed
+// ever reaches a prospect.
+const BUDGET_MS = 240 * 1000;
+const PER_CALL_MS = 120 * 1000;
+const MIN_RETRY_MS = 60 * 1000;
 async function generate(answers, { call = callClaude, now = Date.now } = {}) {
   const userMessage = buildUserMessage(answers);
   const started = now();
-  let last;
   let best;
+  let lastError = 'no attempt ran';
   for (let attempt = 1; attempt <= 2; attempt++) {
-    if (attempt === 2 && now() - started > RETRY_CUTOFF_MS) {
+    const left = BUDGET_MS - (now() - started);
+    if (attempt === 2 && left < MIN_RETRY_MS) {
       console.error('generate: no time left for a retry');
       break;
     }
-    const { text, model, usage } = await call(userMessage);
+    let reply;
+    try {
+      reply = await call(userMessage, { timeoutMs: Math.min(PER_CALL_MS, left) });
+    } catch (err) {
+      lastError = 'attempt ' + attempt + ' call failed: ' + (err && err.message);
+      console.error('generate: ' + lastError);
+      continue;
+    }
+    const { text, model, usage } = reply;
     const parsed = { ...parseOutput(text), model, usage, attempt, promptVersion: SYSTEM_PROMPT_VERSION };
     if (parsed.ok && parsed.soft.length === 0) return parsed;
     if (parsed.ok) {
       console.warn('generate: attempt ' + attempt + ' missed length limits: ' + parsed.soft.join('; '));
       if (!best || parsed.soft.length < best.soft.length) best = parsed;
     } else {
-      console.error('generate: attempt ' + attempt + ' failed checks: ' + parsed.problems.join('; '));
+      lastError = 'attempt ' + attempt + ' failed checks: ' + parsed.problems.join('; ');
+      console.error('generate: ' + lastError);
     }
-    last = parsed;
   }
   if (best) return best;
-  throw new Error('output failed checks: ' + last.problems.join('; '));
+  throw new Error(lastError);
 }
 
-module.exports = { QUESTIONS, buildUserMessage, parseOutput, generate, fixAcronyms, countWords, DEFAULT_MODEL };
+module.exports = { SECTION_4_TEXT, QUESTIONS, buildUserMessage, parseOutput, generate, fixAcronyms, countWords, DEFAULT_MODEL };

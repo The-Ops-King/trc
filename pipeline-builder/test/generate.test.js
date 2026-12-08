@@ -253,17 +253,21 @@ test('generate skips the retry when the first attempt used up the time budget', 
   const long = GOOD.replace('"b?"', '"' + Array(60).fill('w').join(' ') + '?"');
   let clock = 0;
   let calls = 0;
-  const r = await generate({}, { now: () => clock, call: async () => { calls++; clock += 150000; return { text: long, model: 'm' }; } });
+  const r = await generate({}, { now: () => clock, call: async () => { calls++; clock += 200000; return { text: long, model: 'm' }; } });
   assert.equal(calls, 1);
   assert.equal(r.soft.length, 1);
   clock = 0; calls = 0;
-  await assert.rejects(generate({}, { now: () => clock, call: async () => { calls++; clock += 150000; return { text: 'junk', model: 'm' }; } }));
+  await assert.rejects(generate({}, { now: () => clock, call: async () => { calls++; clock += 200000; return { text: 'junk', model: 'm' }; } }));
   assert.equal(calls, 1);
 });
 
-test('parseOutput counts multi-line scripts whole, checks Section 1 and Section 3, and evens header spacing', () => {
+test('parseOutput rejects script blocks that are not exactly four lines, checks Section 1 and Section 3, evens header spacing', () => {
   const split = GOOD.replace('"b?"', '"' + Array(30).fill('w').join(' ') + '\n' + Array(30).fill('w').join(' ') + '?"');
-  assert.ok(parseOutput(split).soft.some((x) => x.startsWith('Script 2 over 55 words: 60')));
+  assert.ok(parseOutput(split).problems.includes('Script 2 is not exactly Script/WHO/WHY/quoted script'));
+  const stray = GOOD.replace('WHO: b\n', 'WHO: b\nWHO note removed\n');
+  assert.ok(parseOutput(stray).problems.includes('Script 2 is not exactly Script/WHO/WHY/quoted script'));
+  const noWhy = GOOD.replace('WHY: c\n', '');
+  assert.equal(parseOutput(noWhy).ok, false);
   const s1 = GOOD.replace('You closed 6 loans.', Array(70).fill('w').join(' '));
   assert.ok(parseOutput(s1).soft.some((x) => x.startsWith('Section 1 over 65 words')));
   const s3 = GOOD.replace('1. past clients from 2021 — warmest', '1. ' + Array(16).fill('w').join(' '));
@@ -276,4 +280,35 @@ test('parseOutput counts multi-line scripts whole, checks Section 1 and Section 
 test('countWords counts bracket placeholders as words and skips a lone dash', () => {
   const { countWords } = require('../lib/generate');
   assert.equal(countWords('Hey [first name], quick one — ok?'), 6);
+});
+
+test('parseOutput puts back the canonical Section 4 text and flags sections out of order', () => {
+  const { SECTION_4_TEXT } = require('../lib/generate');
+  const reworded = GOOD.replace("gets taught live at Tiffany's next masterclass", 'is taught at the next class');
+  const p = parseOutput(reworded);
+  assert.equal(p.ok, true);
+  assert.ok(p.output.endsWith('SECTION 4 — Your Next Step\n\n' + SECTION_4_TEXT), p.output.slice(-300));
+  const swapped = GOOD.replace('SECTION 1 — Your Pipeline Read', 'TMP').replace('SECTION 3 — Your Who-to-Text-First List', 'SECTION 1 — Your Pipeline Read').replace('TMP', 'SECTION 3 — Your Who-to-Text-First List');
+  assert.ok(parseOutput(swapped).problems.includes('sections out of order'));
+});
+
+test('generate keeps a good first attempt when the retry call fails, and bounds each call by the time left', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  const long = GOOD.replace('"b?"', '"' + Array(60).fill('w').join(' ') + '?"');
+  let clock = 0;
+  const timeouts = [];
+  let calls = 0;
+  const r = await generate({}, { now: () => clock, call: async (_m, { timeoutMs }) => {
+    calls++; timeouts.push(timeoutMs);
+    if (calls === 1) { clock += 150000; return { text: long, model: 'm' }; }
+    throw new Error('overloaded');
+  } });
+  assert.equal(r.attempt, 1);
+  assert.equal(r.soft.length, 1);
+  assert.deepEqual(timeouts, [120000, 90000]);
+  // A failed first call still gets the retry.
+  calls = 0; clock = 0;
+  const r2 = await generate({}, { now: () => clock, call: async () => { calls++; if (calls === 1) throw new Error('timeout'); return { text: GOOD, model: 'm' }; } });
+  assert.equal(r2.attempt, 2);
 });

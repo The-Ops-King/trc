@@ -532,3 +532,43 @@ These 5 scripts are the first move in the 11-5 Method. The full system — all 1
 
 SPHERE SEGMENT: past clients from the last 2-3 years
 ```
+
+## 7. Live runs after v2.1 (v2.2, v2.3, v2.4)
+
+All runs below went through the deployed app (`/api/generate` on the test Vercel project, model `claude-opus-5-5`, effort medium) on the PB Test contact, one set at a time. Each output was then checked by a separate reviewer against the answers, not just the format.
+
+### v2.2 (2026-12-08)
+
+Changes from v2.1:
+- The user message starts with today's date, so the model can do time math (v2.1 told Set B "two months licensed" when the answers said August). Anything it can't work out goes in a bracket.
+- The SPHERE SEGMENT line keeps acronyms and place names capitalized (v2.1 gave "usda"); the parser also restores USDA, VA, FHA, DSCR, HELOC, HOA, CPA.
+
+Result: format passed 6 of 6, but only E passed every check. The model invented facts about the loan officer's own book: D said a past client "sent me [referral's name]" and "since we closed your VA loan" when the answers only said the market has VA buyers; D also promised "a short guide". B claimed "lots of people moving from California ask me". C assumed rental-property past clients. A WHO ran to 11 words, F Script 1 to 56, and D to 578 words in total.
+
+### v2.3 (2026-12-08)
+
+Changes from v2.2:
+- New FACTS block: every claim about the loan officer, their clients, leads or history must come from the answers; market facts (Q6) are not facts about their book. Lists the specific invention types (referrals, pre-approvals, loan types, ownership length, where clients live, what people ask them, guides, narrower price bands, unsupported superlatives, leads met once).
+- Section 3 line limit is counted without the number.
+- The model is told to count WHO, script and total before answering.
+- Code: WHO/WHY/script/total limits checked after each reply. A miss triggers the retry; if both attempts have a good shape but miss a limit, the one with fewer misses is sent.
+- Today's date is US Eastern, not UTC.
+
+Result: all 6 passed on the first attempt, inside every length limit except F's Section 3 lines (16 words, not yet checked in code). Invented details dropped sharply but did not disappear: B "focused on first-time buyers" (market fact, not theirs), D and E "I'm in mortgages now" (both established loan officers), C treated Halloween pop-bys as recent, F wrote to investor contacts who may have been cold-called, and F said USDA "requires no down payment" without "if you qualify".
+
+### v2.4 (2026-12-08)
+
+Changes from v2.3:
+- FACTS block also rules out: calling the loan officer new or naming a focus they didn't state, calling a past effort recent, claims about how a group feels about them, "a tip I always give", and contacts they only cold-called.
+- Zero or low down payment mentions (USDA, VA, FHA) need "if you qualify" or similar.
+- Code: Section 1 (65) and Section 3 line (15) limits checked too; one blank line after every section header; a time cutoff on the retry.
+
+Result: all 6 delivered. A, C and D passed on attempt 1; B, E and F missed a Section 3 line by one word on attempt 1 and were clean on attempt 2 (70-104 s end to end). The v2.3 inventions were gone. The review found: a stray "WHO note removed" line inside Set B's Script 2 that the parser let through and that would have reached the prospect; a single person (B's cousin) used as a segment; D inflating "some retirees" to "lots"; F's last USDA mention without "if you qualify". In code: a failed retry call threw away a good first attempt, the 140 s cutoff plus SDK retries could still pass 300 s, and Section 4 wasn't checked.
+
+### v2.5 (2026-12-08)
+
+Changes from v2.4:
+- Prompt: a WHO is a group, never one person; keep their own amounts ("some" stays "some"); "exactly four lines, with nothing else between them".
+- Code: each script block must be exactly Script / WHO / WHY / one quoted line, or it's a shape failure (catches stray lines). Section 4 is always replaced with the fixed text. Sections must be in order. A failed call is retried, and a good first attempt is kept if the retry fails. Calls share a 240 s budget, 120 s per call, no SDK retries; the retry needs 60 s left.
+
+Result: see below.
