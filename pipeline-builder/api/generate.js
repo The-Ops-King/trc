@@ -13,7 +13,7 @@
 //    pb_view_link being filled is the signal the workflow waits for before it sends anything.
 //    If generation fails, nothing is written and the workflow's wait times out to its alert branch.
 
-const { waitUntil } = require('@vercel/functions');
+const background = require('../lib/background');
 const { signToken, isValidContactId } = require('../lib/token');
 const { checkWebhookSecret } = require('../lib/auth');
 const { sendJson } = require('../lib/http');
@@ -105,7 +105,7 @@ async function handler(req, res, deps = {}) {
   }
 
   const job = runJob(contact, { locationId, linkSecret, baseUrl, generate: deps.generate, requestStart });
-  (deps.waitUntil || waitUntil)(job);
+  (deps.waitUntil || background.run)(job);
   return sendJson(res, 202, { status: 'started' });
 }
 

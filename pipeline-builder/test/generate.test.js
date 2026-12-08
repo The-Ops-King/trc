@@ -314,7 +314,7 @@ test('generate keeps a good first attempt when the retry call fails, and bounds 
   assert.deepEqual(timeouts, [120000, 90000]);
   // A failed first call still gets the retry.
   calls = 0; clock = 0;
-  const r2 = await generate({}, { now: () => clock, call: async () => { calls++; if (calls === 1) throw new Error('timeout'); return { text: GOOD, model: 'm' }; } });
+  const r2 = await generate({}, { now: () => clock, call: async () => { calls++; if (calls === 1) throw new Error('timeout'); return { text: GOOD, model: 'm' }; }, retryDelayMs: 0 });
   assert.equal(r2.attempt, 2);
 });
 
@@ -358,4 +358,12 @@ test('generate keeps every call inside an absolute deadline', async (t) => {
   const timeouts = [];
   await assert.rejects(generate({}, { now: () => clock, deadline: 1000 + 100000, call: async (_m, { timeoutMs }) => { timeouts.push(timeoutMs); clock += timeoutMs; throw new Error('timeout'); } }));
   assert.deepEqual(timeouts, [100000]);
+});
+
+test('parseOutput drops a preamble before SECTION 1 and rejects scripts out of order', () => {
+  const p = parseOutput('Here is your plan:\n\n' + GOOD);
+  assert.equal(p.ok, true);
+  assert.ok(p.output.startsWith('SECTION 1'));
+  const swapped = GOOD.replace('Script 4\n', 'Script X\n').replace('Script 5\n', 'Script 4\n').replace('Script X\n', 'Script 5\n');
+  assert.ok(parseOutput(swapped).problems.includes('scripts out of order'));
 });

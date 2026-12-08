@@ -578,6 +578,8 @@ Result: all 6 delivered (34-126 s); every output inside every format and length 
 
 Changes from v2.5:
 - Prompt: keep their numbers exactly and attached to what they described; never contradict an answer; never mention one client's loan to anyone else.
-- Code: Claude must finish within 260 s of the request arriving; GHL retries once where someone is waiting and twice in the background; tagging on /r/ and /go/ runs after the response; Section 2 must be exactly 5 four-line blocks with nothing else, Section 3 exactly 5 numbered lines; the word total is counted on what is delivered.
+- Code: Claude must finish within 260 s of the request arriving; GHL retries once where someone is waiting and twice in the background; tagging on /r/ and /go/ runs after the response; Section 2 must be exactly 5 four-line blocks with nothing else, Section 3 exactly 5 numbered lines.
 
-Result: see below.
+Result: all 6 delivered (41-127 s), every shape check passed, Section 4 exact, every WHO a group matching its rank, every zero/low-down mention hedged, and all v2.5 fact slips gone (A's 80% now "from Realtors, mostly two agents"; no client's loan mentioned to others; nothing contradicts an answer). D and F each sent an attempt slightly over a soft limit after the retry (D Section 1 68 words; F Section 1 66 and one Section 3 line 16), as designed. Remaining nits a reviewer flagged: "about"/"maybe" dropped from a couple of numbers, a few mild inferences in F about investors, and two escrow tips that assume an escrow account. Not changed further: none is a false statement about the loan officer.
+
+After this run, code only: a preamble before SECTION 1 is dropped, scripts must be numbered 1-5 in order, and a failed Claude call waits 2 s before the retry.

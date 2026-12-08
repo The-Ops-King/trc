@@ -62,7 +62,14 @@ const REQUIRED_HEADERS = [
 // after each section header, so every output is laid out the same way.
 function parseOutput(text) {
   const problems = [];
-  const clean = String(text || '').replace(/\r\n?/g, '\n').trim();
+  // Anything the model writes before the first header (a preamble like "Here is your plan:")
+  // is dropped: the delivered text always starts at SECTION 1.
+  // Only plain text is dropped: a preamble with a header or markdown in it is left in place so
+  // the order and markdown checks below still see it.
+  let clean = String(text || '').replace(/\r\n?/g, '\n').trim();
+  const firstHeader = clean.indexOf(REQUIRED_HEADERS[0]);
+  const preamble = firstHeader > 0 ? clean.slice(0, firstHeader) : '';
+  if (preamble && !/SECTION|\*|#/.test(preamble)) clean = clean.slice(firstHeader);
 
   for (const h of REQUIRED_HEADERS) {
     if (!clean.includes(h)) problems.push('missing header: ' + h);
@@ -117,6 +124,7 @@ function parseOutput(text) {
   if (parts[0] && !/^Script \d/.test(parts[0]) && parts[0].trim()) problems.push('text before Script 1');
   const blocks = parts.filter((b) => /^Script \d/.test(b));
   if (blocks.length !== 5) problems.push('expected 5 scripts, got ' + blocks.length);
+  else if (blocks.some((b, i) => !b.startsWith('Script ' + (i + 1)))) problems.push('scripts out of order');
   for (const block of blocks) {
     const n = block.match(/^Script (\d)/)[1];
     const lines = block.trim().split('\n').map((l) => l.trim());
@@ -186,7 +194,7 @@ async function callClaude(userMessage, { timeoutMs = 120 * 1000 } = {}) {
 const BUDGET_MS = 240 * 1000;
 const PER_CALL_MS = 120 * 1000;
 const MIN_RETRY_MS = 60 * 1000;
-async function generate(answers, { call = callClaude, now = Date.now, deadline } = {}) {
+async function generate(answers, { call = callClaude, now = Date.now, deadline, retryDelayMs = 2000 } = {}) {
   const userMessage = buildUserMessage(answers);
   const end = deadline || now() + BUDGET_MS;
   let best;
@@ -203,6 +211,7 @@ async function generate(answers, { call = callClaude, now = Date.now, deadline }
     } catch (err) {
       lastError = 'attempt ' + attempt + ' call failed: ' + (err && err.message);
       console.error('generate: ' + lastError);
+      if (attempt === 1) await new Promise((r) => setTimeout(r, retryDelayMs));
       continue;
     }
     const { text, model, usage } = reply;
