@@ -157,8 +157,10 @@ export async function reconcileSetterTags(sql: postgres.Sql, creds: ghl.GhlCreds
   }
   // the session a pre-webinar lead signed up for, on the contact before the tag (the engine's Setter cadence calls the morning of it)
   const sessionWrites: NonNullable<SetterTagPlan["sessionWrites"]> = [];
+  const nowS = new Date();
   for (const e of data.episodes) {
-    if (e.segment !== "pre_webinar" || !e.contactId || !want.get(e.contactId)?.has(SEGMENT_TAG.pre_webinar)) continue;
+    // only the window open now: someone registered for two sessions has two pre-webinar windows, and the later one's turn comes
+    if (e.segment !== "pre_webinar" || !e.contactId || !want.get(e.contactId)?.has(SEGMENT_TAG.pre_webinar) || e.enteredAt > nowS || nowS >= e.endsAt) continue;
     const value = e.sessionAt.toISOString();
     if (data.inputs.fields.get(e.contactId)?.setterSessionAt !== value) sessionWrites.push({ contactId: e.contactId, value });
   }
@@ -197,9 +199,10 @@ export async function reconcileSetterTags(sql: postgres.Sql, creds: ghl.GhlCreds
     ...(opts.scriptsLive ? scriptAdds : []).map((w) => ({ ...w, add: true }))];
   let workDone = 0;
   for (const w of work) {
-    if (out()) break;
+    const withSession = w.add && w.tag === SEGMENT_TAG.pre_webinar && sessionOf.has(w.contactId);
+    if (out() || (withSession && done + 2 > cap)) break;
     workDone++;
-    if (w.add && w.tag === SEGMENT_TAG.pre_webinar && sessionOf.has(w.contactId)) {
+    if (withSession) {
       await writeSession(w.contactId, sessionOf.get(w.contactId)!);
       sessionOf.delete(w.contactId);
     }

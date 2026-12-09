@@ -312,7 +312,7 @@ export default async function Setter({ searchParams }: { searchParams: Promise<{
           <p className="muted small">GHL pipeline: {pipeLine}</p>
         </Section>
 
-        <Section title="By script version" intro={`Every lead since ${shortDay(laYmd(SETTER_FROM))}, by the script version they were worked with. Each window counts under the version that was current when it opened: the contact gets a script-<segment>-<version> tag then, and keeps it. To start a new script, change the version in GHL: Settings › Custom Values › "${SCRIPT_VALUE.no_show}" (and the other two). "Not tagged": windows that opened before script tags started.`}>
+        <Section title="By script version" intro={`Every lead since ${shortDay(laYmd(SETTER_FROM))}, by the script version they were worked with. Each window counts under the version that was current when it opened: the contact gets a script-<segment>-<version> tag then, and keeps it. To start a new script, change the version in GHL: Settings › Custom Values › "${SCRIPT_VALUE.no_show}" (and the other two). Name versions so they count up (v1, v2, v3) and never reuse an old one: the tab orders a lead's versions by name. "Not tagged": windows that opened before script tags started.`}>
           <div className="table-wrap">
             <table>
               <thead><tr><th>Segment</th><th>Script</th><th>Leads</th><th>Contacted</th><th>Combined response</th><th>Responders who booked</th><th>Booked</th></tr></thead>

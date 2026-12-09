@@ -83,6 +83,8 @@ export function desiredCards(eps: ReadonlyArray<Episode>, ctx: Ctx): Map<string,
     }
     // the latest window decides whether the card is closed; while nobody has worked it yet, the last worked window still does (a
     // lost card isn't reopened by a new registration until the team works that window)
+    const lastWorked = [...worked].reverse().find((w) => w.t.firstTouch)!;
+    // Last Outcome is one field on the contact: it speaks for the most recent window the team worked (Daniel sets it on each call)
     const lostWhy = (w: (typeof worked)[number]): string | null => {
       const b = w.e.booking ?? null;
       const over = ctx.now >= w.e.endsAt;
@@ -92,11 +94,10 @@ export function desiredCards(eps: ReadonlyArray<Episode>, ctx: Ctx): Map<string,
       if (b) return b.showed === false && post && over ? "booked call didn't happen and the window is over" : null;
       const ft = w.t.firstTouch;
       if (ft && ctx.messages.some((m) => m.contactId === contactId && m.optOut && m.at >= ft && m.at < w.e.endsAt)) return "texted STOP";
-      if (w === latest && isLostOutcome(ctx.fields.get(contactId)?.lastOutcome ?? null)) return `Last Outcome: ${ctx.fields.get(contactId)?.lastOutcome}`;
+      if (w === lastWorked && isLostOutcome(ctx.fields.get(contactId)?.lastOutcome ?? null)) return `Last Outcome: ${ctx.fields.get(contactId)?.lastOutcome}`;
       if (post && over) return `day ${Math.round((+w.e.endsAt - +w.e.enteredAt) / DAY)} passed with no booking`;
       return null;
     };
-    const lastWorked = [...worked].reverse().find((w) => w.t.firstTouch)!;
     const why = lostWhy(latest) ?? (latest.t.firstTouch ? null : lostWhy(lastWorked));
     if (why) { out.set(contactId, { ...base, stage: "lost", status: "lost", value: 0, why }); continue; }
     // open: the furthest stage any window reached. Showed counts from any window; Booked only for the latest window's call (lost
