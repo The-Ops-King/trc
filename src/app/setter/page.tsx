@@ -139,7 +139,8 @@ export default async function Setter({ searchParams }: { searchParams: Promise<{
   }
   const last = steps[0]?.detail ?? {};
   const stepErrors = (["ghl_messages", "setter_fields", "setter_tags", "setter_pipeline"] as const).filter((k) => last[k] && !last[k]!.ok).map((k) => `${k}: ${last[k]!.error ?? "failed"}`);
-  const tagPlan = last.setter_tags?.detail as { mode?: string; aborted?: string; toAdd?: number; toRemove?: number; added?: number; removed?: number; left?: number; failed?: number } | undefined;
+  const tagPlan = last.setter_tags?.detail as { mode?: string; aborted?: string; toAdd?: number; toRemove?: number; added?: number; removed?: number; left?: number; failed?: number;
+    scriptAdds?: number; sessionWrites?: number; scriptsMode?: string; sessionMode?: string; scripts?: Record<string, string> } | undefined;
 
   const ctx = { now, messages: data.messages, team: data.team, fields: data.inputs.fields, credited: data.credited,
     showedFor: (e: { contactId: string | null; email: string | null; sessionAt: Date }) => attendance(e, e.sessionAt, data.inputs) === "attended" };
@@ -194,6 +195,11 @@ export default async function Setter({ searchParams }: { searchParams: Promise<{
     : tagPlan.aborted ? `not run (${tagPlan.aborted})`
     : tagPlan.mode === "live" ? `live. Last run added ${tagPlan.added ?? 0} and removed ${tagPlan.removed ?? 0}${tagPlan.left ? `; ${tagPlan.left} more next run` : ""}${tagPlan.failed ? `; ${tagPlan.failed} failed` : ""}.`
     : `dry run (nothing written to GHL). It would add ${tagPlan.toAdd ?? 0} and remove ${tagPlan.toRemove ?? 0}.`;
+  // script tags (SETTER_SCRIPTS) and the webinar time for the morning-of call (SETTER_SESSION): each its own switch
+  const scriptLine = !tagPlan || tagPlan.aborted || tagPlan.scriptAdds === undefined ? null
+    : `${tagPlan.scriptsMode === "live" ? "live" : "dry run"}: ${tagPlan.scriptAdds} to add this run (current: ${Object.entries(tagPlan.scripts ?? {}).map(([s, v]) => `${s.replace(/_/g, " ")} ${v}`).join(", ") || "none set"}).`;
+  const sessionLine = !tagPlan || tagPlan.aborted || tagPlan.sessionWrites === undefined ? null
+    : `${tagPlan.sessionMode === "live" ? "live" : "dry run"}: ${tagPlan.sessionWrites} pre-webinar lead${tagPlan.sessionWrites === 1 ? "" : "s"} to write.`;
 
   return (
     <>
@@ -354,6 +360,8 @@ export default async function Setter({ searchParams }: { searchParams: Promise<{
             </table>
           </div>
           {tagLine && <p className="muted small">Tags: {tagLine}</p>}
+          {scriptLine && <p className="muted small">Script tags: {scriptLine}</p>}
+          {sessionLine && <p className="muted small">Setter Session At (webinar time for the morning-of call): {sessionLine}</p>}
         </Section>
       </main>
     </>
