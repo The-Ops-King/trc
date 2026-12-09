@@ -40,8 +40,8 @@ export async function loadSetter(sql: Sql, now = new Date()): Promise<SetterData
       join trc.zoom_attendees za on za.instance_uuid = zi.uuid
       where zi.kind = 'webinar' and zi.participants_fetched and zi.session_at >= ${SETTER_FROM} group by zi.session_at`;
   const fieldsRows = await sql<{ contact_id: string; attendance: string | null; session_start: Date | null; last_outcome: string | null; unreachable: boolean; customer: boolean;
-    next_call_due: string | null; setter_session_at: string | null; script_tags: string[]; full_name: string | null }[]>`
-      select contact_id, attendance, session_start, last_outcome, unreachable, customer, next_call_due, setter_session_at, script_tags, full_name
+    next_call_due: string | null; setter_session_at: string | null; script_tags: string[]; full_name: string | null; entry_reason: string | null }[]>`
+      select contact_id, attendance, session_start, last_outcome, unreachable, customer, next_call_due, setter_session_at, script_tags, full_name, entry_reason
       from trc.setter_contact_fields where not gone`;
   // whether each booked call happened: the welcome call's show rule (onboarding_attribution: GHL's mark, the Sales Call, Zoom), and for
   // a sales call GHL's mark or its Sales Call; the newest disposition filed on it
@@ -91,7 +91,7 @@ export async function loadSetter(sql: Sql, now = new Date()): Promise<SetterData
     zoomAttended,
     zoomSessions: new Map(sessions.map((s) => [s.session_at.toISOString(), s.last_leave])),
     fields: new Map<string, ContactFields>(fieldsRows.map((f) => [f.contact_id, { attendance: f.attendance, sessionStart: f.session_start, lastOutcome: f.last_outcome,
-      unreachable: f.unreachable, customer: f.customer, nextCallDue: f.next_call_due, setterSessionAt: f.setter_session_at, scriptTags: f.script_tags ?? [] }])),
+      unreachable: f.unreachable, customer: f.customer, nextCallDue: f.next_call_due, setterSessionAt: f.setter_session_at, scriptTags: f.script_tags ?? [], entryReason: f.entry_reason }])),
     appointments: appts.map((a): Appointment => ({ contactId: a.contact_id, email: a.email, bookedAt: a.booked_at, startAt: a.start_at, status: a.status, showed: a.showed, disposition: a.disposition })),
   };
   const gaps: string[] = [];

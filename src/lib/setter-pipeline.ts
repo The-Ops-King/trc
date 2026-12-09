@@ -44,15 +44,16 @@ const laDay = (d: Date) => new Intl.DateTimeFormat("en-US", { timeZone: "America
 export const cardName = (name: string, c: Pick<Card, "segment" | "sessionAt">) => `${name} · ${SEGMENT_LABEL[c.segment]} (${laDay(c.sessionAt)})`;
 
 /**
- * Where each person's card should be. Only people the team has touched inside a window get one. The card follows the person's latest
- * window (a no-show who registers again moves back to the stage the new window has reached):
+ * Where each person's card should be. Only people the team has touched inside a window get one. A card never moves back down: its
+ * open stage is the furthest any of the person's windows reached (a pre-webinar lead who texted back stays Responded through an
+ * unanswered no-show call; someone who showed for a call stays Showed when they register again). What ends it is the latest window:
  *   won        a sale credited to one of their windows (setter-core creditSales)
- *   lost       a Sales Call disposition of lost / DQ / no offer / financing denied; or a STOP after the team's first touch; or Last
- *              Outcome Not Interested / Financial DQ / Do Not Call with no booking; or a post-webinar window over with no booking, or
- *              with a booked call that didn't happen
- *   showed     the booked call happened
- *   booked     a call booked inside the window
- *   responded  a text back or a connected call after the team's first touch
+ *   lost       in the latest window: a Sales Call disposition of lost / DQ / no offer / financing denied; or a STOP after the team's
+ *              first touch; or Last Outcome Not Interested / Financial DQ / Do Not Call with no booking; or a post-webinar window over
+ *              with no booking, or with a booked call that didn't happen. A later window the team works reopens the card.
+ *   showed     a booked call happened (any window)
+ *   booked     a call booked inside a window that hasn't failed to happen (any window)
+ *   responded  a text back or a connected call after the team's first touch (any window)
  *   contacted  the team called or texted them
  * A pre-webinar window that ends at the session is not a loss: the person moves into a post-webinar window (or showed up).
  */
@@ -64,41 +65,51 @@ export function desiredCards(eps: ReadonlyArray<Episode>, ctx: Ctx): Map<string,
     l.push(e);
     byContact.set(e.contactId, l);
   }
+  const RANK: Record<"contacted" | "responded" | "booked" | "showed", number> = { contacted: 0, responded: 1, booked: 2, showed: 3 };
+  const WHY = { contacted: "called or texted", responded: "replied or connected", booked: "call booked in a window", showed: "booked call happened" };
   const out = new Map<string, Card>();
   for (const [contactId, list] of byContact) {
     list.sort((a, b) => +a.enteredAt - +b.enteredAt);
     const worked = list.map((e) => ({ e, t: touches(e, ctx.messages, ctx.team) }));
-    const firstWorked = worked.findIndex((w) => w.t.firstTouch);
-    if (firstWorked < 0) continue;
+    if (!worked.some((w) => w.t.firstTouch)) continue;
     const sales = list.flatMap((e) => [...(ctx.credited.get(e) ?? [])]);
     const latest = worked[worked.length - 1]!;
-    const e = latest.e, t = latest.t;
+    const e = latest.e;
     const base = { contactId, segment: e.segment, sessionAt: e.sessionAt };
     if (sales.length) {
       const revenue = sales.reduce((a, s) => a + s.revenue, 0);
       out.set(contactId, { ...base, stage: "won", status: "won", value: revenue, why: `sale credited (${sales.length})` });
       continue;
     }
-    const b = e.booking ?? null;
-    const outcome = ctx.fields.get(contactId)?.lastOutcome ?? null;
-    const over = ctx.now >= e.endsAt;
-    const post = e.segment !== "pre_webinar";
-    const optedOut = !!t.firstTouch && ctx.messages.some((m) => m.contactId === contactId && m.optOut && m.at >= t.firstTouch! && m.at < e.endsAt);
-    const lost = (why: string) => out.set(contactId, { ...base, stage: "lost", status: "lost", value: 0, why });
-    if (b?.disposition && LOST_DISPOSITIONS.has(b.disposition)) { lost(`Sales Call: ${b.disposition}`); continue; }
-    if (b?.showed === true) { out.set(contactId, { ...base, stage: "showed", status: "open", value: 0, why: "booked call happened" }); continue; }
-    if (b) {
-      if (b.showed === false && post && over) { lost("booked call didn't happen and the window is over"); continue; }
-      out.set(contactId, { ...base, stage: "booked", status: "open", value: 0, why: "call booked in the window" });
-      continue;
+    // the latest window decides whether the card is closed; while nobody has worked it yet, the last worked window still does (a
+    // lost card isn't reopened by a new registration until the team works that window)
+    const lostWhy = (w: (typeof worked)[number]): string | null => {
+      const b = w.e.booking ?? null;
+      const over = ctx.now >= w.e.endsAt;
+      const post = w.e.segment !== "pre_webinar";
+      if (b?.disposition && LOST_DISPOSITIONS.has(b.disposition)) return `Sales Call: ${b.disposition}`;
+      if (b?.showed === true) return null;
+      if (b) return b.showed === false && post && over ? "booked call didn't happen and the window is over" : null;
+      const ft = w.t.firstTouch;
+      if (ft && ctx.messages.some((m) => m.contactId === contactId && m.optOut && m.at >= ft && m.at < w.e.endsAt)) return "texted STOP";
+      if (w === latest && isLostOutcome(ctx.fields.get(contactId)?.lastOutcome ?? null)) return `Last Outcome: ${ctx.fields.get(contactId)?.lastOutcome}`;
+      if (post && over) return `day ${Math.round((+w.e.endsAt - +w.e.enteredAt) / DAY)} passed with no booking`;
+      return null;
+    };
+    const lastWorked = [...worked].reverse().find((w) => w.t.firstTouch)!;
+    const why = lostWhy(latest) ?? (latest.t.firstTouch ? null : lostWhy(lastWorked));
+    if (why) { out.set(contactId, { ...base, stage: "lost", status: "lost", value: 0, why }); continue; }
+    // open: the furthest stage any window reached. Showed counts from any window; Booked only for the latest window's call (lost
+    // above once it didn't happen and the window is over); an earlier window's booking that didn't happen counts as Responded
+    let best: keyof typeof RANK = "contacted";
+    for (const w of worked) {
+      const wb = w.e.booking ?? null;
+      const s: keyof typeof RANK = wb?.showed === true ? "showed"
+        : wb && w === latest ? "booked"
+        : wb || (w.t.firstTouch && (w.t.replied || w.t.connected)) ? "responded" : "contacted";
+      if (RANK[s] > RANK[best]) best = s;
     }
-    if (optedOut) { lost("texted STOP"); continue; }
-    if (isLostOutcome(outcome)) { lost(`Last Outcome: ${outcome}`); continue; }
-    if (post && over) { lost(`day ${Math.round((+e.endsAt - +e.enteredAt) / DAY)} passed with no booking`); continue; }
-    // this window not touched yet: the card stays where the person's touched windows left it
-    const reached = t.firstTouch ? t : worked.slice(0, -1).reverse().find((w) => w.t.firstTouch)!.t;
-    const responded = reached.replied || reached.connected;
-    out.set(contactId, { ...base, stage: responded ? "responded" : "contacted", status: "open", value: 0, why: responded ? "replied or connected" : "called or texted" });
+    out.set(contactId, { ...base, stage: best, status: "open", value: 0, why: WHY[best] });
   }
   return out;
 }
@@ -130,10 +141,27 @@ const SCRIPT_PREFIX: Record<Segment, string> = { pre_webinar: "script-pre-webina
 export const versionSlug = (v: string) => v.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 export const scriptTag = (seg: Segment, version: string) => SCRIPT_PREFIX[seg] + versionSlug(version);
 
-/** The version a contact was tagged with for a segment (the first by name when, by hand, there are several); null when untagged. */
-export function scriptVersionOf(tags: ReadonlyArray<string> | undefined, seg: Segment): string | null {
-  const v = (tags ?? []).map((t) => t.trim().toLowerCase()).filter((t) => t.startsWith(SCRIPT_PREFIX[seg])).sort()[0];
-  return v ? v.slice(SCRIPT_PREFIX[seg].length) : null;
+/** Every version a contact was tagged with for a segment, oldest first (v1 < v2 < v10). */
+export function scriptVersionsOf(tags: ReadonlyArray<string> | undefined, seg: Segment): string[] {
+  const vs = (tags ?? []).map((t) => t.trim().toLowerCase()).filter((t) => t.startsWith(SCRIPT_PREFIX[seg])).map((t) => t.slice(SCRIPT_PREFIX[seg].length));
+  return [...new Set(vs)].sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
+}
+
+/**
+ * The script version each of one person's windows in a segment was worked with. A tag goes on when a window opens (scriptTagsToAdd),
+ * only when the person doesn't already carry the version current then, so the tags hold the distinct versions in order: the last K
+ * windows take them oldest first, and an earlier window since tracking began takes the oldest. Windows that opened before tracking
+ * began (SETTER_SCRIPTS_FROM) have none ("").
+ */
+export function windowVersions(windows: ReadonlyArray<Pick<Episode, "enteredAt">>, tags: ReadonlyArray<string> | undefined, seg: Segment, trackedFrom: Date | null): string[] {
+  const vs = scriptVersionsOf(tags, seg);
+  const order = windows.map((w, i) => ({ i, at: +w.enteredAt })).sort((a, b) => a.at - b.at);
+  const out = windows.map(() => "");
+  if (!vs.length || !trackedFrom) return out;
+  const tracked = order.filter((w) => w.at >= +trackedFrom);
+  const k = Math.min(vs.length, tracked.length), skip = tracked.length - k;
+  tracked.forEach((w, j) => { out[w.i] = j < skip ? vs[0]! : vs[vs.length - k + (j - skip)]!; });
+  return out;
 }
 
 /** The current versions from GHL's custom values (by name); a segment whose value is missing or blank has none. */
@@ -146,16 +174,24 @@ export function currentScripts(values: ReadonlyArray<{ name: string; value: stri
   return out;
 }
 
-/** Script tags to add: each open lead (the ones carrying a segment tag) without a version for that segment gets the current one. */
-export function scriptTagsToAdd(open: ReadonlyMap<string, ReadonlySet<string>>, segOfTag: ReadonlyMap<string, Segment>,
-  tagsOf: (contactId: string) => ReadonlyArray<string> | undefined, current: Partial<Record<Segment, string>>): Array<{ contactId: string; tag: string }> {
+/** How long after a window opens its script tag may still go on: tags record the version current when the window opened. */
+export const SCRIPT_TAG_GRACE_MS = 48 * 3_600_000;
+
+/**
+ * Script tags to add: a window that opened in the last 48 hours, for a lead still in it, puts the segment's current version on the
+ * contact unless they already carry that version. Older windows are never tagged late (they'd get a version they weren't worked with).
+ */
+export function scriptTagsToAdd(windows: ReadonlyArray<{ contactId: string; segment: Segment; enteredAt: Date }>,
+  tagsOf: (contactId: string) => ReadonlyArray<string> | undefined, current: Partial<Record<Segment, string>>, now: Date): Array<{ contactId: string; tag: string }> {
   const out: Array<{ contactId: string; tag: string }> = [];
-  for (const [contactId, tags] of open) {
-    for (const tag of tags) {
-      const seg = segOfTag.get(tag);
-      if (!seg || !current[seg] || scriptVersionOf(tagsOf(contactId), seg)) continue;
-      out.push({ contactId, tag: scriptTag(seg, current[seg]!) });
-    }
+  const seen = new Set<string>();
+  for (const w of windows) {
+    const v = current[w.segment];
+    if (!v || +now - +w.enteredAt > SCRIPT_TAG_GRACE_MS || +w.enteredAt > +now) continue;
+    const tag = scriptTag(w.segment, v);
+    if (seen.has(w.contactId + tag) || scriptVersionsOf(tagsOf(w.contactId), w.segment).includes(versionSlug(v))) continue;
+    seen.add(w.contactId + tag);
+    out.push({ contactId: w.contactId, tag });
   }
   return out;
 }

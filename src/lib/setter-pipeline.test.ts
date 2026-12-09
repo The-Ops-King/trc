@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildEpisodes, creditSales, isPositiveOutcome, isLostOutcome, segmentNumbers, touches, type Appointment, type Ctx, type Inputs, type Message, type Registration, type Sale } from "./setter-core.ts";
-import { STAGE_ID, cardName, cardWrites, currentScripts, desiredCards, scriptTag, scriptTagsToAdd, scriptVersionOf } from "./setter-pipeline.ts";
+import { STAGE_ID, cardName, cardWrites, currentScripts, desiredCards, scriptTag, scriptTagsToAdd, scriptVersionsOf, windowVersions } from "./setter-pipeline.ts";
 
 const S = new Date("2026-12-08T17:00:00Z");   // Tue Dec 8, 9 AM Pacific
 const H = 3_600_000, DAY = 86_400_000;
@@ -83,15 +83,42 @@ test("cardWrites: only cards that differ; never a card nobody wants", () => {
   assert.match(writes[0]!.name, /^Bo · Attended, didn't book \(Dec 8\)$/);
 });
 
-test("script versions: from the custom values; one per segment, kept", () => {
+test("script versions: from the custom values; a tag when a window opens, only if the person lacks the current version", () => {
   const cur = currentScripts([{ name: "Setter Script - No-show", value: "V2 (Dec 15)" }, { name: "Setter Script - Attended", value: "  " }, { name: "Other", value: "x" }]);
   assert.deepEqual(cur, { no_show: "V2 (Dec 15)" });
   assert.equal(scriptTag("no_show", "V2 (Dec 15)"), "script-no-show-v2-dec-15");
-  assert.equal(scriptVersionOf(["Lead", "script-no-show-v1"], "no_show"), "v1");
-  assert.equal(scriptVersionOf(["script-no-show-v1"], "attended_no_book"), null);
-  const segOfTag = new Map([["setter-no-show", "no_show" as const], ["setter-attended-no-booking", "attended_no_book" as const]]);
-  const open = new Map([["A", new Set(["setter-no-show"])], ["B", new Set(["setter-no-show"])], ["C", new Set(["setter-attended-no-booking"])]]);
-  const tags: Record<string, string[]> = { A: ["script-no-show-v1"], B: [], C: [] };
-  // A keeps v1; B gets v2; C's segment has no current version, so nothing
-  assert.deepEqual(scriptTagsToAdd(open, segOfTag, (id) => tags[id], cur), [{ contactId: "B", tag: "script-no-show-v2-dec-15" }]);
+  assert.deepEqual(scriptVersionsOf(["Lead", "script-no-show-v10", "script-no-show-v2"], "no_show"), ["v2", "v10"]);
+  assert.deepEqual(scriptVersionsOf(["script-no-show-v1"], "attended_no_book"), []);
+  const now = at(3 * DAY);
+  const tags: Record<string, string[]> = { A: ["script-no-show-v2-dec-15"], B: ["script-no-show-v1"], C: [], D: [] };
+  const adds = scriptTagsToAdd([
+    { contactId: "A", segment: "no_show", enteredAt: at(2 * DAY) },          // already has the current version
+    { contactId: "B", segment: "no_show", enteredAt: at(2 * DAY) },          // an earlier window had v1: this one gets v2
+    { contactId: "C", segment: "attended_no_book", enteredAt: at(2 * DAY) }, // no version set for the segment
+    { contactId: "D", segment: "no_show", enteredAt: at(-1 * DAY) },         // opened 4 days ago: never tagged late
+  ], (id) => tags[id], cur, now);
+  assert.deepEqual(adds, [{ contactId: "B", tag: "script-no-show-v2-dec-15" }]);
+});
+
+test("script versions: each window by the version current when it opened; before tracking, none", () => {
+  const from = at(0);
+  const w = (d: number) => ({ enteredAt: at(d * DAY) });
+  assert.deepEqual(windowVersions([w(1), w(20)], ["script-no-show-v1"], "no_show", from), ["v1", "v1"]);
+  assert.deepEqual(windowVersions([w(20), w(1)], ["script-no-show-v2", "script-no-show-v1"], "no_show", from), ["v2", "v1"]);
+  assert.deepEqual(windowVersions([w(-5), w(1)], ["script-no-show-v1"], "no_show", from), ["", "v1"]);
+  assert.deepEqual(windowVersions([w(1)], ["script-no-show-v1"], "no_show", null), [""]);
+});
+
+test("pipeline: a card never moves back down across windows", () => {
+  // texted back before the webinar (Responded), no-showed, one unanswered call in the no-show window: still Responded
+  const pre = world({ regs: [reg("A")], noShow: ["A"], now: at(2 * DAY),
+    msgs: [msg("A", { at: at(-1 * DAY), channel: "sms", status: "delivered" }), msg("A", { at: at(-1 * DAY + H), channel: "sms", direction: "inbound", userId: null }), msg("A", { at: at(5 * H) })] });
+  assert.deepEqual([pre.cards.get("A")?.stage, pre.cards.get("A")?.segment], ["responded", "no_show"]);
+  // went Lost (day 10, no booking), registered again: stays Lost until the team works the new window, then reopens
+  const S2 = at(20 * DAY);
+  const regs = [reg("A"), reg("A", { createdAt: at(18 * DAY), sessionAt: S2 })];
+  const lost = world({ regs, msgs: [msg("A", { at: at(5 * H) })], now: at(19 * DAY) });
+  assert.equal(lost.cards.get("A")?.stage, "lost");
+  const back = world({ regs, msgs: [msg("A", { at: at(5 * H) }), msg("A", { at: at(18 * DAY + 2 * H) })], now: at(19 * DAY) });
+  assert.deepEqual([back.cards.get("A")?.stage, back.cards.get("A")?.status, back.cards.get("A")?.segment], ["contacted", "open", "pre_webinar"]);
 });

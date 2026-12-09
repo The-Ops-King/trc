@@ -27,11 +27,13 @@ export const SALE_DAYS = 30;                                   // a sale counts 
  */
 export const FIELDS = {
   attendance: "RzUb7vwDjQnUKYVoH8eC", sessionStart: "sQ3aeYpnN73B5oNHt2vT", lastOutcome: "rlEcwU499RWkMsDeiKtj",
-  nextCallDue: "NgnnUlEX79DoZ0sDB13G", setterSessionAt: "uUanmS2UfTda9u3rRA1i",
+  nextCallDue: "NgnnUlEX79DoZ0sDB13G", entryReason: "8jSKsu61K3Encsw4oJIb", setterSessionAt: "uUanmS2UfTda9u3rRA1i",
 } as const;
 /** Last Outcome options (GHL's labels, exactly) that mean a positive conversation. */
 export const POSITIVE_OUTCOMES: ReadonlyArray<string> = ["Connected, Callback Set", "Booked"];
 /** Last Outcome options that end the lead (Not Interested, DQ, Do Not Call). */
+/** Entry Reason values the engine's Setter cadence writes (D405); any other reason is the Leap dial cadence's. */
+export const SETTER_REASONS: ReadonlyArray<string> = ["Pre-webinar", "Webinar no-show", "Attended, no booking"];
 export const LOST_OUTCOMES: ReadonlyArray<string> = ["Connected, Not Interested", "Financial DQ", "Do Not Call"];
 /** A Last Outcome compared on its letters alone, so "Connected Callback Set" and "Connected, Callback Set" are one option. */
 const outcomeKey = (s: string | null | undefined) => (s ?? "").toLowerCase().replace(/[^a-z]/g, "");
@@ -65,6 +67,8 @@ export type ContactFields = {
   customer?: boolean;
   /** Next Call Due (the engine's cadence sets it when a call is due, clears it after the dial): yyyy-MM-dd, or null. */
   nextCallDue?: string | null;
+  /** Entry Reason: which dial cycle the contact is in (Setter cadence: Pre-webinar / Webinar no-show / Attended, no booking). */
+  entryReason?: string | null;
   /** Setter Session At as GHL holds it (ISO), so it is only written when it changes. */
   setterSessionAt?: string | null;
   /** The contact's script version tags (script-<segment>-<version>). */

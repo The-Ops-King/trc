@@ -269,7 +269,7 @@ export async function pipelineOpportunities(c: GhlCreds, pipelineId: string): Pr
   const out: Opportunity[] = [];
   for (let page = 1; page <= 100; page++) {
     const r = await fetchJson<{ opportunities?: Array<{ id: string; contactId?: string; contact?: { id?: string }; pipelineStageId?: string; status?: string; monetaryValue?: number; name?: string }>; meta?: { total?: number } }>(
-      `${BASE}/opportunities/search?${qs({ location_id: c.locationId, pipeline_id: pipelineId, limit: 100, page })}`, { headers: headers(c) });
+      `${BASE}/opportunities/search?${qs({ location_id: c.locationId, pipeline_id: pipelineId, status: "all", limit: 100, page })}`, { headers: headers(c) });
     const list = r.opportunities ?? [];
     for (const o of list) out.push({ id: o.id, contactId: o.contactId ?? o.contact?.id ?? "", stageId: o.pipelineStageId ?? "", status: o.status ?? "open", value: Number(o.monetaryValue ?? 0), name: o.name ?? "" });
     if (list.length < 100) return out;

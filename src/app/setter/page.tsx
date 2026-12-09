@@ -9,8 +9,9 @@ import { loadSetter } from "@/lib/setter";
 import {
   activity, attendance, ratio, segmentNumbers, CADENCE_DAYS, BOOK_GRACE_MIN, CONNECTED_CALL_S, DIAL_COLLAPSE_MIN, POSITIVE_OUTCOMES, SALE_DAYS,
   SEGMENTS, SEGMENT_LABEL, SEGMENT_TAG, SETTER_FROM, TARGETS, type Segment, type SegmentNumbers, type Target,
+  SETTER_REASONS,
 } from "@/lib/setter-core";
-import { STAGES, STAGE_LABEL, SCRIPT_VALUE, desiredCards, scriptVersionOf } from "@/lib/setter-pipeline";
+import { STAGES, STAGE_LABEL, SCRIPT_VALUE, desiredCards, windowVersions } from "@/lib/setter-pipeline";
 import { Section } from "../ui";
 import { Tabs } from "../tabs";
 
@@ -163,20 +164,28 @@ export default async function Setter({ searchParams }: { searchParams: Promise<{
     : pipePlan.mode === "live" ? `live. Last run wrote ${pipePlan.written ?? 0} card${pipePlan.written === 1 ? "" : "s"}${pipePlan.left ? `; ${pipePlan.left} more next run` : ""}${pipePlan.failed ? `; ${pipePlan.failed} failed` : ""}.`
     : `dry run (nothing written to GHL). It would create or move ${pipePlan.writes ?? 0} card${pipePlan.writes === 1 ? "" : "s"}.`;
 
-  // Script versions: every window since the report began, by the version tag on the contact (the one current when they entered)
+  // Script versions: each window by the version it was worked with (the version tags on the contact, in order; setter-pipeline.ts)
+  const scriptsFromRaw = process.env.SETTER_SCRIPTS_FROM?.trim();
+  const scriptsFrom = scriptsFromRaw && !Number.isNaN(+new Date(scriptsFromRaw)) ? new Date(scriptsFromRaw) : null;
   const byScript = SEGMENTS.map((seg) => {
     const eps = data.episodes.filter((e) => e.segment === seg && e.enteredAt <= now);
-    const versions = new Map<string, typeof eps>();
-    for (const e of eps) {
-      const v = (e.contactId ? scriptVersionOf(data.inputs.fields.get(e.contactId)?.scriptTags, seg) : null) ?? "";
-      versions.set(v, [...(versions.get(v) ?? []), e]);
+    const perContact = new Map<string, typeof eps>();
+    for (const e of eps) if (e.contactId) perContact.set(e.contactId, [...(perContact.get(e.contactId) ?? []), e]);
+    const versionOf = new Map<(typeof eps)[number], string>();
+    for (const [id, list] of perContact) {
+      const vs = windowVersions(list, data.inputs.fields.get(id)?.scriptTags, seg, scriptsFrom);
+      list.forEach((e, i) => versionOf.set(e, vs[i]!));
     }
-    return { seg, rows: [...versions].sort(([a], [b]) => (a === "" ? 1 : b === "" ? -1 : a.localeCompare(b))).map(([v, list]) => ({ v, n: segmentNumbers(seg, list, ctx) })) };
+    const versions = new Map<string, typeof eps>();
+    for (const e of eps) { const v = versionOf.get(e) ?? ""; versions.set(v, [...(versions.get(v) ?? []), e]); }
+    return { seg, rows: [...versions].sort(([a], [b]) => (a === "" ? 1 : b === "" ? -1 : a.localeCompare(b, "en", { numeric: true }))).map(([v, list]) => ({ v, n: segmentNumbers(seg, list, ctx) })) };
   });
 
   // Calls the engine's Setter cadence has due (Next Call Due on the contact, as of its last read): due today, and overdue (an earlier day)
   const openEps = data.episodes.filter((e) => e.contactId && !e.bookedAt && !e.unreachable && e.enteredAt <= now && now < e.endsAt);
   const due = openEps
+    // only the Setter cadence's calls: a lead the Leap cycle has keeps its own due dates, which aren't setter calls
+    .filter((e) => SETTER_REASONS.includes(data.inputs.fields.get(e.contactId!)?.entryReason ?? ""))
     .map((e) => ({ e, day: data.inputs.fields.get(e.contactId!)?.nextCallDue ?? null }))
     .filter((x): x is { e: typeof x.e; day: string } => !!x.day && x.day <= today)
     .sort((a, b) => a.day.localeCompare(b.day));
@@ -293,7 +302,7 @@ export default async function Setter({ searchParams }: { searchParams: Promise<{
           </div>
         </Section>
 
-        <Section title="Setter pipeline" intro="James's pipeline in GHL (TRC – Setter Outreach). A card appears once the team calls or texts a lead in a window and moves on its own: Responded on a text back or a connected call, Booked on a call booked in the window, Showed when that call happens, Won on a sale credited to the setters. Lost: a STOP, Last Outcome Not Interested / Financial DQ / Do Not Call, a lost or DQ Sales Call, or day 10 after the webinar with no booking. A card moved by hand is moved back on the next sync.">
+        <Section title="Setter pipeline" intro="James's pipeline in GHL (TRC – Setter Outreach). A card appears once the team calls or texts a lead in a window and moves on its own: Responded on a text back or a connected call, Booked on a call booked in the window, Showed when that call happens, Won on a sale credited to the setters. A card never moves back down: a lead who replied stays Responded through later windows. Lost: a STOP, Last Outcome Not Interested / Financial DQ / Do Not Call, a lost or DQ Sales Call, or day 10 after the webinar with no booking; a new window the team works reopens it. A card moved by hand is moved back on the next sync.">
           <div className="table-wrap">
             <table>
               <thead><tr>{STAGES.map((st) => <th key={st}>{STAGE_LABEL[st]}</th>)}<th>All</th></tr></thead>
@@ -303,7 +312,7 @@ export default async function Setter({ searchParams }: { searchParams: Promise<{
           <p className="muted small">GHL pipeline: {pipeLine}</p>
         </Section>
 
-        <Section title="By script version" intro={`Every lead since ${shortDay(laYmd(SETTER_FROM))}, by the script version they were worked with. A lead is tagged with the version that was current when their window opened (script-<segment>-<version>) and keeps it. To start a new script, change the version in GHL: Settings › Custom Values › "${SCRIPT_VALUE.no_show}" (and the other two). "Not tagged": leads from before script tags started.`}>
+        <Section title="By script version" intro={`Every lead since ${shortDay(laYmd(SETTER_FROM))}, by the script version they were worked with. Each window counts under the version that was current when it opened: the contact gets a script-<segment>-<version> tag then, and keeps it. To start a new script, change the version in GHL: Settings › Custom Values › "${SCRIPT_VALUE.no_show}" (and the other two). "Not tagged": windows that opened before script tags started.`}>
           <div className="table-wrap">
             <table>
               <thead><tr><th>Segment</th><th>Script</th><th>Leads</th><th>Contacted</th><th>Combined response</th><th>Responders who booked</th><th>Booked</th></tr></thead>

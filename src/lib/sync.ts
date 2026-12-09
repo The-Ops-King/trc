@@ -581,7 +581,8 @@ export async function runSync(trigger: SyncTrigger, budgetMs = 270_000): Promise
   // The segment tags Daniel's smart lists read (setter-core.ts). Writes only with SETTER_TAGS=live; otherwise a dry run that lists
   // what it would add and remove.
   await step("setter_tags", g, async () => {
-    const plan = await reconcileSetterTags(sql, g!, { live: process.env.SETTER_TAGS?.trim() === "live", maxWrites: 200, deadline: c.deadline });
+    const plan = await reconcileSetterTags(sql, g!, { live: process.env.SETTER_TAGS?.trim() === "live",
+      scriptsLive: process.env.SETTER_SCRIPTS?.trim() === "live", sessionLive: process.env.SETTER_SESSION?.trim() === "live", maxWrites: 200, deadline: c.deadline });
     const failed = plan.failed ?? [];
     const error = failed.length ? `${failed.length} tag write${failed.length === 1 ? "" : "s"} failed, e.g. ${failed[0]!.contactId}: ${failed[0]!.error}` : undefined;
     // not yet able to run (fields still being read) is not a failure
