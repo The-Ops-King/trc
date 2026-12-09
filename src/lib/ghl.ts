@@ -195,6 +195,7 @@ export async function exportMessages(c: GhlCreds, channel: "Call" | "SMS", start
 
 export type SetterContact = {
   fields: Record<string, unknown>;
+  name: string | null;
   /** DND on, or on for both calls and texts, no phone, or a tag saying the number is invalid: nobody can call or text them. */
   unreachable: boolean;
   tags: string[];
@@ -204,7 +205,7 @@ export type SetterContact = {
 export async function getContactFields(c: GhlCreds, contactId: string): Promise<SetterContact | null> {
   try {
     const r = await fetchJson<{ contact?: {
-      phone?: string | null; dnd?: boolean; tags?: string[];
+      phone?: string | null; dnd?: boolean; tags?: string[]; firstName?: string | null; lastName?: string | null; contactName?: string | null;
       dndSettings?: Record<string, { status?: string } | undefined>;
       customFields?: Array<{ id: string; value?: unknown }>;
     } }>(`${BASE}/contacts/${encodeURIComponent(contactId)}`, { headers: headers(c) });
@@ -213,6 +214,7 @@ export async function getContactFields(c: GhlCreds, contactId: string): Promise<
     const blocked = (ch: string) => ["active", "permanent"].includes((k.dndSettings?.[ch]?.status ?? "").toLowerCase());
     return {
       fields: Object.fromEntries((k.customFields ?? []).map((f) => [f.id, f.value])),
+      name: [k.firstName, k.lastName].filter((x) => x?.trim()).join(" ").trim() || k.contactName?.trim() || null,
       unreachable: k.dnd === true || (blocked("Call") && blocked("SMS")) || !k.phone?.trim(),
       tags: k.tags ?? [],
     };
@@ -258,4 +260,27 @@ export async function createContact(c: GhlCreds, k: { email: string; firstName?:
   });
   if (!r.contact?.id) throw new Error("GHL created no contact");
   return r.contact.id;
+}
+
+export type Opportunity = { id: string; contactId: string; stageId: string; status: string; value: number; name: string };
+
+/** Every card in one pipeline (GHL's opportunity search, 100 a page). Needs opportunities.readonly. */
+export async function pipelineOpportunities(c: GhlCreds, pipelineId: string): Promise<Opportunity[]> {
+  const out: Opportunity[] = [];
+  for (let page = 1; page <= 100; page++) {
+    const r = await fetchJson<{ opportunities?: Array<{ id: string; contactId?: string; contact?: { id?: string }; pipelineStageId?: string; status?: string; monetaryValue?: number; name?: string }>; meta?: { total?: number } }>(
+      `${BASE}/opportunities/search?${qs({ location_id: c.locationId, pipeline_id: pipelineId, limit: 100, page })}`, { headers: headers(c) });
+    const list = r.opportunities ?? [];
+    for (const o of list) out.push({ id: o.id, contactId: o.contactId ?? o.contact?.id ?? "", stageId: o.pipelineStageId ?? "", status: o.status ?? "open", value: Number(o.monetaryValue ?? 0), name: o.name ?? "" });
+    if (list.length < 100) return out;
+  }
+  throw new Error(`pipeline ${pipelineId}: more than 10,000 cards, stopped reading`);
+}
+
+/** Creates or moves the contact's one card in a pipeline (GHL's upsert: one card per contact per pipeline). Needs opportunities.write. */
+export async function upsertOpportunity(c: GhlCreds, o: { pipelineId: string; contactId: string; stageId: string; status: string; value: number; name: string }) {
+  await fetchJson(`${BASE}/opportunities/upsert`, {
+    method: "POST", headers: { ...headers(c), "Content-Type": "application/json" },
+    body: JSON.stringify({ locationId: c.locationId, pipelineId: o.pipelineId, contactId: o.contactId, pipelineStageId: o.stageId, status: o.status, monetaryValue: o.value, name: o.name }),
+  });
 }

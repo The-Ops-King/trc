@@ -2,7 +2,8 @@
 import "server-only";
 import type postgres from "postgres";
 import * as ghl from "./ghl";
-import { fieldDate, fieldText, CADENCE_DAYS, CUSTOMER_TAG, FIELDS, OPT_OUT, SEGMENT_TAG, SETTER_FROM, UNREACHABLE_TAG, desiredTags } from "./setter-core";
+import { fieldDate, fieldText, CADENCE_DAYS, CUSTOMER_TAG, FIELDS, OPT_OUT, SEGMENT_TAG, SETTER_FROM, UNREACHABLE_TAG, desiredTags, attendance, type Segment } from "./setter-core";
+import { PIPELINE_ID, STAGE_ID, cardWrites, currentScripts, desiredCards, scriptTagsToAdd } from "./setter-pipeline";
 import { dueSetterContacts, loadSetter } from "./setter-data";
 
 export { loadSetter };
@@ -58,6 +59,15 @@ export async function syncMessages(sql: postgres.Sql, creds: ghl.GhlCreds, deadl
   return detail;
 }
 
+/** A GHL date field (Next Call Due) as yyyy-MM-dd: GHL gives "2026-12-09", an ISO time, or epoch ms. */
+function dueDay(v: unknown): string | null {
+  const t = fieldText(v);
+  if (!t) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(t)) return t;
+  const d = fieldDate(v);
+  return d ? d.toISOString().slice(0, 10) : null;
+}
+
 /** Registrants whose windows can still be open: their session (or, with none, their registration) in the last CADENCE_DAYS + 14 days. */
 const fieldsFrom = () => new Date(Math.max(SETTER_FROM.getTime() - 14 * DAY, Date.now() - (CADENCE_DAYS + 14) * DAY));
 
@@ -74,12 +84,16 @@ export async function syncSetterFields(sql: postgres.Sql, creds: ghl.GhlCreds, d
     const f = await ghl.getContactFields(creds, contact_id);
     const unreachable = !!f && (f.unreachable || f.tags.some((t) => UNREACHABLE_TAG.test(t)));
     const customer = !!f && f.tags.some((t) => CUSTOMER_TAG.test(t.trim()));
+    const scriptTags = (f?.tags ?? []).map((t) => t.trim().toLowerCase()).filter((t) => t.startsWith("script-"));
     await sql`
-      insert into trc.setter_contact_fields (contact_id, attendance, session_start, last_outcome, unreachable, customer, gone)
+      insert into trc.setter_contact_fields (contact_id, attendance, session_start, last_outcome, unreachable, customer, gone,
+        next_call_due, setter_session_at, script_tags, tags_read, full_name)
       values (${contact_id}, ${fieldText(f?.fields[FIELDS.attendance])}, ${fieldDate(f?.fields[FIELDS.sessionStart])}, ${fieldText(f?.fields[FIELDS.lastOutcome])},
-        ${unreachable}, ${customer}, ${f === null})
+        ${unreachable}, ${customer}, ${f === null}, ${dueDay(f?.fields[FIELDS.nextCallDue])}, ${fieldText(f?.fields[FIELDS.setterSessionAt])}, ${scriptTags}, true, ${f?.name ?? null})
       on conflict (contact_id) do update set attendance = excluded.attendance, session_start = excluded.session_start,
-        last_outcome = excluded.last_outcome, unreachable = excluded.unreachable, customer = excluded.customer, gone = excluded.gone, fetched_at = now()`;
+        last_outcome = excluded.last_outcome, unreachable = excluded.unreachable, customer = excluded.customer, gone = excluded.gone,
+        next_call_due = excluded.next_call_due, setter_session_at = excluded.setter_session_at, script_tags = excluded.script_tags,
+        tags_read = true, full_name = excluded.full_name, fetched_at = now()`;
     if (f) read++; else gone++;
   }
   const [left] = await sql<{ n: number }[]>`
@@ -100,6 +114,11 @@ export type SetterTagPlan = {
   failed?: Array<{ contactId: string; tag: string; error: string }>;
   gone?: string[];             // contacts GHL no longer has: nothing to tag, not a failure
   left?: number;
+  /** Script version tags to add (script-<segment>-<version>), and the versions current in GHL's custom values. */
+  scriptAdds?: Array<{ contactId: string; tag: string }>;
+  scripts?: Partial<Record<Segment, string>>;
+  /** Setter Session At to write (pre-webinar leads: their session, before their tag goes on). */
+  sessionWrites?: Array<{ contactId: string; value: string }>;
 };
 
 /**
@@ -133,11 +152,27 @@ export async function reconcileSetterTags(sql: postgres.Sql, creds: ghl.GhlCreds
     for (const id of should) if (!have.has(id)) toAdd.push({ contactId: id, tag });
     for (const id of have) if (known.has(id) && !want.get(id)?.has(tag)) toRemove.push({ contactId: id, tag });
   }
-  const plan: SetterTagPlan = { ...base, open, toAdd, toRemove };
+  // the session a pre-webinar lead signed up for, on the contact before the tag (the engine's Setter cadence calls the morning of it)
+  const sessionWrites: NonNullable<SetterTagPlan["sessionWrites"]> = [];
+  for (const e of data.episodes) {
+    if (e.segment !== "pre_webinar" || !e.contactId || !want.get(e.contactId)?.has(SEGMENT_TAG.pre_webinar)) continue;
+    const value = e.sessionAt.toISOString();
+    if (data.inputs.fields.get(e.contactId)?.setterSessionAt !== value) sessionWrites.push({ contactId: e.contactId, value });
+  }
+  // the script version each open lead is worked with: the one current when their window opened (GHL custom values, James's to change)
+  const scripts = currentScripts(await ghl.listCustomValues(creds));
+  const segOfTag = new Map((Object.entries(SEGMENT_TAG) as [Segment, string][]).map(([s, t]) => [t, s]));
+  const fieldsOf = (id: string) => data.inputs.fields.get(id);
+  // a row read before the script tags were kept doesn't know them yet: wait for its re-read rather than tag a second version
+  const readTags = await sql<{ contact_id: string }[]>`select contact_id from trc.setter_contact_fields where tags_read`;
+  const known2 = new Set(readTags.map((r) => r.contact_id));
+  const scriptAdds = scriptTagsToAdd(new Map([...want].filter(([id]) => known2.has(id))), segOfTag, (id) => fieldsOf(id)?.scriptTags, scripts);
+  const plan: SetterTagPlan = { ...base, open, toAdd, toRemove, scriptAdds, scripts, sessionWrites };
   if (!opts.live) return plan;
 
-  // removals first: a lead who booked leaves Daniel's list before anything else
-  const work = [...toRemove.map((w) => ({ ...w, add: false })), ...toAdd.map((w) => ({ ...w, add: true }))];
+  const sessionOf = new Map(sessionWrites.map((w) => [w.contactId, w.value]));
+  // removals first: a lead who booked leaves Daniel's list before anything else; script tags last
+  const work = [...toRemove.map((w) => ({ ...w, add: false })), ...toAdd.map((w) => ({ ...w, add: true })), ...scriptAdds.map((w) => ({ ...w, add: true }))];
   const cap = opts.maxWrites ?? Infinity;
   let added = 0, removed = 0, done = 0;
   const failed: NonNullable<SetterTagPlan["failed"]> = [];
@@ -146,7 +181,17 @@ export async function reconcileSetterTags(sql: postgres.Sql, creds: ghl.GhlCreds
     if (done >= cap || (opts.deadline && Date.now() > opts.deadline)) break;
     done++;
     try {
-      if (w.add) { await ghl.addTags(creds, w.contactId, [w.tag]); added++; }
+      if (w.add) {
+        const session = w.tag === SEGMENT_TAG.pre_webinar ? sessionOf.get(w.contactId) : undefined;
+        if (session) {
+          await ghl.setContactFields(creds, w.contactId, { [FIELDS.setterSessionAt]: session });
+          await sql`update trc.setter_contact_fields set setter_session_at = ${session} where contact_id = ${w.contactId}`;
+          sessionOf.delete(w.contactId);
+        }
+        await ghl.addTags(creds, w.contactId, [w.tag]);
+        if (w.tag.startsWith("script-")) await sql`update trc.setter_contact_fields set script_tags = array_append(script_tags, ${w.tag}) where contact_id = ${w.contactId}`;
+        added++;
+      }
       else { await ghl.removeTags(creds, w.contactId, [w.tag]); removed++; }
     } catch (err) {
       // deleted or merged in GHL since its fields were read: mark it gone so the next run leaves it out, not a failure
@@ -158,10 +203,77 @@ export async function reconcileSetterTags(sql: postgres.Sql, creds: ghl.GhlCreds
       failed.push({ contactId: w.contactId, tag: w.tag, error: err instanceof Error ? err.message.slice(0, 160) : String(err) });
     }
   }
-  return { ...plan, added, removed, failed, gone, left: work.length - done };
+  // a pre-webinar lead already tagged whose session changed (they re-registered for another one)
+  for (const [contactId, value] of sessionOf) {
+    if (done >= cap || (opts.deadline && Date.now() > opts.deadline)) break;
+    done++;
+    try {
+      await ghl.setContactFields(creds, contactId, { [FIELDS.setterSessionAt]: value });
+      await sql`update trc.setter_contact_fields set setter_session_at = ${value} where contact_id = ${contactId}`;
+    } catch (err) {
+      failed.push({ contactId, tag: "Setter Session At", error: err instanceof Error ? err.message.slice(0, 160) : String(err) });
+    }
+  }
+  return { ...plan, added, removed, failed, gone, left: work.length + sessionOf.size - done };
 }
 
 export const summarizeSetterTags = (p: SetterTagPlan) => ({
   ...p, toAdd: p.toAdd.length, toRemove: p.toRemove.length, failed: p.failed?.length ?? 0, gone: p.gone?.length ?? 0,
+  scriptAdds: p.scriptAdds?.length ?? 0, sessionWrites: p.sessionWrites?.length ?? 0, sampleScript: (p.scriptAdds ?? []).slice(0, 5),
   sampleAdd: p.toAdd.slice(0, 5), sampleRemove: p.toRemove.slice(0, 5), failures: (p.failed ?? []).slice(0, 5),
+});
+
+export type SetterPipelinePlan = {
+  mode: "dry-run" | "live";
+  aborted?: string;
+  /** Cards per stage, as they should be. */
+  stages: Record<string, number>;
+  writes: Array<{ contactId: string; stage: string; status: string; value: number; name: string; from: string | null; why: string }>;
+  written?: number;
+  failed?: Array<{ contactId: string; error: string }>;
+  left?: number;
+};
+
+/**
+ * James's setter pipeline in GHL ("TRC – Setter Outreach"): one card per lead the team has touched, moved to where GHL's own records
+ * say they are (setter-pipeline.ts). Writes only when live (SETTER_PIPELINE=live); otherwise a dry run listing every card it would
+ * create or move. Only this pipeline's cards are ever written, and none is ever deleted. A card moved by hand is moved back on the
+ * next run: the pipeline shows what happened, not what someone dragged.
+ */
+export async function reconcileSetterPipeline(sql: postgres.Sql, creds: ghl.GhlCreds, opts: { live: boolean; maxWrites?: number; deadline?: number }): Promise<SetterPipelinePlan> {
+  const mode = opts.live ? "live" : "dry-run";
+  const base: SetterPipelinePlan = { mode, stages: {}, writes: [] };
+  const data = await loadSetter(sql);
+  if (!data.inputs.registrations.length) return { ...base, aborted: "no registrations" };
+  const blocking = data.gaps.filter((g) => g.includes("booked time") || g.includes("calls and texts"));
+  if (blocking.length) return { ...base, aborted: blocking.join("; ") };
+  const now = new Date();
+  const want = desiredCards(data.episodes, { now, messages: data.messages, team: data.team, fields: data.inputs.fields, credited: data.credited,
+    showedFor: (e) => attendance(e, e.sessionAt, data.inputs) === "attended" });
+  const stages: Record<string, number> = {};
+  for (const c of want.values()) stages[c.stage] = (stages[c.stage] ?? 0) + 1;
+  const have = await ghl.pipelineOpportunities(creds, PIPELINE_ID);
+  const stageName = new Map(Object.entries(STAGE_ID).map(([k, v]) => [v, k]));
+  const todo = cardWrites(want, have, data.names);
+  const writes = todo.map((w) => ({ contactId: w.contactId, stage: w.card.stage, status: w.card.status, value: w.card.value, name: w.name,
+    from: w.current ? `${stageName.get(w.current.stageId) ?? w.current.stageId}/${w.current.status}` : null, why: w.card.why }));
+  const plan: SetterPipelinePlan = { ...base, stages, writes };
+  if (!opts.live) return plan;
+  let written = 0, done = 0;
+  const failed: NonNullable<SetterPipelinePlan["failed"]> = [];
+  for (const w of todo) {
+    if (done >= (opts.maxWrites ?? Infinity) || (opts.deadline && Date.now() > opts.deadline)) break;
+    done++;
+    try {
+      await ghl.upsertOpportunity(creds, { pipelineId: PIPELINE_ID, contactId: w.contactId, stageId: STAGE_ID[w.card.stage], status: w.card.status, value: w.card.value, name: w.name });
+      written++;
+    } catch (err) {
+      failed.push({ contactId: w.contactId, error: err instanceof Error ? err.message.slice(0, 160) : String(err) });
+    }
+  }
+  return { ...plan, written, failed, left: todo.length - done };
+}
+
+export const summarizeSetterPipeline = (p: SetterPipelinePlan) => ({
+  ...p, writes: p.writes.length, failed: p.failed?.length ?? 0, sample: p.writes.slice(0, 8), failures: (p.failed ?? []).slice(0, 5),
 });

@@ -10,6 +10,7 @@ import {
   activity, attendance, ratio, segmentNumbers, CADENCE_DAYS, BOOK_GRACE_MIN, CONNECTED_CALL_S, DIAL_COLLAPSE_MIN, POSITIVE_OUTCOMES, SALE_DAYS,
   SEGMENTS, SEGMENT_LABEL, SEGMENT_TAG, SETTER_FROM, TARGETS, type Segment, type SegmentNumbers, type Target,
 } from "@/lib/setter-core";
+import { STAGES, STAGE_LABEL, SCRIPT_VALUE, desiredCards, scriptVersionOf } from "@/lib/setter-pipeline";
 import { Section } from "../ui";
 import { Tabs } from "../tabs";
 
@@ -136,7 +137,7 @@ export default async function Setter({ searchParams }: { searchParams: Promise<{
     return <main><Tabs active="setter" /><div className="notice err"><b>The setter report couldn&apos;t load.</b> The cause is in the Vercel logs under &quot;[setter]&quot;.</div></main>;
   }
   const last = steps[0]?.detail ?? {};
-  const stepErrors = (["ghl_messages", "setter_fields", "setter_tags"] as const).filter((k) => last[k] && !last[k]!.ok).map((k) => `${k}: ${last[k]!.error ?? "failed"}`);
+  const stepErrors = (["ghl_messages", "setter_fields", "setter_tags", "setter_pipeline"] as const).filter((k) => last[k] && !last[k]!.ok).map((k) => `${k}: ${last[k]!.error ?? "failed"}`);
   const tagPlan = last.setter_tags?.detail as { mode?: string; aborted?: string; toAdd?: number; toRemove?: number; added?: number; removed?: number; left?: number; failed?: number } | undefined;
 
   const ctx = { now, messages: data.messages, team: data.team, fields: data.inputs.fields, credited: data.credited,
@@ -152,6 +153,34 @@ export default async function Setter({ searchParams }: { searchParams: Promise<{
   const unmatched = sorted
     .reduce((a, t) => { const z = data.zoomJoiners.get(t.sessionAt.toISOString()); return a + (z ? z.joined - z.matched : 0); }, 0);
   const people = activity(data.messages, data.team, from, to);
+
+  // James's pipeline: where each touched lead's card belongs now (the same rule the sync writes to GHL)
+  const cards = desiredCards(data.episodes, ctx);
+  const stageCount = STAGES.map((st) => [...cards.values()].filter((c) => c.stage === st).length);
+  const pipePlan = last.setter_pipeline?.detail as { mode?: string; aborted?: string; writes?: number; written?: number; failed?: number; left?: number } | undefined;
+  const pipeLine = !pipePlan ? "not run yet"
+    : pipePlan.aborted ? `not run (${pipePlan.aborted})`
+    : pipePlan.mode === "live" ? `live. Last run wrote ${pipePlan.written ?? 0} card${pipePlan.written === 1 ? "" : "s"}${pipePlan.left ? `; ${pipePlan.left} more next run` : ""}${pipePlan.failed ? `; ${pipePlan.failed} failed` : ""}.`
+    : `dry run (nothing written to GHL). It would create or move ${pipePlan.writes ?? 0} card${pipePlan.writes === 1 ? "" : "s"}.`;
+
+  // Script versions: every window since the report began, by the version tag on the contact (the one current when they entered)
+  const byScript = SEGMENTS.map((seg) => {
+    const eps = data.episodes.filter((e) => e.segment === seg && e.enteredAt <= now);
+    const versions = new Map<string, typeof eps>();
+    for (const e of eps) {
+      const v = (e.contactId ? scriptVersionOf(data.inputs.fields.get(e.contactId)?.scriptTags, seg) : null) ?? "";
+      versions.set(v, [...(versions.get(v) ?? []), e]);
+    }
+    return { seg, rows: [...versions].sort(([a], [b]) => (a === "" ? 1 : b === "" ? -1 : a.localeCompare(b))).map(([v, list]) => ({ v, n: segmentNumbers(seg, list, ctx) })) };
+  });
+
+  // Calls the engine's Setter cadence has due (Next Call Due on the contact, as of its last read): due today, and overdue (an earlier day)
+  const openEps = data.episodes.filter((e) => e.contactId && !e.bookedAt && !e.unreachable && e.enteredAt <= now && now < e.endsAt);
+  const due = openEps
+    .map((e) => ({ e, day: data.inputs.fields.get(e.contactId!)?.nextCallDue ?? null }))
+    .filter((x): x is { e: typeof x.e; day: string } => !!x.day && x.day <= today)
+    .sort((a, b) => a.day.localeCompare(b.day));
+  const overdue = due.filter((x) => x.day < today);
   const tagLine = !tagPlan ? null
     : tagPlan.aborted ? `not run (${tagPlan.aborted})`
     : tagPlan.mode === "live" ? `live. Last run added ${tagPlan.added ?? 0} and removed ${tagPlan.removed ?? 0}${tagPlan.left ? `; ${tagPlan.left} more next run` : ""}${tagPlan.failed ? `; ${tagPlan.failed} failed` : ""}.`
@@ -262,6 +291,50 @@ export default async function Setter({ searchParams }: { searchParams: Promise<{
               </tbody>
             </table>
           </div>
+        </Section>
+
+        <Section title="Setter pipeline" intro="James's pipeline in GHL (TRC – Setter Outreach). A card appears once the team calls or texts a lead in a window and moves on its own: Responded on a text back or a connected call, Booked on a call booked in the window, Showed when that call happens, Won on a sale credited to the setters. Lost: a STOP, Last Outcome Not Interested / Financial DQ / Do Not Call, a lost or DQ Sales Call, or day 10 after the webinar with no booking. A card moved by hand is moved back on the next sync.">
+          <div className="table-wrap">
+            <table>
+              <thead><tr>{STAGES.map((st) => <th key={st}>{STAGE_LABEL[st]}</th>)}<th>All</th></tr></thead>
+              <tbody><tr>{stageCount.map((n, i) => <td key={STAGES[i]}>{n}</td>)}<td>{cards.size}</td></tr></tbody>
+            </table>
+          </div>
+          <p className="muted small">GHL pipeline: {pipeLine}</p>
+        </Section>
+
+        <Section title="By script version" intro={`Every lead since ${shortDay(laYmd(SETTER_FROM))}, by the script version they were worked with. A lead is tagged with the version that was current when their window opened (script-<segment>-<version>) and keeps it. To start a new script, change the version in GHL: Settings › Custom Values › "${SCRIPT_VALUE.no_show}" (and the other two). "Not tagged": leads from before script tags started.`}>
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>Segment</th><th>Script</th><th>Leads</th><th>Contacted</th><th>Combined response</th><th>Responders who booked</th><th>Booked</th></tr></thead>
+              <tbody>
+                {byScript.flatMap(({ seg, rows }) => rows.map(({ v, n }) => (
+                  <tr key={`${seg}-${v}`}>
+                    <td>{SEGMENT_LABEL[seg]}</td><td>{v ? <code>{v}</code> : <span className="muted">Not tagged</span>}</td><td>{n.leads}</td>
+                    <td>{n.contacted} <span className="muted">· {pctText(ratio(n.contacted, n.eligible))}</span></td>
+                    <td>{n.responded} <span className="muted">· {pctText(ratio(n.responded, n.contacted))}</span></td>
+                    <td>{n.respondersBooked} <span className="muted">· {pctText(ratio(n.respondersBooked, n.responded))}</span></td>
+                    <td>{n.booked} <span className="muted">· {pctText(ratio(n.booked, n.leads))}</span></td>
+                  </tr>
+                )))}
+              </tbody>
+            </table>
+          </div>
+        </Section>
+
+        <Section title="Calls due" intro="Open setter leads whose Next Call Due (set by the engine's Setter cadence when a call is due, cleared when it's dialed) is today or earlier, as of each contact's last read (every 3 hours). Overdue = due on an earlier day and still not dialed.">
+          <p>{due.length - overdue.length} due today · <b>{overdue.length} overdue</b></p>
+          {overdue.length > 0 && (
+            <div className="table-wrap">
+              <table>
+                <thead><tr><th>Lead</th><th>Segment</th><th>Due since</th></tr></thead>
+                <tbody>{overdue.slice(0, 50).map(({ e, day }) => (
+                  <tr key={e.contactId!}><td><a href={`https://app.gohighlevel.com/v2/location/uIbhnKYVOLg9JOk0MyyD/contacts/detail/${e.contactId}`} target="_blank" rel="noreferrer">{data.names.get(e.contactId!) ?? e.contactId}</a></td>
+                    <td>{SEGMENT_LABEL[e.segment]}</td><td>{shortDay(day)}</td></tr>
+                ))}</tbody>
+              </table>
+            </div>
+          )}
         </Section>
 
         <Section title="Setter lists right now" intro={`Leads whose window is running, who haven't booked and can be reached. Each carries its segment's tag in GHL, which the smart lists read. The post-webinar lists start ${BOOK_GRACE_MIN} minutes after the webinar ends and run to the end of day ${CADENCE_DAYS}.`}>
