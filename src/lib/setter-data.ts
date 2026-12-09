@@ -20,6 +20,8 @@ export type SetterData = Episodes & {
   credited: Map<Episode, Sale[]>;
   /** What the numbers can't see yet. */
   gaps: string[];
+  /** Contact id → the person's name (GHL), else their email: the pipeline card's name. */
+  names: Map<string, string>;
 };
 
 /** Everything the report and the tags read, from the store. */
@@ -37,11 +39,29 @@ export async function loadSetter(sql: Sql, now = new Date()): Promise<SetterData
       select zi.session_at, max(za.last_leave_at) as last_leave from trc.zoom_instances zi
       join trc.zoom_attendees za on za.instance_uuid = zi.uuid
       where zi.kind = 'webinar' and zi.participants_fetched and zi.session_at >= ${SETTER_FROM} group by zi.session_at`;
-  const fieldsRows = await sql<{ contact_id: string; attendance: string | null; session_start: Date | null; last_outcome: string | null; unreachable: boolean; customer: boolean }[]>`
-      select contact_id, attendance, session_start, last_outcome, unreachable, customer from trc.setter_contact_fields where not gone`;
-  const appts = await sql<{ contact_id: string | null; email: string | null; booked_at: Date | null; start_at: Date; status: string | null }[]>`
-      select contact_id, email, booked_at, start_at, appointment_status as status from trc.appointments
-      where kind in ('onboarding', 'sales') and start_at >= ${new Date(SETTER_FROM.getTime() - 60 * DAY)}`;
+  const fieldsRows = await sql<{ contact_id: string; attendance: string | null; session_start: Date | null; last_outcome: string | null; unreachable: boolean; customer: boolean;
+    next_call_due: string | null; setter_session_at: string | null; script_tags: string[]; full_name: string | null; entry_reason: string | null }[]>`
+      select contact_id, attendance, session_start, last_outcome, unreachable, customer, next_call_due, setter_session_at, script_tags, full_name, entry_reason
+      from trc.setter_contact_fields where not gone`;
+  // whether each booked call happened: the welcome call's show rule (onboarding_attribution: GHL's mark, the Sales Call, Zoom), and for
+  // a sales call GHL's mark or its Sales Call; the newest disposition filed on it
+  const appts = await sql<{ contact_id: string | null; email: string | null; booked_at: Date | null; start_at: Date; status: string | null; showed: boolean | null; disposition: string | null }[]>`
+      select a.contact_id, a.email, a.booked_at, a.start_at, a.appointment_status as status,
+        case
+          when a.kind = 'onboarding' then (select oa.attended from trc.onboarding_attribution oa where oa.id = a.id)
+          when a.appointment_status = 'showed' then true
+          when a.appointment_status = 'noshow' then false
+          when sc.showed then true
+          when sc.no_show then false
+        end as showed,
+        sc.disposition
+      from trc.appointments a
+      left join lateral (
+        select bool_or(s.outcome = 'showed' or s.disposition is not null) as showed, bool_or(s.outcome = 'no_show') as no_show,
+          (array_agg(s.disposition order by s.updated_at desc nulls last) filter (where s.disposition is not null))[1] as disposition
+        from trc.sales_calls s where s.appointment_id = a.id
+      ) sc on true
+      where a.kind in ('onboarding', 'sales') and a.start_at >= ${new Date(SETTER_FROM.getTime() - 60 * DAY)}`;
   const msgs = await sql<{ contact_id: string; channel: "call" | "sms"; direction: string; source: string | null; user_id: string | null; status: string | null; duration_s: number | null; at: Date; opt_out: boolean }[]>`
       select contact_id, channel, direction, source, user_id, status, duration_s, at, opt_out from trc.ghl_messages where at >= ${new Date(SETTER_FROM.getTime() - 14 * DAY)}`;
   const team = await sql<{ user_id: string; name: string | null; email: string }[]>`select user_id, name, email from trc.team where user_id is not null`;
@@ -70,8 +90,9 @@ export async function loadSetter(sql: Sql, now = new Date()): Promise<SetterData
     registrations: regs.map((r) => ({ contactId: r.contact_id, email: r.email, createdAt: r.created_at, sessionAt: r.session_at })),
     zoomAttended,
     zoomSessions: new Map(sessions.map((s) => [s.session_at.toISOString(), s.last_leave])),
-    fields: new Map<string, ContactFields>(fieldsRows.map((f) => [f.contact_id, { attendance: f.attendance, sessionStart: f.session_start, lastOutcome: f.last_outcome, unreachable: f.unreachable, customer: f.customer }])),
-    appointments: appts.map((a): Appointment => ({ contactId: a.contact_id, email: a.email, bookedAt: a.booked_at, startAt: a.start_at, status: a.status })),
+    fields: new Map<string, ContactFields>(fieldsRows.map((f) => [f.contact_id, { attendance: f.attendance, sessionStart: f.session_start, lastOutcome: f.last_outcome,
+      unreachable: f.unreachable, customer: f.customer, nextCallDue: f.next_call_due, setterSessionAt: f.setter_session_at, scriptTags: f.script_tags ?? [], entryReason: f.entry_reason }])),
+    appointments: appts.map((a): Appointment => ({ contactId: a.contact_id, email: a.email, bookedAt: a.booked_at, startAt: a.start_at, status: a.status, showed: a.showed, disposition: a.disposition })),
   };
   const gaps: string[] = [];
   if (state.length < 2) gaps.push("GHL's calls and texts have not been read yet");
@@ -88,5 +109,25 @@ export async function loadSetter(sql: Sql, now = new Date()): Promise<SetterData
   return {
     ...built, inputs, gaps, messages, team: teamIds, sales, credited, zoomJoiners,
     teamNames: new Map(team.map((t) => [t.user_id, t.name?.trim() || t.email])),
+    names: new Map([
+      ...regs.filter((r) => r.contact_id && r.email).map((r) => [r.contact_id!, r.email!] as [string, string]),
+      ...fieldsRows.filter((f) => f.full_name?.trim()).map((f) => [f.contact_id, f.full_name!.trim()] as [string, string]),
+    ]),
   };
+}
+
+/**
+ * The registrants whose contact fields (and DND) the next sync reads, at most `cap`: never read first, because until every registrant
+ * is read the segment tags wait (reconcileSetterTags) and re-reads must not crowd them out; then the oldest reads (3 hours, or 24 for
+ * a contact GHL refused, which can be temporary).
+ */
+export async function dueSetterContacts(sql: Sql, recent: Date, cap: number): Promise<Array<{ contact_id: string }>> {
+  return sql<{ contact_id: string }[]>`
+    select r.contact_id from trc.registrations r
+    left join trc.setter_contact_fields f on f.contact_id = r.contact_id
+    where r.contact_id is not null and coalesce(r.session_at, r.created_at) >= ${recent}
+      and (f.contact_id is null or f.fetched_at < now() - (case when f.gone then interval '24 hours' else interval '3 hours' end))
+    group by r.contact_id, f.contact_id, f.fetched_at
+    order by (f.contact_id is null) desc, f.fetched_at nulls first, r.contact_id
+    limit ${cap}`;
 }

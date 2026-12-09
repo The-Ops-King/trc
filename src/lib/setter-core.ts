@@ -20,10 +20,25 @@ export const WEBINAR_LENGTH_MIN = 120;                         // when Zoom has 
 export const CONNECTED_CALL_S = 30;                            // a call of 30s or more reached a person (shorter: voicemail or hang-up)
 export const DIAL_COLLAPSE_MIN = 15;                           // a redial within 15 minutes is the same attempt (double-dial)
 export const SALE_DAYS = 30;                                   // a sale counts for the segment within 30 days of entering it
-/** Jim's v6 GHL fields and the engine's dial cadence field (TRC contact field ids). */
-export const FIELDS = { attendance: "RzUb7vwDjQnUKYVoH8eC", sessionStart: "sQ3aeYpnN73B5oNHt2vT", lastOutcome: "rlEcwU499RWkMsDeiKtj" } as const;
-/** Last Outcome values that mean a positive conversation. */
-export const POSITIVE_OUTCOMES: ReadonlySet<string> = new Set(["Connected Callback Set", "Booked"]);
+/**
+ * Jim's v6 GHL fields, the engine's dial cadence fields, and Setter Session At (TRC contact field ids). Setter Session At is ours: the
+ * session a pre-webinar lead signed up for, as an ISO time, written before their tag so the engine's Setter cadence can call the
+ * morning of the webinar.
+ */
+export const FIELDS = {
+  attendance: "RzUb7vwDjQnUKYVoH8eC", sessionStart: "sQ3aeYpnN73B5oNHt2vT", lastOutcome: "rlEcwU499RWkMsDeiKtj",
+  nextCallDue: "NgnnUlEX79DoZ0sDB13G", entryReason: "8jSKsu61K3Encsw4oJIb", setterSessionAt: "uUanmS2UfTda9u3rRA1i",
+} as const;
+/** Last Outcome options (GHL's labels, exactly) that mean a positive conversation. */
+export const POSITIVE_OUTCOMES: ReadonlyArray<string> = ["Connected, Callback Set", "Booked"];
+/** Last Outcome options that end the lead (Not Interested, DQ, Do Not Call). */
+/** Entry Reason values the engine's Setter cadence writes (D405); any other reason is the Leap dial cadence's. */
+export const SETTER_REASONS: ReadonlyArray<string> = ["Pre-webinar", "Webinar no-show", "Attended, no booking"];
+export const LOST_OUTCOMES: ReadonlyArray<string> = ["Connected, Not Interested", "Financial DQ", "Do Not Call"];
+/** A Last Outcome compared on its letters alone, so "Connected Callback Set" and "Connected, Callback Set" are one option. */
+const outcomeKey = (s: string | null | undefined) => (s ?? "").toLowerCase().replace(/[^a-z]/g, "");
+export const isPositiveOutcome = (s: string | null | undefined) => !!s && POSITIVE_OUTCOMES.some((o) => outcomeKey(o) === outcomeKey(s));
+export const isLostOutcome = (s: string | null | undefined) => !!s && LOST_OUTCOMES.some((o) => outcomeKey(o) === outcomeKey(s));
 /** GHL tags that mean the person already bought: they are nobody's setter lead (the Leap dial cadence and delivery own them). */
 export const CUSTOMER_TAG = /^(leap-buyer|stat-customer|pay-paid-full|purchased\b.*)$/i;
 /** GHL tags that mean the phone can't be reached. */
@@ -50,8 +65,22 @@ export type ContactFields = {
   unreachable?: boolean;
   /** Already a customer by their GHL tags (CUSTOMER_TAGS): a setter doesn't work them. */
   customer?: boolean;
+  /** Next Call Due (the engine's cadence sets it when a call is due, clears it after the dial): yyyy-MM-dd, or null. */
+  nextCallDue?: string | null;
+  /** Entry Reason: which dial cycle the contact is in (Setter cadence: Pre-webinar / Webinar no-show / Attended, no booking). */
+  entryReason?: string | null;
+  /** Setter Session At as GHL holds it (ISO), so it is only written when it changes. */
+  setterSessionAt?: string | null;
+  /** The contact's script version tags (script-<segment>-<version>). */
+  scriptTags?: ReadonlyArray<string>;
 };
-export type Appointment = { contactId: string | null; email: string | null; bookedAt: Date | null; startAt: Date; status?: string | null };
+export type Appointment = {
+  contactId: string | null; email: string | null; bookedAt: Date | null; startAt: Date; status?: string | null;
+  /** Whether the call happened (the dashboard's show rule: GHL's mark, the Sales Call, Zoom); null = not known yet. */
+  showed?: boolean | null;
+  /** The Sales Call's disposition for this slot, when one was filed. */
+  disposition?: string | null;
+};
 export type Message = {
   contactId: string; channel: "call" | "sms"; direction: string; source: string | null; userId: string | null; status: string | null;
   durationS: number | null; at: Date; optOut?: boolean;
@@ -86,6 +115,8 @@ export type Episode = {
   endsAt: Date;
   /** The first call booked in the window (null: none yet). */
   bookedAt: Date | null;
+  /** That booking. */
+  booking?: Appointment | null;
   /** DND or no phone in GHL: nobody can call or text them, so they are not judged and not tagged. */
   unreachable: boolean;
 };
@@ -261,7 +292,8 @@ export function buildEpisodes(inp: Inputs): Episodes {
   }
   for (const e of kept) {
     const list = apptsFor(e, e.person);
-    e.bookedAt = list.map((a) => a.bookedAt).filter((d): d is Date => !!d && d >= e.enteredAt && d < e.endsAt).sort((a, b) => +a - +b)[0] ?? null;
+    e.booking = list.filter((a) => !!a.bookedAt && a.bookedAt >= e.enteredAt && a.bookedAt < e.endsAt).sort((a, b) => +a.bookedAt! - +b.bookedAt!)[0] ?? null;
+    e.bookedAt = e.booking?.bookedAt ?? null;
   }
   return { episodes: kept, sessions: [...tallies.values()].sort((a, b) => +a.sessionAt - +b.sessionAt), noSession };
 }
@@ -411,7 +443,7 @@ export function segmentNumbers(seg: Segment | "all", eps: ReadonlyArray<Episode>
     if (back) n.textedBack++;
     if (responded) n.responded++;
     const outcome = list[0]!.contactId ? ctx.fields.get(list[0]!.contactId)?.lastOutcome : null;
-    if (contacted && outcome) { n.outcomesFiled++; if (POSITIVE_OUTCOMES.has(outcome)) n.positive++; }
+    if (contacted && outcome) { n.outcomesFiled++; if (isPositiveOutcome(outcome)) n.positive++; }
     if (booked && responded) n.respondersBooked++;
   }
   return n;
