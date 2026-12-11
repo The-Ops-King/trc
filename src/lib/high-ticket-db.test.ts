@@ -23,18 +23,31 @@ test("high ticket by amount; Shop Pay from GHL Payment records; a Sales Call nev
       ])}`;
       await tx`insert into trc.ghl_contacts ${tx([
         { contact_id: "C_JAMIE", email: "Jamie@X.com" }, { contact_id: "C_LUPITA", email: "lupita@x.com" }, { contact_id: "C_ANN", email: "ann@x.com" },
+        { contact_id: "C_BEA", email: "bea@x.com" }, { contact_id: "C_RON", email: "ron@x.com" },
       ])}`;
       // Lupita's Sales Call says Shop Pay (she paid on Whop): before 025 this was a second purchase
       await tx`insert into trc.sales_calls ${tx([
         { id: "sc1", external_id: "a1@x", appointment_id: "a1", contact_id: "C_LUPITA", slot_at: at("2026-12-07T20:00:00Z"), disposition: "closed_won", cash_collected: 7777, payment_terms: "Shop Pay", package: null },
         { id: "sc2", external_id: "a2@x", appointment_id: "a2", contact_id: "C_JAMIE", slot_at: at("2026-12-07T20:00:00Z"), disposition: "closed_won", cash_collected: 9997, payment_terms: "Shop Pay", package: "ignite" },
+        // a later call about another package does not relabel the earlier payment
+        { id: "sc3", external_id: "a3@x", appointment_id: "a3", contact_id: "C_JAMIE", slot_at: at("2026-12-20T20:00:00Z"), disposition: "closed_won", cash_collected: 1, payment_terms: "Shop Pay", package: "4m" },
+        // Bea's closer closed her: her $500 deposit is high ticket
+        { id: "sc4", external_id: "a4@x", appointment_id: "a4", contact_id: "C_BEA", slot_at: at("2026-12-09T17:00:00Z"), disposition: "deposit", cash_collected: 500, payment_terms: "Shop Pay Installments", package: null },
       ])}`;
-      await tx`insert into trc.ghl_payments ${tx([
+      await tx`insert into trc.ghl_payments ${tx(([
         ghlPaymentRow({ id: "gp1", properties: { processor: "shopify", type: "paid_in_full", status: "succeeded", amount: 9997, occurred_at: "2026-12-07T23:36:22Z", contact_id: "C_JAMIE", transaction_id: "194202" } }),
         ghlPaymentRow({ id: "gp2", properties: { processor: "whop", type: "paid_in_full", status: "succeeded", amount: 7777, occurred_at: "2026-12-08T09:42:40Z", contact_id: "C_LUPITA", transaction_id: "pay_x" } }),
         ghlPaymentRow({ id: "gp3", properties: { processor: "shopify", type: "deposit", status: "succeeded", amount: "$2,000", occurred_at: "2026-12-09T18:00:00Z", contact_id: "C_ANN", transaction_id: "194300" } }),
         ghlPaymentRow({ id: "gp4", properties: { processor: "shopify", type: "paid_in_full", status: "failed", amount: 9997, occurred_at: "2026-12-09T18:00:00Z", contact_id: "C_ANN", transaction_id: "194301" } }),
-      ])}`;
+        ghlPaymentRow({ id: "gp5", properties: { processor: ["shopify"], type: ["deposit"], status: ["succeeded"], amount: { currency: "USD", value: 500 }, occurred_at: "2026-12-09", contact_id: "C_BEA", transaction_id: "194400" } }),
+        // Ron paid $9,997 and was refunded in full (the refund is its own record, negative): he no longer counts
+        ghlPaymentRow({ id: "gp6", properties: { processor: "shopify", type: "Paid In Full", status: "succeeded", amount: "9997", occurred_at: "2026-12-05T18:00:00Z", contact_id: "C_RON", transaction_id: "194500" } }),
+        ghlPaymentRow({ id: "gp7", properties: { processor: "shopify", type: "refund", status: "refunded", amount: -9997, occurred_at: "2026-12-06T18:00:00Z", contact_id: "C_RON", transaction_id: "r194500" } }),
+        // a relay under another processor name is not read (it could be a Whop payment)
+        ghlPaymentRow({ id: "gp8", properties: { processor: "zapier", type: "paid_in_full", status: "succeeded", amount: 7777, occurred_at: "2026-12-08T09:42:40Z", contact_id: "C_LUPITA", transaction_id: "z1" } }),
+        // a team member's test order (flagged by the sync) is not read
+        { ...ghlPaymentRow({ id: "gp9", properties: { processor: "shopify", type: "paid_in_full", status: "succeeded", amount: 9997, occurred_at: "2026-12-08T09:42:40Z", contact_id: "C_ANN", transaction_id: "t1" } }), excluded: true },
+      ] as Array<ReturnType<typeof ghlPaymentRow> & { excluded?: boolean }>).map((r) => ({ excluded: false, ...r })))}`;   // every row names every column
     });
     const pp = await sql<{ id: string; email_key: string; product_group: string; source: string; net_usd: number }[]>`
       select id, email_key, product_group, source, net_usd from trc.paid_payments order by id`;
@@ -49,10 +62,16 @@ test("high ticket by amount; Shop Pay from GHL Payment records; a Sales Call nev
     assert.ok(!("ghl_payment:gp4" in group), "a failed payment never counts");
     assert.ok(!pp.some((p) => p.id.startsWith("sales_call:")), "a Sales Call never makes a payment");
     assert.equal(pp.find((p) => p.id === "ghl_payment:gp1")!.email_key, "jamie@x.com");
+    assert.equal(group["ghl_payment:gp5"], "high_ticket");   // under $1,000, but a closer closed her
+    assert.ok(!("ghl_payment:gp6" in group), "a payment refunded in full no longer counts");
+    assert.ok(!("ghl_payment:gp8" in group) && !("ghl_payment:gp9" in group), "no relay, no team test order");
+    const bea = await sql<{ method: string; paid_at: Date }[]>`select method, paid_at from trc.paid_payments where id = 'ghl_payment:gp5'`;
+    assert.equal(bea[0]!.method, "shop_pay_installments");
+    assert.equal(bea[0]!.paid_at.toISOString(), "2026-12-09T20:00:00.000Z");   // a date-only day is noon Pacific
 
     const ht = await sql<{ email_key: string; payment_type: string }[]>`
       select email_key, payment_type from trc.purchases where trc.is_high_ticket(product_group) order by email_key`;
-    assert.deepEqual(ht.map((h) => h.email_key), ["ann@x.com", "chris@x.com", "dee@x.com", "jamie@x.com", "lupita@x.com"]);  // Lupita once
+    assert.deepEqual(ht.map((h) => h.email_key), ["ann@x.com", "bea@x.com", "chris@x.com", "dee@x.com", "jamie@x.com", "lupita@x.com"]);  // Lupita once
     assert.equal(ht.find((h) => h.email_key === "ann@x.com")!.payment_type, "payment_plan");   // a deposit: the rest is owed
     assert.equal(ht.find((h) => h.email_key === "jamie@x.com")!.payment_type, "pif");
   } finally {

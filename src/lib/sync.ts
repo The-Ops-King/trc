@@ -491,9 +491,15 @@ async function syncGhlPayments(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
       insert into trc.ghl_contacts (contact_id, full_name, email, phone) values (${contact_id}, ${k?.name ?? null}, ${k?.email ?? null}, ${k?.phone ?? null})
       on conflict (contact_id) do update set full_name = excluded.full_name, email = excluded.email, phone = excluded.phone, fetched_at = now()`;
   }
+  // a test or team buyer never counts, as on Whop
+  const team = await teamEmails(c.sql);
+  const people = await c.sql<{ id: string; email: string | null }[]>`
+    select p.id, g.email from trc.ghl_payments p left join trc.ghl_contacts g on g.contact_id = p.contact_id`;
+  const excluded = people.filter((x) => isTestOrTeam(x.email, null, team)).map((x) => x.id);
+  if (excluded.length) await c.sql`update trc.ghl_payments set excluded = true where id in ${c.sql(excluded)}`;
   const byProcessor: Record<string, number> = {};
   for (const r of rows) byProcessor[r.processor ?? "none"] = (byProcessor[r.processor ?? "none"] ?? 0) + 1;
-  return { ok: true, detail: { records: rows.length, byProcessor, contactsRead: missing.length } };
+  return { ok: true, detail: { records: rows.length, byProcessor, contactsRead: missing.length, testOrTeam: excluded.length } };
 }
 
 // ---------------------------------------------------------------------------

@@ -141,7 +141,7 @@ export async function highTicketBuyers(from: Date, to: Date, host: string | null
     select pa.email_key as email,
            coalesce((select contact_id from trc.registrations r where lower(r.email) = pa.email_key and contact_id is not null order by created_at desc limit 1),
                     -- a Shop Pay buyer who never registered: the contact on their Sales Call
-                    (select sc.contact_id from trc.paid_payments p join trc.sales_calls sc on p.id = 'sales_call:' || sc.id
+                    (select sc.contact_id from trc.paid_payments p join trc.ghl_payments sc on p.id = 'ghl_payment:' || sc.id
                       where p.email_key = pa.email_key and p.source = 'shop_pay' and sc.contact_id is not null limit 1)) as contact_id,
            pa.product_group, pa.first_paid_at, pa.cash_usd as cash, pa.payment_type, pa.session_at,
            (select bool_or(o.attended) from trc.onboarding_attribution o

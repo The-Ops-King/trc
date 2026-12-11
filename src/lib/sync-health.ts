@@ -14,7 +14,8 @@ const STATE = "sync_alerts";
 export async function lastPaymentsSyncAt(sql: postgres.Sql): Promise<Date | null> {
   const [row] = await sql<Array<{ at: Date | null }>>`
     select max(started_at) as at from trc.sync_runs
-    where finished_at is not null and coalesce((detail->'whop_payments'->>'ok')::boolean, false) and coalesce((detail->'ghl_payments'->>'ok')::boolean, false)`;
+    where finished_at is not null and coalesce((detail->'whop_payments'->>'ok')::boolean, false) and coalesce((detail->'ghl_payments'->>'ok')::boolean, false)
+      and coalesce((detail->'whop_payments'->'detail'->>'complete')::boolean, true)`;
   return row?.at ?? null;
 }
 
