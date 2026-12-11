@@ -10,10 +10,18 @@ const STATE = "sync_alerts";
  * Start of the newest run whose data steps all succeeded: what "Updated" on the page means. A write-back step (the partial tag)
  * failing does not hold it back; any step that reads data for the page does.
  */
+/** When the dash's payments were last read whole (Whop and GHL's Payment records both read): the payments run every 5 minutes, or a full run. */
+export async function lastPaymentsSyncAt(sql: postgres.Sql): Promise<Date | null> {
+  const [row] = await sql<Array<{ at: Date | null }>>`
+    select max(started_at) as at from trc.sync_runs
+    where finished_at is not null and coalesce((detail->'whop_payments'->>'ok')::boolean, false) and coalesce((detail->'ghl_payments'->>'ok')::boolean, false)`;
+  return row?.at ?? null;
+}
+
 export async function lastDataSyncAt(sql: postgres.Sql): Promise<Date | null> {
   const [row] = await sql<Array<{ at: Date | null }>>`
     select max(r.started_at) as at from trc.sync_runs r
-    where r.finished_at is not null and r.detail is not null
+    where r.finished_at is not null and r.detail is not null and r.trigger <> 'payments'
       and not exists (select 1 from jsonb_each(r.detail) e(k, v)
                       where coalesce((e.v->>'ok')::boolean, false) = false and e.k not in ${sql(WRITE_BACK_STEPS)})`;
   return row?.at ?? null;
@@ -27,7 +35,7 @@ export async function lastDataSyncAt(sql: postgres.Sql): Promise<Date | null> {
  */
 export async function checkSyncHealth(sql: postgres.Sql, now = new Date()): Promise<{ open: string[]; opened: string[]; cleared: string[]; posted: string }> {
   const runs = await sql<Array<{ detail: RunDetail | null }>>`
-    select detail from trc.sync_runs where finished_at is not null order by id desc limit ${ALERT_AFTER_RUNS}`;
+    select detail from trc.sync_runs where finished_at is not null and trigger <> 'payments' order by id desc limit ${ALERT_AFTER_RUNS}`;
   const lastDataOkAt = await lastDataSyncAt(sql);
   const [hourly] = await sql<Array<{ at: Date | null }>>`select max(started_at) as at from trc.sync_runs where trigger = 'hourly'`;
   const issues = findIssues(runs, lastDataOkAt, hourly?.at ?? null, now, dateTime);

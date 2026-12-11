@@ -1,6 +1,6 @@
 import "server-only";
 import { db, serial } from "./db";
-import { lastDataSyncAt } from "./sync-health";
+import { lastDataSyncAt, lastPaymentsSyncAt } from "./sync-health";
 import { rebuildDirty } from "./zoom-webhook";
 import { daily, highTicketBuyers, loadFunnelPeople, loadTargets, ltvCac, resultsByAd } from "./dash";
 import { registrantsBySession, type FunnelPerson } from "./partials.ts";
@@ -265,7 +265,7 @@ export async function lastSuccessfulSync(): Promise<Date | null> {
 export async function lastSync() {
   const sql = db();
   const [row] = await sql<Array<{ started_at: Date; finished_at: Date | null; ok: boolean | null; detail: Record<string, { ok: boolean; skipped?: string; error?: string }> | null }>>`
-    select started_at, finished_at, ok, detail from trc.sync_runs order by id desc limit 1`;
+    select started_at, finished_at, ok, detail from trc.sync_runs where trigger <> 'payments' order by id desc limit 1`;
   return row ?? null;
 }
 
@@ -304,6 +304,7 @@ async function loadDashboardNow(from: Date, to: Date, prevFrom: Date, sessionsTo
   const sessions = await step("sessionMetrics", () => sessionMetrics(from, sessionsTo, host));
   const sync = await step("lastSync", () => lastSync());
   const lastOk = await step("lastSuccessfulSync", () => lastSuccessfulSync());
+  const paymentsAt = await step("lastPaymentsSync", () => lastPaymentsSyncAt(db()));
   const pTotals = await step("prev.periodTotals", () => periodTotals(prevFrom, from));
   const pFunnel = await step("prev.periodFunnel", () => periodFunnel(prevFrom, from, host));
   const pSessions = await step("prev.sessionMetrics", () => sessionMetrics(prevFrom, from, host));
@@ -325,5 +326,5 @@ async function loadDashboardNow(from: Date, to: Date, prevFrom: Date, sessionsTo
   const lastWeekPeople = registrantsBySession(people, weeks.lastMon, weeks.thisMon).total;
   const asOf = registrantsBySession(people, weeks.lastMon, weeks.thisMon, new Date(Date.now() - 7 * 86_400_000));
   const lastWeekAsOf = { bySession: [...asOf.bySession].map(([k, n]) => ({ session_at: new Date(k), registrants: n })), total: asOf.total };
-  return { totals, funnel, sessions, sync, lastOk, pTotals, pFunnel, pSessions, weekSessions, thisWeekPeople, lastWeekPeople, lastWeekAsOf, targets, ads, days, buyers, ltv, pLtv, funnelPeople };
+  return { totals, funnel, sessions, sync, lastOk, paymentsAt, pTotals, pFunnel, pSessions, weekSessions, thisWeekPeople, lastWeekPeople, lastWeekAsOf, targets, ads, days, buyers, ltv, pLtv, funnelPeople };
 }

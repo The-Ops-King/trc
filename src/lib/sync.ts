@@ -2,11 +2,12 @@ import "server-only";
 import type postgres from "postgres";
 import { db } from "./db";
 import { env } from "./env";
-import { APPOINTMENTS_FROM, BACKFILL_START, EXCLUDED_WHOP_PAYMENT_IDS, EXTRA_TEAM_EMAILS, REGISTRATION_FORMS, SALES_TRACKER, SESSION_FIELD_IDS, LEAP_PRICE, TRACKER_SHEET_ID, WEBINAR_ZOOM_IDS, ZOOM_FROM } from "./config";
+import { APPOINTMENTS_FROM, BACKFILL_START, EXCLUDED_WHOP_PAYMENT_IDS, EXTRA_TEAM_EMAILS, GHL_PAYMENTS, REGISTRATION_FORMS, SALES_TRACKER, SESSION_FIELD_IDS, LEAP_PRICE, TRACKER_SHEET_ID, WEBINAR_ZOOM_IDS, ZOOM_FROM } from "./config";
 import { salesCallRow } from "./sales-tracker";
 import * as sheet from "./sheet";
 import { parseSessionLabel } from "./session";
 import * as ghl from "./ghl";
+import { ghlPaymentRow } from "./ghl-payments";
 import * as whop from "./whop";
 import * as meta from "./meta";
 import * as zoom from "./zoom";
@@ -237,10 +238,10 @@ async function purgeTestAndTeam(c: Ctx): Promise<Result> {
 // ---------------------------------------------------------------------------
 // Whop: payments
 // ---------------------------------------------------------------------------
-async function syncWhop(c: Ctx, key: string): Promise<Result> {
+async function syncWhop(c: Ctx, key: string, rereadDays = 60): Promise<Result> {
   const cursor = await getCursor<{ backfilled?: boolean }>(c.sql, "whop_payments");
-  // After the first full pull, re-read 60 days each run so status changes and refunds land.
-  const stopBefore = cursor?.backfilled ? Date.now() - 60 * DAY : 0;
+  // After the first full pull, re-read 60 days each run so status changes and refunds land (the 5-minute payments run: 3 days).
+  const stopBefore = cursor?.backfilled ? Date.now() - rereadDays * DAY : 0;
   const excluded = new Set(EXCLUDED_WHOP_PAYMENT_IDS.map((e) => e.id));
   const team = await teamEmails(c.sql);
   let after: string | null = null;
@@ -467,6 +468,35 @@ async function syncSalesCalls(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
 }
 
 // ---------------------------------------------------------------------------
+// GHL: the Payment records the engine writes for every payment (custom_objects.trc_payment): where the dash reads Shop Pay sales
+// (migration 025). Read whole and replaced whole, like the Sales Calls; an empty read never wipes a full table. A buyer the store
+// has no contact for is read from GHL, so the sale has an email to group by.
+// ---------------------------------------------------------------------------
+async function syncGhlPayments(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
+  const rows = (await ghl.listObjectRecords(creds, GHL_PAYMENTS.object)).map(ghlPaymentRow);
+  const [stored] = await c.sql<{ n: number }[]>`select count(*)::int as n from trc.ghl_payments`;
+  if (!rows.length && (stored?.n ?? 0) > 0) throw new Error(`GHL returned no Payment records but ${stored!.n} are stored; kept them`);
+  await c.sql.begin(async (tx) => {
+    await tx`delete from trc.ghl_payments`;
+    for (let i = 0; i < rows.length; i += 500) await tx`insert into trc.ghl_payments ${tx(rows.slice(i, i + 500))}`;
+  });
+  const missing = await c.sql<{ contact_id: string }[]>`
+    select distinct p.contact_id from trc.ghl_payments p
+    where p.contact_id is not null and coalesce(p.processor, 'whop') <> 'whop'
+      and not exists (select 1 from trc.ghl_contacts g where g.contact_id = p.contact_id)`;
+  for (const { contact_id } of missing) {
+    if (outOfTime(c)) break;
+    const k = await ghl.getContact(creds, contact_id);
+    await c.sql`
+      insert into trc.ghl_contacts (contact_id, full_name, email, phone) values (${contact_id}, ${k?.name ?? null}, ${k?.email ?? null}, ${k?.phone ?? null})
+      on conflict (contact_id) do update set full_name = excluded.full_name, email = excluded.email, phone = excluded.phone, fetched_at = now()`;
+  }
+  const byProcessor: Record<string, number> = {};
+  for (const r of rows) byProcessor[r.processor ?? "none"] = (byProcessor[r.processor ?? "none"] ?? 0) + 1;
+  return { ok: true, detail: { records: rows.length, byProcessor, contactsRead: missing.length } };
+}
+
+// ---------------------------------------------------------------------------
 // Targets: GHL Custom Values named "KPI …" (see targets.ts). Replaced whole, so a target removed in GHL goes here too.
 // ---------------------------------------------------------------------------
 async function syncTargets(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
@@ -501,7 +531,11 @@ async function syncZoomFromGhl(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
   return { ok: true, detail: { full: sinceMs === undefined, pages: got.pages, records: got.records, notEvents: got.skipped, inserted } };
 }
 
-export type SyncTrigger = "cron" | "hourly" | "manual";
+/** payments (every 5 minutes, 2026-12-11): only what the high-ticket numbers read, Whop and GHL's Payment and Sales Call records. */
+export type SyncTrigger = "cron" | "hourly" | "manual" | "payments";
+
+/** A payments run's log is kept this long: they come every 5 minutes and must not crowd the full runs out of the copy's log. */
+const PAYMENTS_RUNS_KEPT = 12;
 
 /**
  * One sync into db(), the in-memory store (store.ts).
@@ -530,10 +564,21 @@ export async function runSync(trigger: SyncTrigger, budgetMs = 270_000): Promise
   const w = env.whop();
   const m = env.meta();
   const z = env.zoom();
+  if (trigger === "payments") {
+    await step("ghl_sales_calls", g, () => syncSalesCalls(c, g!));
+    await step("ghl_payments", g, () => syncGhlPayments(c, g!));
+    await step("whop_payments", w, () => syncWhop(c, w!.key, 3));
+    const ok = Object.values(results).every((r) => r.ok);
+    await sql`update trc.sync_runs set finished_at = now(), ok = ${ok}, detail = ${sql.json(results as postgres.JSONValue)} where id = ${run!.id}`;
+    await sql`delete from trc.sync_runs where trigger = 'payments' and id not in (select id from trc.sync_runs where trigger = 'payments' order by id desc limit ${PAYMENTS_RUNS_KEPT})`;
+    for (const [name, r] of Object.entries(results)) if (!r.ok) console.error(`[sync] payments run ${run!.id}: ${name} failed: ${r.error ?? "no error message"}`);
+    return { ok, results };
+  }
   await step("ghl_team", g, () => syncTeam(c, g!));
   await step("ghl_registrations", g, () => syncRegistrations(c, g!));
   await step("ghl_appointments", g, () => syncAppointments(c, g!));
   await step("ghl_sales_calls", g, () => syncSalesCalls(c, g!));
+  await step("ghl_payments", g, () => syncGhlPayments(c, g!));
   await step("kpi_targets", g, () => syncTargets(c, g!));
   await step("whop_payments", w, () => syncWhop(c, w!.key));
   await step("meta_ads", m, () => syncMeta(c, m!));

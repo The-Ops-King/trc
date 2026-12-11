@@ -41,7 +41,7 @@ async function loadSalesTrackerNow(o: { now: Date; closers: ReadonlyArray<string
          or g.contact_id in (select contact_id from trc.appointments where calendar_id in ${sql(calendarIds)} and contact_id is not null)`;
   const team = await sql<{ email: string }[]>`select email from trc.team`;
   const sync = await sql<Array<{ finished_at: Date | null; detail: Record<string, { ok: boolean; error?: string; detail?: Record<string, unknown> }> | null }>>`
-      select finished_at, detail from trc.sync_runs where finished_at is not null order by id desc limit 1`;
+      select finished_at, detail from trc.sync_runs where finished_at is not null and trigger <> 'payments' order by id desc limit 1`;
   const lastOk = [{ at: await lastDataSyncAt(sql) }];
   const hostOf = new Map(apptRows.map((a) => [a.id, a.host_user_id]));
   // a record with no closer counts under the closer who hosts its booking, and says so (closer_from_booking)
