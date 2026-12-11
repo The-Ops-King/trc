@@ -20,12 +20,12 @@ const named = (sql: Sql, inner: postgres.PendingQuery<postgres.Row[]>) => sql`
          ) as name
   from (${inner}) y`;
 
-/** A buyer's GHL contact: from their registration, else a contact with their email, else the contact on their Shop Pay Sales Call. */
+/** A buyer's GHL contact: from their registration, else a contact with their email, else the contact on their Shop Pay Payment record. */
 const contactOf = (sql: Sql) => sql`
   coalesce(
     (select r.contact_id from trc.registrations r where lower(r.email) = x.email_key and r.contact_id is not null order by r.created_at desc limit 1),
     (select g.contact_id from trc.ghl_contacts g where lower(g.email) = x.email_key limit 1),
-    (select sc.contact_id from trc.paid_payments p join trc.sales_calls sc on p.id = 'sales_call:' || sc.id
+    (select sc.contact_id from trc.paid_payments p join trc.ghl_payments sc on p.id = 'ghl_payment:' || sc.id
       where p.email_key = x.email_key and p.source = 'shop_pay' and sc.contact_id is not null limit 1))`;
 
 /** Welcome calls in [from, to), not cancelled, of `host` (a GHL user id; null = everyone's), each with what was bought after it. */
@@ -71,7 +71,16 @@ export function htPayments(sql: Sql, from: Date, to: Date): Promise<HtPayment[]>
     select x.id, x.email_key, coalesce(sc.contact_id, ${contactOf(sql)}) as contact_id, x.product_group, x.paid_at, x.net_usd,
            x.source, x.method, pu.payment_type, coalesce(sc.closer, c.host_user_id) as closer, c.start_at as call_at
     from trc.paid_payments x
-    left join trc.sales_calls sc on x.source = 'shop_pay' and x.id = 'sales_call:' || sc.id
+    -- a Shop Pay payment's buyer (GHL's Payment record) and the closer of their closed Sales Call at or before it (else the latest)
+    left join lateral (
+      select gp.contact_id, s.closer from trc.ghl_payments gp
+      left join lateral (
+        select s.closer from trc.sales_calls s
+        where s.contact_id = gp.contact_id and s.disposition in ('closed_won', 'deposit')
+        order by (s.slot_at <= gp.occurred_at) desc nulls last, s.slot_at desc nulls last limit 1
+      ) s on true
+      where x.source = 'shop_pay' and x.id = 'ghl_payment:' || gp.id
+    ) sc on true
     left join trc.purchases pu on pu.email_key = x.email_key and pu.product_group = x.product_group
     left join lateral (
       select o.start_at, o.host_user_id from trc.onboarding_attribution o

@@ -24,7 +24,7 @@ type Ctx = { contactUrl: (id: string | null) => string | null; roster: ReadonlyA
 
 function Person({ name, email, contactId, ctx }: { name: string | null; email: string; contactId: string | null; ctx: Ctx }) {
   const href = ctx.contactUrl(contactId);
-  const label = name ?? (email.startsWith("contact:") || email.startsWith("sales_call:") ? "No name or email in GHL" : email);
+  const label = name ?? (email.startsWith("contact:") || email.startsWith("sales_call:") || email.startsWith("ghl_payment:") ? "No name or email in GHL" : email);
   return (
     <>
       {href ? <a href={href} target="_blank" rel="noopener noreferrer">{label}</a> : label}

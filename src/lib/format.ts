@@ -21,5 +21,5 @@ export const sessionLabel = (d: Date) =>
 export const dateTime = (d: Date) =>
   new Intl.DateTimeFormat("en-US", { timeZone: DISPLAY_TZ, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(d) + " PT";
 
-export const GROUP_LABEL: Record<string, string> = { ignite: "Ignite", mastermind: "Mastermind", other: "Other (<$3k)", high_ticket: "High ticket (package not filed)" };
+export const GROUP_LABEL: Record<string, string> = { ignite: "Ignite", mastermind: "Mastermind", other: "Other (under $1k)", high_ticket: "High ticket" };
 export const TYPE_LABEL: Record<string, string> = { pif: "PIF", third_party_financing: "Third-party financing", payment_plan: "Payment plan" };

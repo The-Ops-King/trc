@@ -46,8 +46,8 @@ export function packageFromProducts(products: string[], rules: ReadonlyArray<rea
 }
 
 /**
- * A Sales Call paid through Shop Pay, by its Payment Terms. The same rule as trc.paid_payments' Shop Pay branch
- * (db/migrations/009_shop_pay_sales.sql), which counts these sales on the webinar tab: change both together.
+ * A Sales Call paid through Shop Pay, by its Payment Terms (the sales tab). The webinar tab no longer counts Shop Pay from Sales
+ * Calls: since migration 025 it reads GHL's Payment records.
  */
 export const isShopPay = (terms: string | null): boolean => /shop\s*pay/i.test(terms ?? "");
 

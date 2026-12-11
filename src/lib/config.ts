@@ -99,6 +99,10 @@ export const DISPLAY_TZ = "America/Los_Angeles";
  * 'onboarding' in trc.calendars, by name: calendar-kind.ts), every closer's included, so a new closer's calendar counts without a code
  * change and a closer taken off a calendar keeps their past calls. A Sales Call whose appointment is on another calendar is listed on the data check.
  */
+/** GHL's Payment records, written by the engine for every payment it receives (its crm.object_payment). The dash reads the ones not
+ * from Whop (Shop Pay through Shopify): Whop is read from Whop itself. */
+export const GHL_PAYMENTS = { object: "custom_objects.trc_payment" } as const;
+
 export const SALES_TRACKER = {
   object: "custom_objects.trc_sales_call",
   /** Whop product name → Sales Call package key, read in order (the bundles before their parts); the engine's eod.package_from_product says the same. */

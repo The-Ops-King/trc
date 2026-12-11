@@ -129,7 +129,7 @@ export default async function Setter({ searchParams }: { searchParams: Promise<{
         await loadSetter(sql, now),
         await lastDataSyncAt(sql),
         await sql<{ detail: Record<string, { ok: boolean; error?: string; detail?: Record<string, unknown> }> | null }[]>`
-          select detail from trc.sync_runs where finished_at is not null order by id desc limit 1`,
+          select detail from trc.sync_runs where finished_at is not null and trigger <> 'payments' order by id desc limit 1`,
       ] as const)(),
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`no answer within ${PAGE_DEADLINE_MS / 1000}s`)), PAGE_DEADLINE_MS)),
     ]);
