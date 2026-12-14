@@ -118,3 +118,18 @@ export function planLeapWrite(contact: { id: string; tags: string[]; date: strin
   const setDate = contact.date && contact.date.trim() ? null : d;
   return addTag || setDate ? { action: "update", contactId: contact.id, addTag, setDate } : { action: "none", contactId: contact.id };
 }
+
+/**
+ * The #trc-sales-leap-purchase post for a LEAP buyer (Tyler 2026-12-14: ":MONEY: New leap buyer: F_name L_name, email", no
+ * mentions, every buyer). Slack's control characters in the name are escaped so a buyer's name can never ping or format.
+ */
+export function leapAlertText(p: Pick<KajabiPurchase, "firstName" | "lastName" | "name" | "email">): string {
+  const full = [p.firstName, p.lastName].map((s) => (s ?? "").trim()).filter(Boolean).join(" ") || (p.name ?? "").trim() || "(no name)";
+  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return `:moneybag: New leap buyer: ${esc(full)}, ${esc(p.email)}`;
+}
+
+/** The key one purchase is posted under, so Kajabi sending the same purchase again does not post twice. */
+export function leapAlertKey(p: Pick<KajabiPurchase, "purchaseId" | "email" | "offerId">): string {
+  return p.purchaseId ? `purchase:${p.purchaseId}` : `buyer:${p.email}:${p.offerId ?? "?"}`;
+}

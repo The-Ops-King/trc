@@ -72,3 +72,13 @@ test("token: exact match only", () => {
   assert.equal(tokenOk(null, "abc"), false);
   assert.equal(tokenOk("abc", null), false);
 });
+
+test("buyer alert text: Tyler's format, names escaped, fallbacks", async () => {
+  const { leapAlertText, leapAlertKey } = await import("./kajabi-core.ts");
+  assert.equal(leapAlertText({ firstName: "Ann", lastName: "Buyer", name: "x", email: "ann@x.com" }), ":moneybag: New leap buyer: Ann Buyer, ann@x.com");
+  assert.equal(leapAlertText({ firstName: null, lastName: null, name: "Jo Van Dyke", email: "jo@x.com" }), ":moneybag: New leap buyer: Jo Van Dyke, jo@x.com");
+  assert.equal(leapAlertText({ firstName: " ", lastName: null, name: null, email: "a@x.com" }), ":moneybag: New leap buyer: (no name), a@x.com");
+  assert.equal(leapAlertText({ firstName: "<!channel>", lastName: "&", name: null, email: "a@x.com" }), ":moneybag: New leap buyer: &lt;!channel&gt; &amp;, a@x.com");
+  assert.equal(leapAlertKey({ purchaseId: "991", email: "a@x.com", offerId: "9" }), "purchase:991");
+  assert.equal(leapAlertKey({ purchaseId: null, email: "a@x.com", offerId: "9" }), "buyer:a@x.com:9");
+});

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { env } from "@/lib/env";
 import { isLeapOffer, parseKajabiPurchase, tokenOk } from "@/lib/kajabi-core";
-import { alertLeapFailure, recordLeapPurchase } from "@/lib/leap-buyers";
+import { alertLeapFailure, postLeapBuyerAlert, recordLeapPurchase } from "@/lib/leap-buyers";
 
 export const maxDuration = 30;
 
@@ -9,6 +9,7 @@ export const maxDuration = 30;
  * Kajabi purchase webhook (the LEAP offer's, or the site's checkout webhook): each LEAP buyer gets the leap-buyer tag and LEAP Buyer
  * Date in GHL (leap-buyers.ts). Kajabi does not sign its webhooks, so the path carries a secret (KAJABI_WEBHOOK_TOKEN). Purchases of
  * other offers are acknowledged and left alone. A failed GHL write answers 503 (so Kajabi may send it again) and alerts.
+ * Every LEAP buyer is also posted to #trc-sales-leap-purchase (postLeapBuyerAlert), before and regardless of the GHL write.
  */
 export async function POST(request: Request, { params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
@@ -26,6 +27,15 @@ export async function POST(request: Request, { params }: { params: Promise<{ tok
   if (!isLeapOffer(p, env.kajabiLeapOfferIds())) {
     console.log(`[kajabi] not LEAP: offer ${p.offerId ?? "?"} "${p.offerTitle ?? ""}" (${p.email})`);
     return NextResponse.json({ ok: true, ignored: "not a LEAP offer", offer: p.offerTitle });
+  }
+
+  // The buyer post comes first and never blocks the GHL write: a Slack outage must not lose the tag, nor GHL the post.
+  try {
+    const a = await postLeapBuyerAlert(p, { live: env.leapAlertLive(), webhookUrl: env.slackLeapWebhookUrl() });
+    console.log(`[kajabi] LEAP alert ${a.mode}: ${a.text}`);
+    if (a.mode === "no-webhook") console.error("[kajabi] LEAP_ALERT=live but SLACK_LEAP_WEBHOOK_URL is not set: buyer not posted");
+  } catch (err) {
+    console.error(`[kajabi] LEAP alert failed for ${p.email}: ${err instanceof Error ? err.message : String(err)}`);
   }
 
   const g = env.ghl();

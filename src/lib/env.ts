@@ -44,6 +44,10 @@ export const env = {
   kajabiLeapOfferIds: () => (read("KAJABI_LEAP_OFFER_IDS") ?? "").split(",").map((s) => s.trim()).filter(Boolean),
   /** LEAP_BUYERS=live writes Kajabi buyers to GHL; anything else is a dry run that only logs what it would write. */
   leapBuyersLive: () => read("LEAP_BUYERS") === "live",
+  /** The #trc-sales-leap-purchase incoming webhook (TRC Ops app): every LEAP buyer is posted there. */
+  slackLeapWebhookUrl: () => read("SLACK_LEAP_WEBHOOK_URL"),
+  /** LEAP_ALERT=live posts each LEAP buyer to #trc-sales-leap-purchase; anything else only logs the post it would make. */
+  leapAlertLive: () => read("LEAP_ALERT") === "live",
   slackWebhookUrl: () => read("SLACK_WEBHOOK_URL"),
   /** Where sync problems are posted (sync-health.ts); falls back to the daily report's webhook. */
   slackAlertWebhookUrl: () => read("SLACK_ALERT_WEBHOOK_URL") ?? read("SLACK_WEBHOOK_URL"),
