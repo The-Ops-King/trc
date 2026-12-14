@@ -26,3 +26,16 @@ export function maySave(base: Base, now: string | null | undefined, payments: bo
   if (payments && base.lost) return { ok: false, why: `copy ${base.id} was lost; the next full sync rebuilds it` };
   return { ok: true };
 }
+
+/**
+ * What a server's tables stand in for after loading. `pointerId`: the cache's pointer (undefined when unreadable, null when it names
+ * nothing). `cacheId`: the copy read whole from the cache, if any. `durableId`: the copy read from Supabase instead, if any. A durable
+ * copy that is not the one the pointer names is older: the tables stand in for the pointer's copy as lost, so a full sync may save
+ * over it and payments runs wait for that.
+ */
+export function baseFor(pointerId: string | null | undefined, cacheId: string | null, durableId: string | null): Base {
+  if (cacheId) return { id: cacheId, lost: false };
+  if (pointerId === undefined) return { id: durableId, lost: false };
+  if (pointerId === null) return { id: null, lost: false };
+  return { id: pointerId, lost: durableId !== pointerId };
+}

@@ -5,6 +5,7 @@
 import { gunzipSync, gzipSync } from "node:zlib";
 import { getCache } from "@vercel/functions";
 import type { TableDump } from "./store.ts";
+import { readDurable } from "./durable-copy";
 
 /** Pieces stay well under the runtime cache's 2 MB item limit (base64 text). */
 const PIECE_CHARS = 1_500_000;
@@ -37,11 +38,24 @@ export async function readSnapshot(name: string, meta?: SnapshotMeta | null): Pr
     }
     parts.push(p);
   }
-  const dump = JSON.parse(gunzipSync(Buffer.from(parts.join(""), "base64")).toString("utf8")) as TableDump;
-  return { meta: m, dump };
+  return { meta: m, dump: unzip(parts.join("")) };
 }
 
-export async function writeSnapshot(name: string, dump: TableDump, now = new Date()): Promise<SnapshotMeta> {
+const unzip = (zipped: string) => JSON.parse(gunzipSync(Buffer.from(zipped, "base64")).toString("utf8")) as TableDump;
+
+/** The copy kept in Supabase (durable-copy.ts), for when the runtime cache's is gone or incomplete. Null when there is none or it can't be read. */
+export async function readDurableSnapshot(name: string): Promise<{ meta: SnapshotMeta; dump: TableDump } | null> {
+  try {
+    const d = await readDurable(name);
+    return d ? { meta: d.meta, dump: unzip(d.zipped) } : null;
+  } catch (err) {
+    console.error(`[store] ${name}: durable copy unreadable: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
+}
+
+/** Writes the copy to the runtime cache; returns it zipped too, for the durable copy (db.ts saveMemoryStore). */
+export async function writeSnapshot(name: string, dump: TableDump, now = new Date()): Promise<{ meta: SnapshotMeta; zipped: string }> {
   const zipped = gzipSync(Buffer.from(JSON.stringify(dump), "utf8")).toString("base64");
   const id = `${now.getTime().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const pieces = Math.max(1, Math.ceil(zipped.length / PIECE_CHARS));
@@ -51,7 +65,7 @@ export async function writeSnapshot(name: string, dump: TableDump, now = new Dat
   const rows = Object.fromEntries(Object.entries(dump.tables).map(([t, j]) => [t, countRows(j)]));
   const meta: SnapshotMeta = { id, createdAt: now.toISOString(), pieces, bytes: zipped.length, rows };
   await cache().set(pointerKey(name), meta, { ttl: TTL_S, name: "" });
-  return meta;
+  return { meta, zipped };
 }
 
 /** Rows in a JSON array (for the log): parsed, since a cheap count of top-level objects can't be done by string search. */

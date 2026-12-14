@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { keepsLocal, maySave } from "./store-copy-core.ts";
+import { baseFor, keepsLocal, maySave } from "./store-copy-core.ts";
 
 test("a server whose copy lost a piece keeps its empty tables instead of reloading on every request", () => {
   const lost = { id: "mxnmlftgpe3ryi", lost: true };
@@ -26,4 +26,16 @@ test("no run saves over a copy another run saved meanwhile", () => {
   assert.equal(maySave({ id: null, lost: false }, "b", false).ok, false);
   assert.deepEqual(maySave({ id: null, lost: false }, null, false), { ok: true });
   assert.deepEqual(maySave({ id: "a", lost: false }, undefined, false), { ok: true });
+});
+
+test("loaded from Supabase when the cache lost a piece: the same copy is whole, an older one waits for a full sync", () => {
+  assert.deepEqual(baseFor("x", null, "x"), { id: "x", lost: false });
+  assert.deepEqual(baseFor("x", null, "older"), { id: "x", lost: true });
+  assert.deepEqual(baseFor("x", null, null), { id: "x", lost: true });
+  assert.deepEqual(baseFor("x", "x", null), { id: "x", lost: false });
+  // the cache emptied (pointer gone): the durable copy is used and the next run saves as the first copy
+  assert.deepEqual(baseFor(null, null, "d"), { id: null, lost: false });
+  assert.deepEqual(maySave(baseFor(null, null, "d"), null, true), { ok: true });
+  // cache unreadable: the durable copy stands for itself
+  assert.deepEqual(baseFor(undefined, null, "d"), { id: "d", lost: false });
 });
