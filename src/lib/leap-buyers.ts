@@ -6,7 +6,7 @@ import "server-only";
 import * as ghl from "./ghl";
 import { env } from "./env";
 import { LEAP_BUYERS } from "./config";
-import { planLeapWrite, type KajabiPurchase, type LeapWrite } from "./kajabi-core";
+import { leapAlertKey, leapAlertText, planLeapWrite, type KajabiPurchase, type LeapWrite } from "./kajabi-core";
 
 export type LeapResult = { mode: "live" | "dry-run"; email: string; write: LeapWrite; duplicates: number };
 
@@ -40,4 +40,28 @@ export async function alertLeapFailure(p: KajabiPurchase, error: string) {
   const text = `:warning: TRC dashboard: a Kajabi LEAP purchase could not be written to GHL (${p.email}, offer "${p.offerTitle ?? p.offerId ?? "?"}"). `
     + `They need the ${LEAP_BUYERS.tag} tag and LEAP Buyer Date by hand. Error: ${error.slice(0, 300)}`;
   await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) }).catch(() => {});
+}
+
+// Purchases already posted by this server instance. Kajabi can send a purchase again (a 503 from a failed GHL write invites it), and
+// the post must not repeat. The dash keeps no database, so this is per instance: a resend that lands on a fresh instance can post a
+// second time, which is the lesser failure than a buyer never posted.
+const posted = new Set<string>();
+
+export type LeapAlertResult = { mode: "live" | "dry-run" | "repeat" | "no-webhook"; text: string };
+
+/**
+ * Posts a LEAP buyer to #trc-sales-leap-purchase (Tyler 2026-12-14). Only with LEAP_ALERT=live and SLACK_LEAP_WEBHOOK_URL set;
+ * otherwise logs the post it would make. Independent of the GHL write: a buyer is posted even when GHL fails. A failed post throws.
+ */
+export async function postLeapBuyerAlert(p: KajabiPurchase, opts: { live: boolean; webhookUrl: string | null }): Promise<LeapAlertResult> {
+  const text = leapAlertText(p);
+  const key = leapAlertKey(p);
+  if (posted.has(key)) return { mode: "repeat", text };
+  if (!opts.live) return { mode: "dry-run", text };
+  if (!opts.webhookUrl) return { mode: "no-webhook", text };
+  const res = await fetch(opts.webhookUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+  if (!res.ok) throw new Error(`Slack webhook returned ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  posted.add(key);
+  if (posted.size > 5000) posted.delete(posted.values().next().value as string);
+  return { mode: "live", text };
 }
