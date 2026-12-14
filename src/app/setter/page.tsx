@@ -7,7 +7,7 @@ import { dateTime, usd } from "@/lib/format";
 import { lastDataSyncAt } from "@/lib/sync-health";
 import { loadSetter } from "@/lib/setter";
 import {
-  activity, attendance, ratio, segmentNumbers, CADENCE_DAYS, BOOK_GRACE_MIN, CONNECTED_CALL_S, DIAL_COLLAPSE_MIN, POSITIVE_OUTCOMES, SALE_DAYS,
+  activity, peopleDialedByDay, attendance, ratio, segmentNumbers, CADENCE_DAYS, BOOK_GRACE_MIN, CONNECTED_CALL_S, DIAL_COLLAPSE_MIN, POSITIVE_OUTCOMES, SALE_DAYS,
   SEGMENTS, SEGMENT_LABEL, SEGMENT_TAG, SETTER_FROM, TARGETS, type Segment, type SegmentNumbers, type Target,
   SETTER_REASONS,
 } from "@/lib/setter-core";
@@ -155,6 +155,10 @@ export default async function Setter({ searchParams }: { searchParams: Promise<{
   const unmatched = sorted
     .reduce((a, t) => { const z = data.zoomJoiners.get(t.sessionAt.toISOString()); return a + (z ? z.joined - z.matched : 0); }, 0);
   const people = activity(data.messages, data.team, from, to);
+  // the EOD's Outbound dials, day by day (each person once a day), for everyone on the team who dialed this week
+  const weekDays = Array.from({ length: 7 }, (_, i) => shiftDays(laYmd(from), i));
+  const dialed = peopleDialedByDay(data.messages, data.team, from, to, laYmd);
+  const dialers = [...dialed].map(([userId, byDay]) => ({ userId, byDay, total: [...byDay.values()].reduce((a, n) => a + n, 0) })).sort((a, b) => b.total - a.total);
 
   // James's pipeline: where each touched lead's card belongs now (the same rule the sync writes to GHL)
   const cards = desiredCards(data.episodes, ctx);
@@ -302,6 +306,20 @@ export default async function Setter({ searchParams }: { searchParams: Promise<{
                 {people.length === 0 && <tr><td colSpan={6} className="muted">No calls or texts from the team this week.</td></tr>}
                 {people.map((p) => (
                   <tr key={p.userId}><td>{data.teamNames.get(p.userId) ?? p.userId}</td><td>{p.calls}</td><td>{p.dials}</td><td>{p.connected}</td><td>{p.texts}</td><td>{p.leads}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Section>
+
+        <Section title="Outbound dials, each person once a day" intro="The people each person called from GHL each day: someone dialed three times in a day counts once. This is the number their end of day's Outbound dials is filled in with (from the same GHL call log; workflow calls left out). The week adds up the days, so someone called on two days counts on each.">
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>Person</th>{weekDays.map((d) => <th key={d}>{shortDay(d)}</th>)}<th>Week</th></tr></thead>
+              <tbody>
+                {dialers.length === 0 && <tr><td colSpan={weekDays.length + 2} className="muted">Nobody on the team dialed anyone from GHL this week.</td></tr>}
+                {dialers.map((p) => (
+                  <tr key={p.userId}><td>{data.teamNames.get(p.userId) ?? p.userId}</td>{weekDays.map((d) => <td key={d}>{p.byDay.get(d) ?? 0}</td>)}<td><strong>{p.total}</strong></td></tr>
                 ))}
               </tbody>
             </table>

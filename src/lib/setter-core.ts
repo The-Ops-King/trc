@@ -470,6 +470,25 @@ export function activity(messages: ReadonlyArray<Message>, team: ReadonlySet<str
   }).sort((a, b) => b.calls + b.texts - (a.calls + a.texts));
 }
 
+/**
+ * Outbound dials as the end of day counts them (Tyler, 2026-12-14: "each person once. and make that clear"): the people each team member
+ * called from GHL each day, each person once however many times they were dialed. The engine pre-fills the TRC end of day's "Outbound
+ * dials" with the same count (engine D415: outbound, a team member's GHL user, not a workflow), so this tab and the EOD read one log one way.
+ * Returns userId -> day (dayOf, the LA day) -> people dialed; a week is its days added up (someone called on two days counts on each).
+ */
+export function peopleDialedByDay(messages: ReadonlyArray<Message>, team: ReadonlySet<string>, from: Date, to: Date, dayOf: (d: Date) => string): Map<string, Map<string, number>> {
+  const seen = new Map<string, Map<string, Set<string>>>();
+  for (const m of messages) {
+    if (m.channel !== "call" || m.at < from || m.at >= to || !isTeamTouch(m, team)) continue;
+    const byDay = seen.get(m.userId!) ?? new Map<string, Set<string>>();
+    const day = dayOf(m.at), set = byDay.get(day) ?? new Set<string>();
+    set.add(m.contactId);
+    byDay.set(day, set);
+    seen.set(m.userId!, byDay);
+  }
+  return new Map([...seen].map(([u, byDay]) => [u, new Map([...byDay].map(([d, set]) => [d, set.size]))]));
+}
+
 /** Jay's targets (his weekly report, #marketing-and-sales 2026-12-08). [low, high] as fractions; high null = "or more". */
 export type Target = { low: number; high: number | null };
 export const TARGETS = {
