@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { env } from "@/lib/env";
 import { isLeapOffer, parseKajabiPurchase, tokenOk } from "@/lib/kajabi-core";
-import { alertLeapFailure, postLeapBuyerAlert, recordLeapPurchase } from "@/lib/leap-buyers";
+import { alertLeapFailure, alertLeapPostFailure, postLeapBuyerAlert, recordLeapPurchase } from "@/lib/leap-buyers";
 
 export const maxDuration = 30;
 
@@ -33,9 +33,14 @@ export async function POST(request: Request, { params }: { params: Promise<{ tok
   try {
     const a = await postLeapBuyerAlert(p, { live: env.leapAlertLive(), webhookUrl: env.slackLeapWebhookUrl() });
     console.log(`[kajabi] LEAP alert ${a.mode}: ${a.text}`);
-    if (a.mode === "no-webhook") console.error("[kajabi] LEAP_ALERT=live but SLACK_LEAP_WEBHOOK_URL is not set: buyer not posted");
+    if (a.mode === "no-webhook") {
+      console.error("[kajabi] LEAP_ALERT=live but SLACK_LEAP_WEBHOOK_URL is not set: buyer not posted");
+      await alertLeapPostFailure(p, "SLACK_LEAP_WEBHOOK_URL is not set");
+    }
   } catch (err) {
-    console.error(`[kajabi] LEAP alert failed for ${p.email}: ${err instanceof Error ? err.message : String(err)}`);
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[kajabi] LEAP alert failed for ${p.email}: ${msg}`);
+    await alertLeapPostFailure(p, msg);
   }
 
   const g = env.ghl();

@@ -59,9 +59,18 @@ export async function postLeapBuyerAlert(p: KajabiPurchase, opts: { live: boolea
   if (posted.has(key)) return { mode: "repeat", text };
   if (!opts.live) return { mode: "dry-run", text };
   if (!opts.webhookUrl) return { mode: "no-webhook", text };
-  const res = await fetch(opts.webhookUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+  // Bounded, so a hung Slack can't eat the route's 30 s and cost the GHL write after it.
+  const res = await fetch(opts.webhookUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }), signal: AbortSignal.timeout(5000) });
   if (!res.ok) throw new Error(`Slack webhook returned ${res.status}: ${(await res.text()).slice(0, 200)}`);
   posted.add(key);
   if (posted.size > 5000) posted.delete(posted.values().next().value as string);
   return { mode: "live", text };
+}
+
+/** Posts a buyer the #trc-sales-leap-purchase post missed to the alert channel, so it is never lost to a log line. Never throws. */
+export async function alertLeapPostFailure(p: KajabiPurchase, error: string) {
+  const url = env.slackAlertWebhookUrl();
+  if (!url) return;
+  const text = `:warning: TRC dashboard: a LEAP buyer could not be posted to #trc-sales-leap-purchase: ${leapAlertText(p)} (${error.slice(0, 300)})`;
+  await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }), signal: AbortSignal.timeout(5000) }).catch(() => {});
 }
