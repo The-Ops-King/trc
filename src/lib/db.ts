@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type postgres from "postgres";
 import { dumpTables, openStore, type MemStore } from "./store";
 import { readPointer, readSnapshot, writeSnapshot, type SnapshotMeta } from "./snapshot";
+import { keepsLocal, type Base } from "./store-copy-core";
 
 /**
  * The dashboard's tables: Postgres inside this server (store.ts), filled from the APIs and GHL, copied between servers through
@@ -11,7 +12,8 @@ import { readPointer, readSnapshot, writeSnapshot, type SnapshotMeta } from "./s
  */
 export const LIVE_COPY = "live";
 
-type Loaded = { store: MemStore; meta: SnapshotMeta | null; loading?: undefined };
+/** `meta`: the copy the tables were loaded from (null when empty). `base`: the cache copy they stand in for (store-copy-core.ts). */
+type Loaded = { store: MemStore; meta: SnapshotMeta | null; base: Base; loading?: undefined };
 const g = globalThis as unknown as {
   trcSql?: postgres.Sql;
   trcQueue?: Promise<unknown>;
@@ -51,24 +53,26 @@ export function db(): postgres.Sql {
  * that has none starts from the cache's copy, or empty when the cache has none (the next sync then reads every source). Swapped in
  * between queries (serial), never under one.
  */
-export async function memoryStore(name: string): Promise<{ sql: postgres.Sql; meta: SnapshotMeta | null }> {
+export async function memoryStore(name: string): Promise<{ sql: postgres.Sql; meta: SnapshotMeta | null; base: Base }> {
   const pointer = await readPointer(name).catch((err) => {
     console.error(`[store] ${name}: runtime cache unreadable, using what this server has: ${err instanceof Error ? err.message : String(err)}`);
     return undefined;
   });
   const have = mem().get(name);
-  // keep this server's copy when it is the newest, and when the cache has nothing newer to offer (unreadable or emptied)
-  if (have && (!pointer || pointer.id === have.meta?.id)) {
-    return { sql: have.store.sql, meta: have.meta };
+  // keep this server's copy when it is the newest (or replaces a lost one), and when the cache has nothing newer to offer
+  if (have && keepsLocal(have.base, pointer === undefined ? undefined : pointer?.id ?? null)) {
+    return { sql: have.store.sql, meta: have.meta, base: have.base };
   }
   let p = loadingMap().get(name);
   if (!p) {
     p = (async () => {
       const t0 = Date.now();
       const snap = pointer ? await readSnapshot(name, pointer) : null;
-      if (pointer && !snap) console.error(`[store] ${name}: copy ${pointer.id} is missing pieces; starting empty`);
+      if (pointer && !snap) console.error(`[store] ${name}: copy ${pointer.id} is missing pieces; starting empty until the next full sync rebuilds it`);
       const store = await openStore(snap?.dump ?? null, (why) => console.error(`[store] ${name}: copy not used: ${why}`));
-      const loaded: Loaded = { store, meta: snap?.meta ?? null };
+      // a lost copy is stood in for, so this server does not reload it on every request and the next full sync can save over it
+      const base: Base = snap ? { id: snap.meta.id, lost: false } : pointer ? { id: pointer.id, lost: true } : { id: null, lost: false };
+      const loaded: Loaded = { store, meta: snap?.meta ?? null, base };
       await serial(async () => {
         const old = mem().get(name);
         mem().set(name, loaded);
@@ -80,7 +84,7 @@ export async function memoryStore(name: string): Promise<{ sql: postgres.Sql; me
     loadingMap().set(name, p);
   }
   const l = await p;
-  return { sql: l.store.sql, meta: l.meta };
+  return { sql: l.store.sql, meta: l.meta, base: l.base };
 }
 
 /** Writes this server's copy of `name` to the runtime cache, for every other server and the next sync. */
@@ -90,6 +94,7 @@ export async function saveMemoryStore(name: string): Promise<SnapshotMeta> {
   const dump = await serial(() => dumpTables(l.store.sql));
   const meta = await writeSnapshot(name, dump);
   l.meta = meta;
+  l.base = { id: meta.id, lost: false };
   return meta;
 }
 
