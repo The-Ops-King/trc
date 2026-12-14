@@ -312,7 +312,7 @@ export default async function Setter({ searchParams }: { searchParams: Promise<{
           </div>
         </Section>
 
-        <Section title="Outbound dials, each person once a day" intro="The people each person called from GHL each day: someone dialed three times in a day counts once. This is the number their end of day's Outbound dials is filled in with (from the same GHL call log; workflow calls left out). The week adds up the days, so someone called on two days counts on each.">
+        <Section title="Outbound dials, each person once a day" intro="The people each person called from GHL each day: someone dialed three times in a day counts once. For anyone who files an end of day, this is the number its Outbound dials is filled in with, from the same GHL call log; workflow calls are left out. This table updates with each sync, so today can trail the end of day by a few minutes. The week adds up the days, so someone called on two days counts on each.">
           <div className="table-wrap">
             <table>
               <thead><tr><th>Person</th>{weekDays.map((d) => <th key={d}>{shortDay(d)}</th>)}<th>Week</th></tr></thead>
