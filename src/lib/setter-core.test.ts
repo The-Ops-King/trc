@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  activity, attendance, buildEpisodes, creditSales, desiredTags, endOfLaDay, fieldDate, segmentNumbers, sessionEnd, touches,
+  activity, peopleDialedByDay, attendance, buildEpisodes, creditSales, desiredTags, endOfLaDay, fieldDate, segmentNumbers, sessionEnd, touches,
   type Appointment, type Episode, type Inputs, type Message, type Registration, type Sale,
 } from "./setter-core.ts";
 
@@ -197,6 +197,15 @@ test("activity: each person's calls (redials folded), dials, connects, texts and
   const ms = [msg("a", {}), msg("a", { at: at(4 * H + 60_000), durationS: 40 }), msg("b", { userId: "nick" }), msg("b", { channel: "sms", source: "workflow" }), msg("b", { at: at(-30 * DAY) })];
   const a = activity(ms, new Set(["daniel", "nick"]), at(0), at(DAY));
   assert.deepEqual(a.map((x) => [x.userId, x.calls, x.dials, x.connected, x.texts, x.leads]), [["daniel", 1, 2, 1, 0, 1], ["nick", 1, 1, 0, 0, 1]]);
+});
+
+test("peopleDialedByDay: each person once a day however many dials; texts, workflows, inbound and other days left out; a person called on two days counts on each", () => {
+  const ms = [msg("a", {}), msg("a", { at: at(3 * H) }), msg("b", { at: at(4 * H) }), msg("c", { channel: "sms" }), msg("d", { source: "workflow" }), msg("e", { direction: "inbound" }),
+    msg("a", { at: at(DAY + H) }), msg("f", { userId: "nick" }), msg("g", { at: at(-30 * DAY) })];
+  const dayOf = (d: Date) => (d.getTime() - at(0).getTime() >= DAY ? "d2" : "d1");
+  const m = peopleDialedByDay(ms, new Set(["daniel", "nick"]), at(0), at(2 * DAY), dayOf);
+  assert.deepEqual([...m.get("daniel")!], [["d1", 2], ["d2", 1]]);
+  assert.deepEqual([...m.get("nick")!], [["d1", 1]]);
 });
 
 test("desiredTags: open, unbooked leads carry their segment's tag; closed windows don't", () => {
