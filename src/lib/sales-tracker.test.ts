@@ -193,3 +193,15 @@ test("sales tracker: moneyRows lists the calls behind Cash collected and Contrac
   assert.equal(money.reduce((a, c) => a + (c.contract_value ?? 0), 0), n.contract);
   assert.ok(money.every((c, i) => i === 0 || +c.slot_at! >= +money[i - 1]!.slot_at!));
 });
+
+test("sales tracker: a Whop payment the engine linked to a contact counts for that contact, whatever email paid it (Chris Ailes 12/11)", () => {
+  const people = new Map<string, Person>([["VFp3bKCAvcKH8Aj4Y3XM", { contact_id: "VFp3bKCAvcKH8Aj4Y3XM", name: "R", email: "r@x.com" }]]);
+  const calls = classify(rows, appts, people, { now: NOW, closers: ["nick"], calendars: CAL, basis: "evidence", shows: "salescall" });
+  const day = (d: Date) => new Date(d.getTime() - 24 * 3600_000);
+  const paid = { paid_at: new Date("2026-11-17T09:34:50Z"), net_usd: 10000, product_title: "Ignite", method: "claritypay" };
+  // paid with another email: linked through the GHL Payment record, it is theirs; unlinked, it is nobody's
+  assert.deepEqual(trackerPayments(calls, [{ id: "p1", email: "other@y.com", contact_id: "VFp3bKCAvcKH8Aj4Y3XM", ...paid }], day).map((p) => p.contact_id), ["VFp3bKCAvcKH8Aj4Y3XM"]);
+  assert.deepEqual(trackerPayments(calls, [{ id: "p1", email: "other@y.com", ...paid }], day), []);
+  // linked to a contact with no call: the email still finds the person
+  assert.deepEqual(trackerPayments(calls, [{ id: "p1", email: "r@x.com", contact_id: "someone-else", ...paid }], day).map((p) => p.contact_id), ["VFp3bKCAvcKH8Aj4Y3XM"]);
+});

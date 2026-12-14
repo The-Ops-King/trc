@@ -76,8 +76,15 @@ async function loadSalesTrackerNow(o: { now: Date; closers: ReadonlyArray<string
   const calls = classify([...prospects, ...extra], appts, people, { now: o.now, closers, calendars: calendarIds, basis: o.basis, shows: o.shows, zoomSeen });
 
   const emails = [...new Set(calls.flatMap((c) => (c.person?.email ? [c.person.email.toLowerCase()] : [])))];
-  const payRows = emails.length ? await sql<Array<{ id: string; email: string; paid_at: Date; net_usd: string; product_title: string | null; method: string | null }>>`
-    select id, email_key as email, paid_at, net_usd, product_title, method from trc.paid_payments where source = 'whop' and trc.is_high_ticket(product_group) and email_key in ${sql(emails)}` : [];
+  const contactIds = [...new Set(calls.flatMap((c) => (c.contact_id ? [c.contact_id] : [])))];
+  // a Whop payment belongs to the contact the engine linked it to (its GHL Payment record), else to whoever has its email: a buyer
+  // can pay Whop with an email their GHL contact doesn't have (Chris Ailes 12/11 read Whop $0 here)
+  const payRows = emails.length || contactIds.length ? await sql<Array<{ id: string; email: string; contact_id: string | null; paid_at: Date; net_usd: string; product_title: string | null; method: string | null }>>`
+    select p.id, p.email_key as email, l.contact_id, p.paid_at, p.net_usd, p.product_title, p.method
+    from trc.paid_payments p
+    left join lateral (select gp.contact_id from trc.ghl_payments gp where gp.transaction_id = p.id and gp.contact_id is not null limit 1) l on true
+    where p.source = 'whop' and trc.is_high_ticket(p.product_group)
+      and (p.email_key in ${sql(emails.length ? emails : [""])} or l.contact_id in ${sql(contactIds.length ? contactIds : [""])})` : [];
   const payments: WhopPayment[] = payRows.map((p) => ({ ...p, net_usd: Number(p.net_usd) }));
   const pays = trackerPayments(calls, payments, o.dayStart);
   // a close, deposit or pending with no package on its Sales Call takes the one its person's Whop products say, marked as from Whop

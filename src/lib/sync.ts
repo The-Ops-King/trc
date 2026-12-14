@@ -482,7 +482,7 @@ async function syncGhlPayments(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
   });
   const missing = await c.sql<{ contact_id: string }[]>`
     select distinct p.contact_id from trc.ghl_payments p
-    where p.contact_id is not null and coalesce(p.processor, 'whop') <> 'whop'
+    where p.contact_id is not null
       and not exists (select 1 from trc.ghl_contacts g where g.contact_id = p.contact_id)`;
   for (const { contact_id } of missing) {
     if (outOfTime(c)) break;

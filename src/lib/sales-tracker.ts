@@ -234,7 +234,7 @@ export function bookingsWithoutRecord(appts: Appt[], rows: SalesCallRow[], o: { 
     && a.start_at >= o.since && a.start_at <= o.now && a.appointment_status !== "cancelled" && !have.has(a.id));
 }
 
-export type WhopPayment = { id: string; email: string; paid_at: Date; net_usd: number; product_title: string | null; method: string | null };
+export type WhopPayment = { id: string; email: string; paid_at: Date; net_usd: number; product_title: string | null; method: string | null; contact_id?: string | null };
 
 export type Numbers = {
   onCalendar: number; showed: number; noShow: number; cancelled: number; notFiled: number; moved: number; upcoming: number;
@@ -299,14 +299,18 @@ export function numbers(calls: Call[], from: Date, to: Date): Numbers {
  * call (the Leap purchase that got them on the calendar comes before it). Matched by email (the Sales Call's contact).
  */
 export function trackerPayments(calls: Call[], payments: WhopPayment[], dayStart: (d: Date) => Date): Array<WhopPayment & { contact_id: string }> {
-  const first = new Map<string, { at: Date; contact: string }>();
+  const first = new Map<string, { at: Date; contact: string }>(), firstOf = new Map<string, { at: Date; contact: string }>();
   for (const c of calls) {
-    if (!COUNTED.has(c.status) || !c.person?.email || !c.contact_id) continue;
+    if (!COUNTED.has(c.status) || !c.contact_id) continue;
+    const mine = firstOf.get(c.contact_id);
+    if (!mine || c.slot_at! < mine.at) firstOf.set(c.contact_id, { at: c.slot_at!, contact: c.contact_id });
+    if (!c.person?.email) continue;
     const k = c.person.email.toLowerCase(), was = first.get(k);
     if (!was || c.slot_at! < was.at) first.set(k, { at: c.slot_at!, contact: c.contact_id });
   }
+  // the contact the engine linked the payment to wins; its email only when that contact has no call
   return payments.flatMap((p) => {
-    const f = first.get(p.email.toLowerCase());
+    const f = (p.contact_id ? firstOf.get(p.contact_id) : undefined) ?? first.get(p.email.toLowerCase());
     return f && p.paid_at >= dayStart(f.at) ? [{ ...p, contact_id: f.contact }] : [];
   });
 }
