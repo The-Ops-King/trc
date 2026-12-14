@@ -31,7 +31,10 @@ export async function readSnapshot(name: string, meta?: SnapshotMeta | null): Pr
   const parts: string[] = [];
   for (let i = 0; i < m.pieces; i++) {
     const p = await cache().get(pieceKey(name, m.id, i));
-    if (typeof p !== "string") return null;
+    if (typeof p !== "string") {
+      console.error(`[store] ${name}: copy ${m.id} piece ${i + 1} of ${m.pieces} is not in the runtime cache`);
+      return null;
+    }
     parts.push(p);
   }
   const dump = JSON.parse(gunzipSync(Buffer.from(parts.join(""), "base64")).toString("utf8")) as TableDump;
