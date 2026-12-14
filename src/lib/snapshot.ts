@@ -5,7 +5,7 @@
 import { gunzipSync, gzipSync } from "node:zlib";
 import { getCache } from "@vercel/functions";
 import type { TableDump } from "./store.ts";
-import { readDurable, writeDurable } from "./durable-copy";
+import { readDurable } from "./durable-copy";
 
 /** Pieces stay well under the runtime cache's 2 MB item limit (base64 text). */
 const PIECE_CHARS = 1_500_000;
@@ -54,7 +54,8 @@ export async function readDurableSnapshot(name: string): Promise<{ meta: Snapsho
   }
 }
 
-export async function writeSnapshot(name: string, dump: TableDump, now = new Date()): Promise<SnapshotMeta> {
+/** Writes the copy to the runtime cache; returns it zipped too, for the durable copy (db.ts saveMemoryStore). */
+export async function writeSnapshot(name: string, dump: TableDump, now = new Date()): Promise<{ meta: SnapshotMeta; zipped: string }> {
   const zipped = gzipSync(Buffer.from(JSON.stringify(dump), "utf8")).toString("base64");
   const id = `${now.getTime().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const pieces = Math.max(1, Math.ceil(zipped.length / PIECE_CHARS));
@@ -64,12 +65,7 @@ export async function writeSnapshot(name: string, dump: TableDump, now = new Dat
   const rows = Object.fromEntries(Object.entries(dump.tables).map(([t, j]) => [t, countRows(j)]));
   const meta: SnapshotMeta = { id, createdAt: now.toISOString(), pieces, bytes: zipped.length, rows };
   await cache().set(pointerKey(name), meta, { ttl: TTL_S, name: "" });
-  // the durable copy last: a failure here leaves the cache's copy in use, and is logged as an error (Vercel runtime errors)
-  await writeDurable(name, meta, zipped).then(
-    (ok) => { if (!ok) console.error(`[store] ${name}: durable copy not saved: no Supabase connection (POSTGRES_URL)`); },
-    (err) => console.error(`[store] ${name}: durable copy not saved: ${err instanceof Error ? err.message : String(err)}`),
-  );
-  return meta;
+  return { meta, zipped };
 }
 
 /** Rows in a JSON array (for the log): parsed, since a cheap count of top-level objects can't be done by string search. */

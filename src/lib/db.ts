@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type postgres from "postgres";
 import { dumpTables, openStore, type MemStore } from "./store";
 import { readDurableSnapshot, readPointer, readSnapshot, writeSnapshot, type SnapshotMeta } from "./snapshot";
+import { writeDurable } from "./durable-copy";
 import { baseFor, keepsLocal, type Base } from "./store-copy-core";
 
 /**
@@ -67,14 +68,20 @@ export async function memoryStore(name: string): Promise<{ sql: postgres.Sql; me
   if (!p) {
     p = (async () => {
       const t0 = Date.now();
-      const cached = pointer ? await readSnapshot(name, pointer) : null;
+      // a piece that can't be read (the cache threw, or a corrupt piece) falls back to Supabase only when Supabase has that very copy
+      let cacheErr: unknown;
+      const cached = pointer ? await readSnapshot(name, pointer).catch((err) => { cacheErr = err; return null; }) : null;
       // the runtime cache's copy is gone, incomplete or unreadable: Supabase keeps the newest one saved (durable-copy.ts)
       const durable = cached ? null : await readDurableSnapshot(name);
-      if (pointer && !cached) console.error(`[store] ${name}: copy ${pointer.id} is missing pieces; ${durable ? `using the Supabase copy ${durable.meta.id} of ${durable.meta.createdAt}` : "no Supabase copy, starting empty until the next full sync rebuilds it"}`);
+      if (cacheErr !== undefined && durable?.meta.id !== pointer?.id) throw cacheErr;
+      if (pointer && !cached) console.error(`[store] ${name}: copy ${pointer.id} is ${cacheErr !== undefined ? "unreadable" : "missing pieces"}; ${durable ? `using the Supabase copy ${durable.meta.id} of ${durable.meta.createdAt}` : "no Supabase copy, starting empty until the next full sync rebuilds it"}`);
       const snap = cached ?? durable;
-      const store = await openStore(snap?.dump ?? null, (why) => console.error(`[store] ${name}: copy not used: ${why}`));
-      // a lost copy is stood in for, so this server does not reload it on every request and the next full sync can save over it
-      const base: Base = baseFor(pointer === undefined ? undefined : pointer?.id ?? null, cached?.meta.id ?? null, durable?.meta.id ?? null);
+      let discarded = false;
+      const store = await openStore(snap?.dump ?? null, (why) => { discarded = true; console.error(`[store] ${name}: copy not used: ${why}`); });
+      // a lost copy is stood in for, so this server does not reload it on every request and the next full sync can save over it; a copy
+      // this code could not use (another schema) is lost too, so a payments run never saves its empty tables as the copy
+      const found = baseFor(pointer === undefined ? undefined : pointer?.id ?? null, cached?.meta.id ?? null, durable?.meta.id ?? null);
+      const base: Base = discarded ? { id: pointer === undefined ? found.id : pointer?.id ?? null, lost: true } : found;
       const loaded: Loaded = { store, meta: snap?.meta ?? null, base };
       await serial(async () => {
         const old = mem().get(name);
@@ -95,9 +102,11 @@ export async function saveMemoryStore(name: string): Promise<SnapshotMeta> {
   const l = mem().get(name);
   if (!l) throw new Error(`no ${name} store on this server`);
   const dump = await serial(() => dumpTables(l.store.sql));
-  const meta = await writeSnapshot(name, dump);
+  const { meta, zipped } = await writeSnapshot(name, dump);
   l.meta = meta;
   l.base = { id: meta.id, lost: false };
+  // the durable copy after the cache's (time-limited): a failure leaves the cache's copy in use and is logged as an error
+  await writeDurable(name, meta, zipped).catch((err) => console.error(`[store] ${name}: durable copy not saved: ${err instanceof Error ? err.message : String(err)}`));
   return meta;
 }
 
