@@ -20,9 +20,15 @@ const named = (sql: Sql, inner: postgres.PendingQuery<postgres.Row[]>) => sql`
          ) as name
   from (${inner}) y`;
 
-/** A buyer's GHL contact: from their registration, else a contact with their email, else the contact on their Shop Pay Payment record. */
+/**
+ * A buyer's GHL contact: the contact the engine linked their Whop payment to (its GHL Payment record; a buyer can pay Whop with an
+ * email their GHL contact doesn't have, Chris Ailes 12/11), else their registration, else a contact with their email, else the
+ * contact on their Shop Pay Payment record.
+ */
 const contactOf = (sql: Sql) => sql`
   coalesce(
+    (select gp.contact_id from trc.paid_payments p join trc.ghl_payments gp on gp.transaction_id = p.id
+      where p.email_key = x.email_key and p.source = 'whop' and gp.contact_id is not null order by p.paid_at desc limit 1),
     (select r.contact_id from trc.registrations r where lower(r.email) = x.email_key and r.contact_id is not null order by r.created_at desc limit 1),
     (select g.contact_id from trc.ghl_contacts g where lower(g.email) = x.email_key limit 1),
     (select sc.contact_id from trc.paid_payments p join trc.ghl_payments sc on p.id = 'ghl_payment:' || sc.id

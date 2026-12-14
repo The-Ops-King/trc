@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openStore } from "./store.ts";
 import { ghlPaymentRow } from "./ghl-payments.ts";
+import { htPayments, htPurchases } from "./funnel-sql.ts";
 
 const at = (s: string) => new Date(s);
 const whop = (id: string, email: string, title: string, product: string, usd: number, paid: string) => ({
@@ -25,6 +26,8 @@ test("high ticket by amount; Shop Pay from GHL Payment records; a Sales Call nev
         { contact_id: "C_JAMIE", email: "Jamie@X.com" }, { contact_id: "C_LUPITA", email: "lupita@x.com" }, { contact_id: "C_ANN", email: "ann@x.com" },
         { contact_id: "C_BEA", email: "bea@x.com" }, { contact_id: "C_RON", email: "ron@x.com" },
       ])}`;
+      // Chris paid Whop as chris@x.com; his GHL contact has another email (12/11)
+      await tx`insert into trc.ghl_contacts ${tx({ contact_id: "C_CHRIS", email: "cailes@y.com", full_name: "Chris Ailes" })}`;
       // Lupita's Sales Call says Shop Pay (she paid on Whop): before 025 this was a second purchase
       await tx`insert into trc.sales_calls ${tx([
         { id: "sc1", external_id: "a1@x", appointment_id: "a1", contact_id: "C_LUPITA", slot_at: at("2026-12-07T20:00:00Z"), disposition: "closed_won", cash_collected: 7777, payment_terms: "Shop Pay", package: null },
@@ -45,6 +48,8 @@ test("high ticket by amount; Shop Pay from GHL Payment records; a Sales Call nev
         ghlPaymentRow({ id: "gp7", properties: { processor: "shopify", type: "refund", status: "refunded", amount: -9997, occurred_at: "2026-12-06T18:00:00Z", contact_id: "C_RON", transaction_id: "r194500" } }),
         // a relay under another processor name is not read (it could be a Whop payment)
         ghlPaymentRow({ id: "gp8", properties: { processor: "zapier", type: "paid_in_full", status: "succeeded", amount: 7777, occurred_at: "2026-12-08T09:42:40Z", contact_id: "C_LUPITA", transaction_id: "z1" } }),
+        // the engine linked Chris's Whop payment to his contact
+        ghlPaymentRow({ id: "gp10", properties: { processor: "whop", type: "paid_in_full", status: "succeeded", amount: 8888, occurred_at: "2026-12-11T09:57:00Z", contact_id: "C_CHRIS", transaction_id: "w1" } }),
         // a team member's test order (flagged by the sync) is not read
         { ...ghlPaymentRow({ id: "gp9", properties: { processor: "shopify", type: "paid_in_full", status: "succeeded", amount: 9997, occurred_at: "2026-12-08T09:42:40Z", contact_id: "C_ANN", transaction_id: "t1" } }), excluded: true },
       ] as Array<ReturnType<typeof ghlPaymentRow> & { excluded?: boolean }>).map((r) => ({ excluded: false, ...r })))}`;   // every row names every column
@@ -74,6 +79,14 @@ test("high ticket by amount; Shop Pay from GHL Payment records; a Sales Call nev
     assert.deepEqual(ht.map((h) => h.email_key), ["ann@x.com", "bea@x.com", "chris@x.com", "dee@x.com", "jamie@x.com", "lupita@x.com"]);  // Lupita once
     assert.equal(ht.find((h) => h.email_key === "ann@x.com")!.payment_type, "payment_plan");   // a deposit: the rest is owed
     assert.equal(ht.find((h) => h.email_key === "jamie@x.com")!.payment_type, "pif");
+
+    // a Whop buyer is the contact the engine linked their payment to, even when Whop has another email: name and GHL link
+    const from = at("2026-12-01T00:00:00Z"), to = at("2026-12-31T00:00:00Z");
+    const chrisBuy = (await htPurchases(sql, from, to, null)).find((b) => b.email_key === "chris@x.com");
+    assert.equal(chrisBuy?.contact_id, "C_CHRIS");
+    assert.equal(chrisBuy?.name, "Chris Ailes");
+    const chrisPay = (await htPayments(sql, from, to)).find((p) => p.email_key === "chris@x.com");
+    assert.equal(chrisPay?.contact_id, "C_CHRIS");
   } finally {
     await store.close();
   }

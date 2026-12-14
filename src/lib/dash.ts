@@ -139,7 +139,10 @@ export async function highTicketBuyers(from: Date, to: Date, host: string | null
   const sql = db();
   return sql<BuyerRow[]>`
     select pa.email_key as email,
-           coalesce((select contact_id from trc.registrations r where lower(r.email) = pa.email_key and contact_id is not null order by created_at desc limit 1),
+           -- the contact the engine linked their Whop payment to (a Whop email can differ from the GHL contact's), else their registration
+           coalesce((select gp.contact_id from trc.paid_payments p join trc.ghl_payments gp on gp.transaction_id = p.id
+                      where p.email_key = pa.email_key and p.source = 'whop' and gp.contact_id is not null order by p.paid_at desc limit 1),
+                    (select contact_id from trc.registrations r where lower(r.email) = pa.email_key and contact_id is not null order by created_at desc limit 1),
                     -- a Shop Pay buyer who never registered: the contact on their Sales Call
                     (select sc.contact_id from trc.paid_payments p join trc.ghl_payments sc on p.id = 'ghl_payment:' || sc.id
                       where p.email_key = pa.email_key and p.source = 'shop_pay' and sc.contact_id is not null limit 1)) as contact_id,
