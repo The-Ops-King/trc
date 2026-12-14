@@ -5,6 +5,7 @@
 import { gunzipSync, gzipSync } from "node:zlib";
 import { getCache } from "@vercel/functions";
 import type { TableDump } from "./store.ts";
+import { readDurable, writeDurable } from "./durable-copy";
 
 /** Pieces stay well under the runtime cache's 2 MB item limit (base64 text). */
 const PIECE_CHARS = 1_500_000;
@@ -37,8 +38,20 @@ export async function readSnapshot(name: string, meta?: SnapshotMeta | null): Pr
     }
     parts.push(p);
   }
-  const dump = JSON.parse(gunzipSync(Buffer.from(parts.join(""), "base64")).toString("utf8")) as TableDump;
-  return { meta: m, dump };
+  return { meta: m, dump: unzip(parts.join("")) };
+}
+
+const unzip = (zipped: string) => JSON.parse(gunzipSync(Buffer.from(zipped, "base64")).toString("utf8")) as TableDump;
+
+/** The copy kept in Supabase (durable-copy.ts), for when the runtime cache's is gone or incomplete. Null when there is none or it can't be read. */
+export async function readDurableSnapshot(name: string): Promise<{ meta: SnapshotMeta; dump: TableDump } | null> {
+  try {
+    const d = await readDurable(name);
+    return d ? { meta: d.meta, dump: unzip(d.zipped) } : null;
+  } catch (err) {
+    console.error(`[store] ${name}: durable copy unreadable: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
 }
 
 export async function writeSnapshot(name: string, dump: TableDump, now = new Date()): Promise<SnapshotMeta> {
@@ -51,6 +64,11 @@ export async function writeSnapshot(name: string, dump: TableDump, now = new Dat
   const rows = Object.fromEntries(Object.entries(dump.tables).map(([t, j]) => [t, countRows(j)]));
   const meta: SnapshotMeta = { id, createdAt: now.toISOString(), pieces, bytes: zipped.length, rows };
   await cache().set(pointerKey(name), meta, { ttl: TTL_S, name: "" });
+  // the durable copy last: a failure here leaves the cache's copy in use, and is logged as an error (Vercel runtime errors)
+  await writeDurable(name, meta, zipped).then(
+    (ok) => { if (!ok) console.error(`[store] ${name}: durable copy not saved: no Supabase connection (POSTGRES_URL)`); },
+    (err) => console.error(`[store] ${name}: durable copy not saved: ${err instanceof Error ? err.message : String(err)}`),
+  );
   return meta;
 }
 

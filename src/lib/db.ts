@@ -2,8 +2,8 @@ import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type postgres from "postgres";
 import { dumpTables, openStore, type MemStore } from "./store";
-import { readPointer, readSnapshot, writeSnapshot, type SnapshotMeta } from "./snapshot";
-import { keepsLocal, type Base } from "./store-copy-core";
+import { readDurableSnapshot, readPointer, readSnapshot, writeSnapshot, type SnapshotMeta } from "./snapshot";
+import { baseFor, keepsLocal, type Base } from "./store-copy-core";
 
 /**
  * The dashboard's tables: Postgres inside this server (store.ts), filled from the APIs and GHL, copied between servers through
@@ -67,11 +67,14 @@ export async function memoryStore(name: string): Promise<{ sql: postgres.Sql; me
   if (!p) {
     p = (async () => {
       const t0 = Date.now();
-      const snap = pointer ? await readSnapshot(name, pointer) : null;
-      if (pointer && !snap) console.error(`[store] ${name}: copy ${pointer.id} is missing pieces; starting empty until the next full sync rebuilds it`);
+      const cached = pointer ? await readSnapshot(name, pointer) : null;
+      // the runtime cache's copy is gone, incomplete or unreadable: Supabase keeps the newest one saved (durable-copy.ts)
+      const durable = cached ? null : await readDurableSnapshot(name);
+      if (pointer && !cached) console.error(`[store] ${name}: copy ${pointer.id} is missing pieces; ${durable ? `using the Supabase copy ${durable.meta.id} of ${durable.meta.createdAt}` : "no Supabase copy, starting empty until the next full sync rebuilds it"}`);
+      const snap = cached ?? durable;
       const store = await openStore(snap?.dump ?? null, (why) => console.error(`[store] ${name}: copy not used: ${why}`));
       // a lost copy is stood in for, so this server does not reload it on every request and the next full sync can save over it
-      const base: Base = snap ? { id: snap.meta.id, lost: false } : pointer ? { id: pointer.id, lost: true } : { id: null, lost: false };
+      const base: Base = baseFor(pointer === undefined ? undefined : pointer?.id ?? null, cached?.meta.id ?? null, durable?.meta.id ?? null);
       const loaded: Loaded = { store, meta: snap?.meta ?? null, base };
       await serial(async () => {
         const old = mem().get(name);
