@@ -39,12 +39,15 @@ module.exports = async function mint(req, res) {
     return sendJson(res, 400, { error: 'invalid_contactId' });
   }
 
-  const url = baseUrl + '/r/' + signToken(contactId, linkSecret);
+  const token = signToken(contactId, linkSecret);
+  const url = baseUrl + '/r/' + token;
+  const seatUrl = baseUrl + '/go/' + token;
 
   let writeBack = 'skipped';
   if (process.env.WRITE_BACK === 'true') {
     try {
-      await ghl.setCustomFields(contactId, { pb_view_link: url });
+      // pb_view_link is the workflow's wait signal, so the seat link goes in the same write.
+      await ghl.setCustomFields(contactId, { pb_seat_link: seatUrl, pb_view_link: url });
       writeBack = 'ok';
     } catch (err) {
       writeBack = 'failed';
@@ -52,5 +55,5 @@ module.exports = async function mint(req, res) {
     }
   }
 
-  return sendJson(res, 200, { url, writeBack });
+  return sendJson(res, 200, { url, seatUrl, writeBack });
 };

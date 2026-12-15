@@ -165,7 +165,8 @@ test('mint: rejects missing/wrong secret, returns signed url', async () => {
   await mint(fakeReq({ method: 'POST', headers: { 'x-webhook-secret': 'test-webhook-secret' }, body: { contactId: 'abc' } }), res);
   assert.equal(JSON.parse(res.body).writeBack, 'ok');
   const put = calls.find((c) => c.method === 'PUT');
-  assert.equal(put.body.customFields[0].key, 'pb_view_link');
+  assert.deepEqual(put.body.customFields.map((f) => f.key), ['pb_seat_link', 'pb_view_link']);
+  assert.equal(put.body.customFields[0].field_value, put.body.customFields[1].field_value.replace('/r/', '/go/'));
 });
 
 test('view: bad token -> 404 noindex page, no GHL calls', async () => {
