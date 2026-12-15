@@ -56,7 +56,7 @@ test('parseOutput accepts a well-formed output and splits off SPHERE SEGMENT', (
   assert.equal(p.ok, true, p.problems.join('; '));
   assert.equal(p.sphereSegment, 'past clients from 2021');
   assert.ok(!p.output.includes('SPHERE SEGMENT'));
-  assert.ok(p.output.endsWith('[webinar link]'));
+  assert.ok(p.output.endsWith('Save your seat with the link below.'));
 });
 
 test('parseOutput rejects markdown, missing scripts, missing segment', () => {
@@ -64,7 +64,10 @@ test('parseOutput rejects markdown, missing scripts, missing segment', () => {
   assert.ok(parseOutput(GOOD.replace('Script 4\n', '')).problems.includes('missing Script 4'));
   assert.ok(parseOutput(GOOD.replace(/SPHERE SEGMENT:.*$/, '')).problems.includes('missing SPHERE SEGMENT line'));
   // A reworded or missing link in Section 4 is not a failure: Section 4 is always replaced.
-  assert.ok(parseOutput(GOOD.replace('[webinar link]', 'https://x.test')).output.endsWith('[webinar link]'));
+  // Whatever the model writes in Section 4 (even an invented URL), the canonical text replaces it.
+  const s4 = parseOutput(GOOD.replace('[webinar link]', 'https://x.test')).output;
+  assert.ok(s4.endsWith('Save your seat with the link below.'));
+  assert.ok(!s4.includes('https://'));
 });
 
 test('buildUserMessage labels Q1-Q7 in order and marks blanks', () => {
@@ -163,13 +166,19 @@ test('generate handler: auth, location check, clears then writes all fields in o
   const puts = calls.filter((c) => c.method === 'PUT');
   assert.equal(puts.length, 2);
   assert.deepEqual(puts[0].body.customFields.map((f) => [f.key, f.field_value]),
-    [['pb_ai_output', ''], ['pb_sphere_segment', ''], ['pb_view_link', '']]);
+    [['pb_ai_output', ''], ['pb_sphere_segment', ''], ['pb_view_link', ''], ['pb_seat_link', '']]);
   const written = Object.fromEntries(puts[1].body.customFields.map((f) => [f.key, f.field_value]));
   assert.equal(written.pb_sphere_segment, 'past clients from 2021');
   assert.match(written.pb_view_link, /^https:\/\/example\.test\/r\//);
   assert.equal(verifyToken(written.pb_view_link.split('/r/')[1], process.env.LINK_SECRET).contactId, 'abc');
+  // Short link: /r/<contactId>.<16-char signature>
+  assert.match(written.pb_view_link, /^https:\/\/example\.test\/r\/abc\.[A-Za-z0-9_-]{16}$/);
+  assert.equal(written.pb_seat_link, written.pb_view_link.replace('/r/', '/go/'));
+  // No URL or placeholder inside the scripts text: the email and page link it as words or a button.
   assert.ok(!written.pb_ai_output.includes('[webinar link]'));
-  assert.ok(written.pb_ai_output.includes('https://example.test/go/'));
+  assert.ok(!/https?:\/\//.test(written.pb_ai_output));
+  // pb_view_link is what the workflow waits on, so it is written in the same call as everything else.
+  assert.deepEqual(puts[1].body.customFields.map((f) => f.key), ['pb_ai_output', 'pb_sphere_segment', 'pb_seat_link', 'pb_view_link']);
 });
 
 test('generate handler: failed generation writes nothing after the clear', async () => {

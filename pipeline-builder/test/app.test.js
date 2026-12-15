@@ -6,7 +6,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { signToken, verifyToken, safeEqual } = require('../lib/token');
+const { signToken, signLegacyToken, verifyToken, safeEqual } = require('../lib/token');
 const { formatOutput } = require('../lib/render');
 const background = require('../lib/background');
 
@@ -22,21 +22,38 @@ const SECRET = 'test-link-secret-not-real';
 
 // ---------- token ----------
 
-test('sign/verify round trip', () => {
-  const t = signToken('abc123XYZ', SECRET, 1700000000);
-  const v = verifyToken(t, SECRET);
-  assert.deepEqual(v, { contactId: 'abc123XYZ', iat: 1700000000 });
+test('sign/verify round trip (short form)', () => {
+  const t = signToken('vDhstX0wXcRicxRJtsHi', SECRET);
+  assert.match(t, /^vDhstX0wXcRicxRJtsHi\.[A-Za-z0-9_-]{16}$/);
+  assert.ok(t.length <= 40);
+  assert.deepEqual(verifyToken(t, SECRET), { contactId: 'vDhstX0wXcRicxRJtsHi' });
+  assert.equal(signToken('vDhstX0wXcRicxRJtsHi', SECRET), t, 'same contact, same link');
+});
+
+test('legacy long tokens already sent still verify', () => {
+  const t = signLegacyToken('abc123XYZ', SECRET, 1700000000);
+  assert.deepEqual(verifyToken(t, SECRET), { contactId: 'abc123XYZ', iat: 1700000000 });
+});
+
+test('short form: another contact id or an edited signature is rejected', () => {
+  const t = signToken('abc123', SECRET);
+  const [, sig] = t.split('.');
+  assert.equal(verifyToken('someoneElse.' + sig, SECRET), null);
+  const flipped = (sig[0] === 'A' ? 'B' : 'A') + sig.slice(1);
+  assert.equal(verifyToken('abc123.' + flipped, SECRET), null);
+  assert.equal(verifyToken('abc123.' + sig.slice(0, -1), SECRET), null);
+  assert.equal(verifyToken(t, 'other-secret'), null);
 });
 
 test('rejects tampered payload', () => {
-  const t = signToken('abc123', SECRET);
+  const t = signLegacyToken('abc123', SECRET);
   const [, sig] = t.split('.');
   const forged = Buffer.from(JSON.stringify({ c: 'someoneElse', iat: 1 })).toString('base64url');
   assert.equal(verifyToken(forged + '.' + sig, SECRET), null);
 });
 
 test('rejects tampered signature', () => {
-  const t = signToken('abc123', SECRET);
+  const t = signLegacyToken('abc123', SECRET);
   const [p, sig] = t.split('.');
   const flipped = (sig[0] === 'A' ? 'B' : 'A') + sig.slice(1);
   assert.equal(verifyToken(p + '.' + flipped, SECRET), null);

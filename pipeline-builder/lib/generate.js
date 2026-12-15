@@ -47,7 +47,7 @@ function fixAcronyms(text) {
 
 // Section 4 is fixed copy (the call to action). The model is told to output it exactly;
 // the parser puts the canonical text back regardless, so a reworded CTA can never ship.
-const SECTION_4_TEXT = "These 5 scripts are the first move in the 11-5 Method. The full system — all 11 texts, the 5 follow-ups, and how to run it daily — gets taught live at Tiffany's next masterclass. Save your seat here: [webinar link]";
+const SECTION_4_TEXT = "These 5 scripts are the first move in the 11-5 Method. The full system — all 11 texts, the 5 follow-ups, and how to run it daily — gets taught live at Tiffany's next masterclass. Save your seat with the link below.";
 
 const REQUIRED_HEADERS = [
   'SECTION 1 — Your Pipeline Read',

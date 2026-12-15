@@ -5,11 +5,11 @@
 // Header: x-webhook-secret: <WEBHOOK_SECRET>
 // Body:   { "contactId": "<GHL contact id>" }
 //
-// 1. Checks the contact belongs to GHL_LOCATION_ID and clears pb_ai_output, pb_sphere_segment
-//    and pb_view_link, so a stale value from an earlier submission can't be sent.
+// 1. Checks the contact belongs to GHL_LOCATION_ID and clears pb_ai_output, pb_sphere_segment,
+//    pb_view_link and pb_seat_link, so a stale value from an earlier submission can't be sent.
 // 2. Answers 202 at once (GHL's webhook step doesn't have to wait for the AI).
 // 3. In the background: reads the 7 answers, has Claude write the output (prompt version in lib/prompt.js),
-//    checks its shape, and saves pb_ai_output + pb_sphere_segment + pb_view_link in one write.
+//    checks its shape, and saves pb_ai_output + pb_sphere_segment + pb_seat_link + pb_view_link in one write.
 //    pb_view_link being filled is the signal the workflow waits for before it sends anything.
 //    If generation fails, nothing is written and the workflow's wait times out to its alert branch.
 
@@ -21,7 +21,7 @@ const { readBody } = require('../lib/body');
 const ghl = require('../lib/ghl');
 const gen = require('../lib/generate');
 
-const OUTPUT_FIELDS = ['pb_ai_output', 'pb_sphere_segment', 'pb_view_link'];
+const OUTPUT_FIELDS = ['pb_ai_output', 'pb_sphere_segment', 'pb_view_link', 'pb_seat_link'];
 
 // The function has 300 s (vercel.json maxDuration) from the moment the request arrived.
 // Claude must be done JOB_CLAUDE_DEADLINE_MS after that, which leaves room for the final
@@ -39,12 +39,14 @@ async function runJob(contact, { locationId, linkSecret, baseUrl, generate = gen
     const result = await generate(answers, { deadline: requestStart + JOB_CLAUDE_DEADLINE_MS });
     const token = signToken(contactId, linkSecret);
     const viewUrl = baseUrl + '/r/' + token;
-    const goUrl = baseUrl + '/go/' + token;
-    // In the email the bridge must be the tracked CTA link, not the literal placeholder.
-    const output = result.output.split('[webinar link]').join(goUrl);
+    const seatUrl = baseUrl + '/go/' + token;
+    // No URL goes inside the scripts text: the email and the page each show the seat link
+    // as linked words or a button (pb_seat_link), so a lead never sees a bare tracking URL.
+    // pb_view_link is written in the same call and is what the workflow waits on.
     await ghl.setCustomFields(contactId, {
-      pb_ai_output: output,
+      pb_ai_output: result.output,
       pb_sphere_segment: result.sphereSegment,
+      pb_seat_link: seatUrl,
       pb_view_link: viewUrl,
     });
     console.log(
