@@ -50,14 +50,21 @@ export function packageFromProducts(products: string[], rules: ReadonlyArray<rea
  * Calls: since migration 025 it reads GHL's Payment records.
  */
 export const isShopPay = (terms: string | null): boolean => /shop\s*pay/i.test(terms ?? "");
+/** How near a call a person's payment has to be to be that call's: a close is paid on the call or in the weeks after it. */
+export const SALE_WINDOW_DAYS = 30;
+export type PersonPayment = { processor: string; at: Date };
 /**
- * Whether a call's cash came through Shop Pay. The processors on the person's GHL Payment records (the engine writes one for every
- * payment, with its processor) decide when there are any: Shop Pay only if one is Shopify. Payment Terms is free text the recording
- * review fills with how the call went ("ShopPay installments failed ... ClarityPay approved"), so Calvin Dees's Whop sale read as Shop
- * Pay (2026-12-16); it decides only for a person with no Payment record (Tiffany's closes before the engine wrote them).
+ * Whether a call's cash came through Shop Pay. The person's paid GHL Payment records (the engine writes one for every payment, with
+ * its processor) from the day before the call to SALE_WINDOW_DAYS after it decide when there are any: Shop Pay only if one of them is
+ * Shopify. Payment Terms is free text the recording review fills with how the call went ("ShopPay installments failed ... ClarityPay
+ * approved"), so Calvin Dees's Whop sale read as Shop Pay (2026-12-16); it decides only when no paid payment is near the call (Tiffany's
+ * closes before the engine wrote Payment records). A failed charge, or a Shopify purchase months away, says nothing about this sale.
  */
-export const paidThroughShopPay = (c: { payment_terms: string | null; processors?: ReadonlyArray<string> | null }): boolean =>
-  c.processors?.length ? c.processors.includes("shopify") : isShopPay(c.payment_terms);
+export function paidThroughShopPay(c: { payment_terms: string | null; slot_at?: Date | null; payments?: ReadonlyArray<PersonPayment> | null }): boolean {
+  const at = c.slot_at?.getTime();
+  const near = at === undefined || at === null || Number.isNaN(at) ? [] : (c.payments ?? []).filter((p) => p.at.getTime() >= at - 86400e3 && p.at.getTime() <= at + SALE_WINDOW_DAYS * 86400e3);
+  return near.length ? near.some((p) => p.processor === "shopify") : isShopPay(c.payment_terms);
+}
 
 /** Dispositions that mean an offer was made, when the Pitched field is blank. */
 const OFFER_DISPOSITIONS = new Set(["closed_won", "deposit", "close_pending", "follow_up", "lost", "financing_denied"]);
@@ -70,8 +77,8 @@ export type SalesCallRow = {
   recording_url: string | null; duration_min: number | null; next_step_date: string | null; created_at: Date | null; updated_at: Date | null;
   /** The record has no closer; `closer` is the closer who hosts its booking (roster-core.ts closerOf). */
   closer_inferred?: boolean;
-  /** The processors on the person's GHL Payment records (whop, shopify), when they have any: how the cash was paid (paidThroughShopPay). */
-  processors?: string[];
+  /** The person's paid GHL Payment records (processor and when): how a close's cash was paid (paidThroughShopPay). */
+  payments?: PersonPayment[];
 };
 
 const text = (v: unknown): string | null => {

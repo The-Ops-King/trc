@@ -165,16 +165,20 @@ test("sales tracker: Nick and Tiffany are both on the tracker; the toggle narrow
   // a Whop close with the same cash and no Whop payment is still listed
   assert.equal(cashMismatches([{ ...t1[0]!, payment_terms: "PIF" }], []).length, 1);
   // D417 (Calvin Dees, 2026-12-16): Payment Terms that mention Shop Pay, from a person whose Payment records say Whop, is Whop cash
-  const calvin = [{ ...t1[0]!, payment_terms: "ShopPay installments failed. ClarityPay approved $6,840.", processors: ["whop"] }];
+  const calvin = [{ ...t1[0]!, payment_terms: "ShopPay installments failed. ClarityPay approved $6,840.", payments: [{ processor: "whop", at: t1[0]!.slot_at! }] }];
   assert.equal(numbers(calvin, new Date(0), new Date(8.64e15)).cashShopPay, 0);
   assert.equal(cashMismatches(calvin, []).length, 1);
 });
 
-test("sales tracker: the person's GHL Payment records say how they paid; Payment Terms only when there are none (Calvin Dees, 2026-12-16)", () => {
+test("sales tracker: the person's paid GHL Payment records near the call say how they paid; Payment Terms only when there are none (Calvin Dees, 2026-12-16)", () => {
   const calvin = "List price $10k, reduced to $6,800. ShopPay installments failed repeatedly. ClarityPay approved $6,840.";
-  assert.equal(paidThroughShopPay({ payment_terms: calvin, processors: ["whop"] }), false);
-  assert.equal(paidThroughShopPay({ payment_terms: "PIF", processors: ["whop", "shopify"] }), true);
-  assert.equal(paidThroughShopPay({ payment_terms: "Shop Pay", processors: [] }), true);
+  const call = new Date("2026-12-16T01:00:00Z"), day = 86400e3;
+  const at = (d: number) => new Date(call.getTime() + d * day);
+  assert.equal(paidThroughShopPay({ payment_terms: calvin, slot_at: call, payments: [{ processor: "whop", at: at(0.4) }] }), false);
+  assert.equal(paidThroughShopPay({ payment_terms: "PIF", slot_at: call, payments: [{ processor: "shopify", at: at(2) }] }), true);
+  // a Shopify purchase months before the call says nothing about this sale: the text decides
+  assert.equal(paidThroughShopPay({ payment_terms: "Whop", slot_at: call, payments: [{ processor: "shopify", at: at(-90) }] }), false);
+  assert.equal(paidThroughShopPay({ payment_terms: "Shop Pay", slot_at: call, payments: [] }), true);
   assert.equal(paidThroughShopPay({ payment_terms: "Shop Pay" }), true);
   assert.equal(paidThroughShopPay({ payment_terms: "Whop" }), false);
 });
