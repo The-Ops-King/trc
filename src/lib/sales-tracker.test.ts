@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { SALES_TRACKER } from "./config.ts";
-import { bookingRows, bookingsWithoutRecord, cashMismatches, classify, moneyRows, isProspect, isShopPay, numbers, packageFromProducts, packageKey, salesCallRow, trackerPayments, zoomWithoutRecord, type Appt, type Person, type ZoomSeen } from "./sales-tracker.ts";
+import { bookingRows, bookingsWithoutRecord, cashMismatches, classify, moneyRows, isProspect, isShopPay, paidThroughShopPay, numbers, packageFromProducts, packageKey, salesCallRow, trackerPayments, zoomWithoutRecord, type Appt, type Person, type ZoomSeen } from "./sales-tracker.ts";
 
 // The live TRC Sales Call records on 2026-11-20 (names, notes and links taken out), Nick's and one of Tiffany's.
 const raw = JSON.parse(readFileSync(new URL("./fixtures/sales-calls-2026-11-20.json", import.meta.url), "utf8"));
@@ -164,6 +164,19 @@ test("sales tracker: Nick and Tiffany are both on the tracker; the toggle narrow
   assert.deepEqual(cashMismatches(t1, []), []);
   // a Whop close with the same cash and no Whop payment is still listed
   assert.equal(cashMismatches([{ ...t1[0]!, payment_terms: "PIF" }], []).length, 1);
+  // D417 (Calvin Dees, 2026-12-16): Payment Terms that mention Shop Pay, from a person whose Payment records say Whop, is Whop cash
+  const calvin = [{ ...t1[0]!, payment_terms: "ShopPay installments failed. ClarityPay approved $6,840.", processors: ["whop"] }];
+  assert.equal(numbers(calvin, new Date(0), new Date(8.64e15)).cashShopPay, 0);
+  assert.equal(cashMismatches(calvin, []).length, 1);
+});
+
+test("sales tracker: the person's GHL Payment records say how they paid; Payment Terms only when there are none (Calvin Dees, 2026-12-16)", () => {
+  const calvin = "List price $10k, reduced to $6,800. ShopPay installments failed repeatedly. ClarityPay approved $6,840.";
+  assert.equal(paidThroughShopPay({ payment_terms: calvin, processors: ["whop"] }), false);
+  assert.equal(paidThroughShopPay({ payment_terms: "PIF", processors: ["whop", "shopify"] }), true);
+  assert.equal(paidThroughShopPay({ payment_terms: "Shop Pay", processors: [] }), true);
+  assert.equal(paidThroughShopPay({ payment_terms: "Shop Pay" }), true);
+  assert.equal(paidThroughShopPay({ payment_terms: "Whop" }), false);
 });
 
 test("sales tracker: Shop Pay is read from Payment Terms, as the database's rule reads it", () => {

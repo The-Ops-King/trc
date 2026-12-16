@@ -45,10 +45,16 @@ async function loadSalesTrackerNow(o: { now: Date; closers: ReadonlyArray<string
   const lastOk = [{ at: await lastDataSyncAt(sql) }];
   const hostOf = new Map(apptRows.map((a) => [a.id, a.host_user_id]));
   // a record with no closer counts under the closer who hosts its booking, and says so (closer_from_booking)
+  // how each person paid, by the processors on their GHL Payment records (paidThroughShopPay)
+  const procRows = await sql<Array<{ contact_id: string; processors: string[] }>>`
+      select contact_id, array_agg(distinct processor) as processors from trc.ghl_payments
+      where contact_id is not null and processor is not null and not excluded and contact_id in (select contact_id from trc.sales_calls where contact_id is not null)
+      group by contact_id`;
+  const processorsOf = new Map(procRows.map((p) => [p.contact_id, p.processors]));
   const rows: SalesCallRow[] = rawRows.flatMap((r) => {
     const who = closerOf(r.closer, hostOf.get(r.appointment_id) ?? null, roster);
     if (!who.key || !closers.includes(who.key)) return [];
-    return [{ ...r, closer: who.key, closer_inferred: who.inferred, cash_collected: num(r.cash_collected), contract_value: num(r.contract_value), duration_min: num(r.duration_min) }];
+    return [{ ...r, closer: who.key, closer_inferred: who.inferred, ...(r.contact_id && processorsOf.has(r.contact_id) ? { processors: processorsOf.get(r.contact_id)! } : {}), cash_collected: num(r.cash_collected), contract_value: num(r.contract_value), duration_min: num(r.duration_min) }];
   });
   const people = new Map<string, Person>(contactRows.map((c) => [c.contact_id, { contact_id: c.contact_id, name: c.full_name, email: c.email }]));
   const teamSet = new Set([...team.map((t) => t.email), ...EXTRA_TEAM_EMAILS]);

@@ -50,6 +50,14 @@ export function packageFromProducts(products: string[], rules: ReadonlyArray<rea
  * Calls: since migration 025 it reads GHL's Payment records.
  */
 export const isShopPay = (terms: string | null): boolean => /shop\s*pay/i.test(terms ?? "");
+/**
+ * Whether a call's cash came through Shop Pay. The processors on the person's GHL Payment records (the engine writes one for every
+ * payment, with its processor) decide when there are any: Shop Pay only if one is Shopify. Payment Terms is free text the recording
+ * review fills with how the call went ("ShopPay installments failed ... ClarityPay approved"), so Calvin Dees's Whop sale read as Shop
+ * Pay (2026-12-16); it decides only for a person with no Payment record (Tiffany's closes before the engine wrote them).
+ */
+export const paidThroughShopPay = (c: { payment_terms: string | null; processors?: ReadonlyArray<string> | null }): boolean =>
+  c.processors?.length ? c.processors.includes("shopify") : isShopPay(c.payment_terms);
 
 /** Dispositions that mean an offer was made, when the Pitched field is blank. */
 const OFFER_DISPOSITIONS = new Set(["closed_won", "deposit", "close_pending", "follow_up", "lost", "financing_denied"]);
@@ -62,6 +70,8 @@ export type SalesCallRow = {
   recording_url: string | null; duration_min: number | null; next_step_date: string | null; created_at: Date | null; updated_at: Date | null;
   /** The record has no closer; `closer` is the closer who hosts its booking (roster-core.ts closerOf). */
   closer_inferred?: boolean;
+  /** The processors on the person's GHL Payment records (whop, shopify), when they have any: how the cash was paid (paidThroughShopPay). */
+  processors?: string[];
 };
 
 const text = (v: unknown): string | null => {
@@ -289,7 +299,7 @@ export function numbers(calls: Call[], from: Date, to: Date): Numbers {
     closes, deposits: d("deposit"), pending: d("close_pending"), followUpDisp: d("follow_up"), lost: d("lost"),
     financingDenied: d("financing_denied"), dq: d("dq"), noOffer: d("no_offer"),
     closeRate: onCalendar ? closes / onCalendar : null, closeRateShows: showed ? closes / showed : null,
-    cashSalesCall: cash, cashShopPay: counted.filter((c) => isShopPay(c.payment_terms)).reduce((a, c) => a + (c.cash_collected ?? 0), 0), contract: counted.reduce((a, c) => a + (c.contract_value ?? 0), 0), cashPerCall: onCalendar ? cash / onCalendar : null,
+    cashSalesCall: cash, cashShopPay: counted.filter((c) => paidThroughShopPay(c)).reduce((a, c) => a + (c.cash_collected ?? 0), 0), contract: counted.reduce((a, c) => a + (c.contract_value ?? 0), 0), cashPerCall: onCalendar ? cash / onCalendar : null,
     objections, objectionBlank, packages,
   };
 }
@@ -321,7 +331,7 @@ export function cashMismatches(calls: Call[], pays: Array<WhopPayment & { contac
   for (const c of calls) {
     if (!c.contact_id || !COUNTED.has(c.status)) continue;
     who.set(c.contact_id, c.person);
-    if (c.cash_collected !== null && !isShopPay(c.payment_terms)) sc.set(c.contact_id, (sc.get(c.contact_id) ?? 0) + c.cash_collected);
+    if (c.cash_collected !== null && !paidThroughShopPay(c)) sc.set(c.contact_id, (sc.get(c.contact_id) ?? 0) + c.cash_collected);
   }
   for (const p of pays) wh.set(p.contact_id, (wh.get(p.contact_id) ?? 0) + p.net_usd);
   const ids = new Set([...sc.keys(), ...wh.keys()]);
