@@ -130,12 +130,52 @@ export type Flag =
   | "no_appointment"          // the appointment is not in the synced calendars (deleted, or a test/team booking)
   | "no_sales_call"           // a booking with the closer that has no Sales Call (counted only with "Bookings with no Sales Call: count")
   | "two_closes"              // the same person closed won / deposit on two calls within 30 days: likely one sale filed twice
+  | "second_close"            // the later of those, no payment between: one sale, so its close is not counted again (markSecondCloses)
   | "closer_from_booking";    // the Sales Call has no closer; counted under the closer who hosts its booking
 
 export type Call = SalesCallRow & {
   packageFrom?: "sales_call" | "whop";   // where the package came from: the Sales Call, else the person's Whop products
   status: Status; flags: Flag[]; followUp: boolean; offer: boolean | null; zoom: boolean | null; person: Person | null;
+  /** Tyler 12/17 ("only one call gets marked as closed won"): this close repeats the sale an earlier call already closed (markSecondCloses). */
+  secondOf?: { id: string; at: Date; cash: number; contract: number };
 };
+
+/**
+ * What a call adds to Cash collected and Contracted. A second close of one sale adds only what it has above the call that closed it, so
+ * the sale counts the most any of its calls has, once (the setter tab's rule, setter-core.ts creditSales).
+ */
+export const cashOf = (c: Call): number => (c.secondOf ? Math.max(0, (c.cash_collected ?? 0) - c.secondOf.cash) : c.cash_collected ?? 0);
+export const contractOf = (c: Call): number => (c.secondOf ? Math.max(0, (c.contract_value ?? 0) - c.secondOf.contract) : c.contract_value ?? 0);
+
+const CLOSE_DISPOSITIONS: ReadonlySet<string> = new Set(["closed_won", "deposit"]);
+const ONE_SALE_MS = 30 * 86_400_000;
+
+/**
+ * Tyler (2026-12-17, Calvin Dees's one sale counted as three closes): "only one call gets marked as closed won". For each person, their
+ * counted calls with a close (closed won or deposit), oldest first: one within 30 days of the close before it, with no succeeded
+ * payment of theirs between the two calls, is the same sale again. It is flagged second_close and its close is not counted; its cash
+ * and contract count only above the first's (cashOf, contractOf). A payment between them makes it a sale of its own (an upgrade).
+ * `paidAt`: each person's succeeded payment times (GHL Payment records).
+ */
+export function markSecondCloses(calls: Call[], paidAt: ReadonlyMap<string, ReadonlyArray<Date>>): void {
+  const by = new Map<string, Call[]>();
+  for (const c of calls) if (c.contact_id && COUNTED.has(c.status) && CLOSE_DISPOSITIONS.has(c.disposition ?? "")) by.set(c.contact_id, [...(by.get(c.contact_id) ?? []), c]);
+  for (const [contact, list] of by) {
+    list.sort((a, b) => +a.slot_at! - +b.slot_at!);
+    const paid = paidAt.get(contact) ?? [];
+    // the sale's cash and contract so far: the most any of its calls has (each later call adds only what it has above that)
+    let first = list[0]!, cash = first.cash_collected ?? 0, contract = first.contract_value ?? 0;
+    for (const c of list.slice(1)) {
+      const near = +c.slot_at! - +first.slot_at! <= ONE_SALE_MS;
+      const between = paid.some((t) => t > first.slot_at! && t < c.slot_at!);
+      if (near && !between) {
+        c.secondOf = { id: first.id, at: first.slot_at!, cash, contract };
+        if (!c.flags.includes("second_close")) c.flags.push("second_close");
+        cash = Math.max(cash, c.cash_collected ?? 0); contract = Math.max(contract, c.contract_value ?? 0);
+      } else { first = c; cash = c.cash_collected ?? 0; contract = c.contract_value ?? 0; }
+    }
+  }
+}
 
 const MATCH_MS = 60 * 60_000;
 const hasEvidence = (r: SalesCallRow) =>
@@ -267,7 +307,7 @@ const COUNTED: ReadonlySet<Status> = new Set(["showed", "no_show", "cancelled", 
  * value, oldest first: the same calls `numbers` adds up, so the rows always sum to the two cards.
  */
 export function moneyRows(calls: Call[], from: Date, to: Date): Call[] {
-  return calls.filter((c) => c.slot_at! >= from && c.slot_at! < to && COUNTED.has(c.status) && ((c.cash_collected ?? 0) !== 0 || (c.contract_value ?? 0) !== 0))
+  return calls.filter((c) => c.slot_at! >= from && c.slot_at! < to && COUNTED.has(c.status) && (cashOf(c) !== 0 || contractOf(c) !== 0))
     .sort((a, b) => +a.slot_at! - +b.slot_at!);
 }
 
@@ -275,8 +315,9 @@ export function numbers(calls: Call[], from: Date, to: Date): Numbers {
   const inRange = calls.filter((c) => c.slot_at! >= from && c.slot_at! < to);
   const counted = inRange.filter((c) => COUNTED.has(c.status));
   const n = (s: Status) => inRange.filter((c) => c.status === s).length;
-  const d = (k: string) => counted.filter((c) => c.disposition === k).length;
   const showed = n("showed"), notFiled = n("not_filed"), onCalendar = counted.length;
+  // a second close of one sale (markSecondCloses) is not a close again
+  const d = (k: string) => counted.filter((c) => c.disposition === k && !c.secondOf).length;
   const closes = d("closed_won");
   const objections: Record<string, number> = Object.fromEntries(OBJECTIONS.map((k) => [k, 0]));
   let objectionBlank = 0;
@@ -285,10 +326,10 @@ export function numbers(calls: Call[], from: Date, to: Date): Numbers {
     else if (c.disposition !== "closed_won") objectionBlank++;
   }
   const packages: Record<string, number> = {};
-  for (const c of counted.filter((x) => x.disposition === "closed_won" || x.disposition === "deposit" || x.disposition === "close_pending")) {
+  for (const c of counted.filter((x) => !x.secondOf && (x.disposition === "closed_won" || x.disposition === "deposit" || x.disposition === "close_pending"))) {
     packages[c.package ?? ""] = (packages[c.package ?? ""] ?? 0) + 1;
   }
-  const cash = counted.reduce((a, c) => a + (c.cash_collected ?? 0), 0);
+  const cash = counted.reduce((a, c) => a + cashOf(c), 0);
   const known = onCalendar - notFiled;
   return {
     onCalendar, showed, noShow: n("no_show"), cancelled: n("cancelled"), notFiled, moved: n("moved"), upcoming: n("upcoming"),
@@ -299,7 +340,7 @@ export function numbers(calls: Call[], from: Date, to: Date): Numbers {
     closes, deposits: d("deposit"), pending: d("close_pending"), followUpDisp: d("follow_up"), lost: d("lost"),
     financingDenied: d("financing_denied"), dq: d("dq"), noOffer: d("no_offer"),
     closeRate: onCalendar ? closes / onCalendar : null, closeRateShows: showed ? closes / showed : null,
-    cashSalesCall: cash, cashShopPay: counted.filter((c) => paidThroughShopPay(c)).reduce((a, c) => a + (c.cash_collected ?? 0), 0), contract: counted.reduce((a, c) => a + (c.contract_value ?? 0), 0), cashPerCall: onCalendar ? cash / onCalendar : null,
+    cashSalesCall: cash, cashShopPay: counted.filter((c) => paidThroughShopPay(c)).reduce((a, c) => a + cashOf(c), 0), contract: counted.reduce((a, c) => a + contractOf(c), 0), cashPerCall: onCalendar ? cash / onCalendar : null,
     objections, objectionBlank, packages,
   };
 }
@@ -331,7 +372,7 @@ export function cashMismatches(calls: Call[], pays: Array<WhopPayment & { contac
   for (const c of calls) {
     if (!c.contact_id || !COUNTED.has(c.status)) continue;
     who.set(c.contact_id, c.person);
-    if (c.cash_collected !== null && !paidThroughShopPay(c)) sc.set(c.contact_id, (sc.get(c.contact_id) ?? 0) + c.cash_collected);
+    if (c.cash_collected !== null && !paidThroughShopPay(c)) sc.set(c.contact_id, (sc.get(c.contact_id) ?? 0) + cashOf(c));
   }
   for (const p of pays) wh.set(p.contact_id, (wh.get(p.contact_id) ?? 0) + p.net_usd);
   const ids = new Set([...sc.keys(), ...wh.keys()]);

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { SALES_TRACKER } from "./config.ts";
-import { bookingRows, bookingsWithoutRecord, cashMismatches, classify, moneyRows, isProspect, isShopPay, paidThroughShopPay, numbers, packageFromProducts, packageKey, salesCallRow, trackerPayments, zoomWithoutRecord, type Appt, type Person, type ZoomSeen } from "./sales-tracker.ts";
+import { bookingRows, bookingsWithoutRecord, cashMismatches, cashOf, classify, contractOf, markSecondCloses, moneyRows, isProspect, isShopPay, paidThroughShopPay, numbers, packageFromProducts, packageKey, salesCallRow, trackerPayments, zoomWithoutRecord, type Appt, type Person, type ZoomSeen } from "./sales-tracker.ts";
 
 // The live TRC Sales Call records on 2026-11-20 (names, notes and links taken out), Nick's and one of Tiffany's.
 const raw = JSON.parse(readFileSync(new URL("./fixtures/sales-calls-2026-11-20.json", import.meta.url), "utf8"));
@@ -195,6 +195,30 @@ test("sales tracker: one person closed on two calls within 30 days is flagged on
   const calls = classify([close("c1", "2026-12-01T19:00:00Z"), close("c2", "2026-12-01T22:00:00Z"), later], appts, none,
     { now: new Date("2027-03-01T00:00:00Z"), closers: ["daniel"], calendars: CAL, basis: "evidence", shows: "salescall" });
   assert.deepEqual(calls.map((c) => c.flags.includes("two_closes")), [true, true, false]);   // a purchase two months later is its own
+});
+
+test("sales tracker: one sale closed on two calls counts once; a payment between makes it two sales (Calvin Dees, Tyler 12/17)", () => {
+  const base = rows.find((r: { closer: string | null; slot_at: Date | null }) => r.closer === "nick" && r.slot_at)!;
+  const close = (id: string, at: string, cash: number | null) => ({ ...base, id, appointment_id: id, contact_id: "calvin", closer: "daniel", outcome: "showed",
+    disposition: "closed_won", cash_collected: cash, contract_value: 6800, slot_at: new Date(at), payment_terms: null });
+  const opts = { now: new Date("2027-03-01T00:00:00Z"), closers: ["daniel"], calendars: CAL, basis: "evidence" as const, shows: "salescall" as const };
+  const make = () => classify([close("mon", "2026-12-14T22:00:00Z", null), close("tue", "2026-12-16T01:00:00Z", 6800), close("wed", "2026-12-16T08:00:00Z", 6800), close("feb", "2027-02-01T19:00:00Z", 1000)], appts, none, opts);
+  const span = [new Date("2026-12-01T00:00:00Z"), new Date("2027-03-01T00:00:00Z")] as const;
+  const calls = make();
+  markSecondCloses(calls, new Map());
+  assert.deepEqual(calls.map((c) => c.flags.includes("second_close")), [false, true, true, false]);
+  const n = numbers(calls, span[0], span[1]);
+  assert.equal(n.closes, 2);                          // Mon's sale once, February's on its own
+  assert.equal(n.cashSalesCall, 6800 + 1000);         // the sale's cash once, though filed on Tue and Wed (Mon had none)
+  assert.equal(n.contract, 6800 + 6800);
+  const money = moneyRows(calls, span[0], span[1]);
+  assert.equal(money.reduce((a, c) => a + cashOf(c), 0), n.cashSalesCall);
+  assert.equal(money.reduce((a, c) => a + contractOf(c), 0), n.contract);
+  // he paid between Monday and Tuesday: Tuesday is a second sale; Wednesday repeats Tuesday's
+  const paid = make();
+  markSecondCloses(paid, new Map([["calvin", [new Date("2026-12-15T12:00:00Z")]]]));
+  assert.deepEqual(paid.map((c) => c.flags.includes("second_close")), [false, false, true, false]);
+  assert.equal(numbers(paid, span[0], span[1]).closes, 3);
 });
 
 test("sales tracker: moneyRows lists the calls behind Cash collected and Contracted, adding up to them", () => {

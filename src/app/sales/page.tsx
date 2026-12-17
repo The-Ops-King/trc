@@ -6,7 +6,7 @@ import { dateTime, usd } from "@/lib/format";
 import { loadRoster } from "@/lib/roster";
 import { loadSalesTracker } from "@/lib/sales-tracker-data";
 import { ready } from "@/lib/db";
-import { cashMismatches, moneyRows, numbers, DISPOSITION_LABEL, OBJECTION_LABEL, OBJECTIONS, PACKAGE_LABEL, type Basis, type Call, type Flag, type ShowSource } from "@/lib/sales-tracker";
+import { cashMismatches, cashOf, contractOf, moneyRows, numbers, DISPOSITION_LABEL, OBJECTION_LABEL, OBJECTIONS, PACKAGE_LABEL, type Basis, type Call, type Flag, type ShowSource } from "@/lib/sales-tracker";
 import { Card, Section } from "../ui";
 import { Tabs } from "../tabs";
 
@@ -40,7 +40,8 @@ const FLAG_LABEL: Record<Flag, string> = {
   off_calendar: "The booking is not on one of the tracker's calendars",
   no_appointment: "The booking is not in GHL's calendars any more (deleted or moved off them)",
   no_sales_call: "A booking with the closer that has no Sales Call (counted because of the toggle)",
-  two_closes: "The same person is closed won or deposit on two calls within 30 days: one sale filed twice counts its close and cash twice",
+  two_closes: "The same person is closed won or deposit on two calls within 30 days: likely one sale filed twice. Keep the close on one call in GHL",
+  second_close: "The same sale closed again, with no payment between: not counted as a close, and its cash and contract count only above the first call's",
   closer_from_booking: "The Sales Call has no closer filed: counted under the closer who hosts the booking",
 };
 
@@ -209,8 +210,8 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
                 <tbody>
                   {money.map((c) => { const href = contactUrl(c.contact_id ?? null); return (
                     <tr key={c.id}><td>{href ? <a href={href} target="_blank" rel="noopener noreferrer">{who(c)}</a> : who(c)}</td><td>{slotText(c.slot_at!)}</td>
-                      <td>{c.disposition ? DISPOSITION_LABEL[c.disposition as keyof typeof DISPOSITION_LABEL] ?? c.disposition : "—"}</td>
-                      <td>{usd(c.cash_collected ?? 0)}</td><td>{usd(c.contract_value ?? 0)}</td></tr>); })}
+                      <td>{c.disposition ? DISPOSITION_LABEL[c.disposition as keyof typeof DISPOSITION_LABEL] ?? c.disposition : "—"}{c.secondOf ? ` (same sale as ${slotText(c.secondOf.at)}: counted once)` : ""}</td>
+                      <td>{usd(cashOf(c))}</td><td>{usd(contractOf(c))}</td></tr>); })}
                   <tr><td><b>Total</b></td><td></td><td></td><td><b>{usd(n.cashSalesCall)}</b></td><td><b>{usd(n.contract)}</b></td></tr>
                 </tbody>
               </table>

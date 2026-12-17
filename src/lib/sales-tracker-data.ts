@@ -6,7 +6,7 @@ import { EXTRA_TEAM_EMAILS, SALES_TRACKER } from "./config";
 import { rosterIn } from "./roster";
 import { closerOf } from "./roster-core";
 import { isTestOrTeam } from "./people";
-import { classify, bookingRows, bookingsWithoutRecord, trackerPayments, packageFromProducts, isProspect, HELD_MINUTES, zoomWithoutRecord, type ZoomSeen, type Appt, type Basis, type Person, type SalesCallRow, type ShowSource, type WhopPayment } from "./sales-tracker";
+import { classify, markSecondCloses, bookingRows, bookingsWithoutRecord, trackerPayments, packageFromProducts, isProspect, HELD_MINUTES, zoomWithoutRecord, type ZoomSeen, type Appt, type Basis, type Person, type SalesCallRow, type ShowSource, type WhopPayment } from "./sales-tracker";
 
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 
@@ -80,6 +80,13 @@ async function loadSalesTrackerNow(o: { now: Date; closers: ReadonlyArray<string
   const extra = o.bookings ? hostIdsFor.flatMap((h) => bookingRows(apptRows, rows, { calendars: calendarIds, hostIds: [h.ghlUserId!], closer: h.key }))
     .filter((r) => { const p = r.contact_id ? people.get(r.contact_id) : null; return !p || !isTestOrTeam(p.email, p.name, teamSet); }) : [];
   const calls = classify([...prospects, ...extra], appts, people, { now: o.now, closers, calendars: calendarIds, basis: o.basis, shows: o.shows, zoomSeen });
+  // one sale is closed on one call (Tyler 12/17): a person's succeeded payments, to tell a second close of one sale from a second sale
+  const paidRows = await sql<Array<{ contact_id: string; occurred_at: Date }>>`
+      select contact_id, occurred_at from trc.ghl_payments
+      where contact_id is not null and occurred_at is not null and status = 'succeeded' and not excluded and contact_id in (select contact_id from trc.sales_calls where contact_id is not null)`;
+  const paidAt = new Map<string, Date[]>();
+  for (const p of paidRows) paidAt.set(p.contact_id, [...(paidAt.get(p.contact_id) ?? []), new Date(p.occurred_at)]);
+  markSecondCloses(calls, paidAt);
 
   const emails = [...new Set(calls.flatMap((c) => (c.person?.email ? [c.person.email.toLowerCase()] : [])))];
   const contactIds = [...new Set(calls.flatMap((c) => (c.contact_id ? [c.contact_id] : [])))];
