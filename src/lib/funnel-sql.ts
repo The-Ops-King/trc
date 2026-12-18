@@ -32,7 +32,7 @@ const contactOf = (sql: Sql) => sql`
     (select r.contact_id from trc.registrations r where lower(r.email) = x.email_key and r.contact_id is not null order by r.created_at desc limit 1),
     (select g.contact_id from trc.ghl_contacts g where lower(g.email) = x.email_key limit 1),
     (select sc.contact_id from trc.paid_payments p join trc.ghl_payments sc on p.id = 'ghl_payment:' || sc.id
-      where p.email_key = x.email_key and p.source = 'shop_pay' and sc.contact_id is not null limit 1))`;
+      where p.email_key = x.email_key and p.source <> 'whop' and sc.contact_id is not null limit 1))`;
 
 /** Welcome calls in [from, to), not cancelled, of `host` (a GHL user id; null = everyone's), each with what was bought after it. */
 export function welcomeCalls(sql: Sql, from: Date, to: Date, host: string | null): Promise<WelcomeCall[]> {
@@ -57,6 +57,7 @@ export function htPurchases(sql: Sql, from: Date, to: Date, host: string | null)
   return named(sql, sql`
     select x.email_key, ${contactOf(sql)} as contact_id, x.product_group, x.first_paid_at, x.cash_usd, x.payment_type,
            exists (select 1 from trc.paid_payments p where p.email_key = x.email_key and p.product_group = x.product_group and p.source = 'shop_pay') as shop_pay,
+           exists (select 1 from trc.paid_payments p where p.email_key = x.email_key and p.product_group = x.product_group and p.source = 'stripe') as stripe,
            c.start_at as call_at, c.host_user_id as call_host_user_id
     from trc.purchases x
     left join lateral (
@@ -85,7 +86,7 @@ export function htPayments(sql: Sql, from: Date, to: Date): Promise<HtPayment[]>
         where s.contact_id = gp.contact_id and s.disposition in ('closed_won', 'deposit')
         order by (s.slot_at <= gp.occurred_at) desc nulls last, s.slot_at desc nulls last limit 1
       ) s on true
-      where x.source = 'shop_pay' and x.id = 'ghl_payment:' || gp.id
+      where x.source <> 'whop' and x.id = 'ghl_payment:' || gp.id
     ) sc on true
     left join trc.purchases pu on pu.email_key = x.email_key and pu.product_group = x.product_group
     left join lateral (

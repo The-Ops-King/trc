@@ -131,7 +131,8 @@ export type BuyerRow = {
   payment_type: string;
   session_at: Date | null;
   onboarding_attended: boolean | null;   // a Leap Welcome call before the first payment: true showed, false no-show, null none or unknown
-  shop_pay: boolean;                     // paid through Shop Pay (from the Sales Call), not Whop
+  shop_pay: boolean;                     // paid through Shop Pay (GHL Payment records), not Whop
+  stripe: boolean;                       // paid through Tiffany's own Stripe (GHL Payment records, migration 026)
 };
 
 /** High-ticket purchases (Ignite, Mastermind) whose first payment is in [from, to), newest first. */
@@ -145,12 +146,13 @@ export async function highTicketBuyers(from: Date, to: Date, host: string | null
                     (select contact_id from trc.registrations r where lower(r.email) = pa.email_key and contact_id is not null order by created_at desc limit 1),
                     -- a Shop Pay buyer who never registered: the contact on their Sales Call
                     (select sc.contact_id from trc.paid_payments p join trc.ghl_payments sc on p.id = 'ghl_payment:' || sc.id
-                      where p.email_key = pa.email_key and p.source = 'shop_pay' and sc.contact_id is not null limit 1)) as contact_id,
+                      where p.email_key = pa.email_key and p.source <> 'whop' and sc.contact_id is not null limit 1)) as contact_id,
            pa.product_group, pa.first_paid_at, pa.cash_usd as cash, pa.payment_type, pa.session_at,
            (select bool_or(o.attended) from trc.onboarding_attribution o
              where o.email_key = pa.email_key and o.start_at <= pa.first_paid_at and coalesce(o.appointment_status, '') <> 'cancelled'
                and (${host}::text is null or o.host_user_id = ${host})) as onboarding_attended,
-           exists (select 1 from trc.paid_payments p where p.email_key = pa.email_key and p.product_group = pa.product_group and p.source = 'shop_pay') as shop_pay
+           exists (select 1 from trc.paid_payments p where p.email_key = pa.email_key and p.product_group = pa.product_group and p.source = 'shop_pay') as shop_pay,
+           exists (select 1 from trc.paid_payments p where p.email_key = pa.email_key and p.product_group = pa.product_group and p.source = 'stripe') as stripe
     from trc.purchase_attribution pa
     where trc.is_high_ticket(pa.product_group) and pa.first_paid_at >= ${from} and pa.first_paid_at < ${to}
     order by pa.first_paid_at desc`;

@@ -43,7 +43,8 @@ const FLAG_LABEL: Record<Flag, string> = {
   closer_from_booking: "The Sales Call has no closer filed: counted under the closer who hosts the booking",
 };
 
-type SP = { week?: string; all?: string; period?: string; basis?: string; shows?: string; bookings?: string; closer?: string };
+type SP = { week?: string; all?: string; period?: string; basis?: string; shows?: string; bookings?: string; closer?: string; type?: string };
+type CallType = "all" | "leap" | "event";
 
 export default async function SalesTracker({ searchParams }: { searchParams: Promise<SP> }) {
   if (!(await hasSession())) redirect("/login");
@@ -54,6 +55,7 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
   const basis: Basis = sp.basis === "filed" ? "filed" : "evidence";
   const bookings = sp.bookings === "count";
   const shows: ShowSource = sp.shows === "zoom" ? "zoom" : "salescall";
+  const callType: CallType = sp.type === "leap" || sp.type === "event" ? sp.type : "all";
   const period: Period = parsePeriod(sp, today);
   const days = periodDays(period, today);
   // The closer toggle: every closer the Sales Calls name (roster-core.ts), or one of them by key.
@@ -71,13 +73,15 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
   const weekMon = period.kind === "week" ? period.monday : mondayOf(today);
   const from = days ? startOfLaDay(days.from) : new Date(0);
   const to = days ? startOfLaDay(days.until) : new Date(8.64e15);
-  const link = (o: Partial<{ period: Period; basis: Basis; shows: ShowSource; bookings: boolean; closer: string | null }>) => {
+  const link = (o: Partial<{ period: Period; basis: Basis; shows: ShowSource; bookings: boolean; closer: string | null; type: CallType }>) => {
     const q = new URLSearchParams(periodParams(o.period ?? period, today));
     if ((o.basis ?? basis) === "filed") q.set("basis", "filed");
     if (o.bookings ?? bookings) q.set("bookings", "count");
     if ((o.shows ?? shows) === "zoom") q.set("shows", "zoom");
     const ck = o.closer === undefined ? closerPick?.key ?? null : o.closer;
     if (ck) q.set("closer", ck);
+    const t = o.type ?? callType;
+    if (t !== "all") q.set("type", t);
     const s = q.toString();
     return `/sales${s ? `?${s}` : ""}`;
   };
@@ -92,7 +96,11 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
     console.error(`[sales] page data failed: ${err instanceof Error ? err.message : String(err)}`);
     return <main><Tabs active="sales" /><div className="notice err"><b>The sales tracker couldn&apos;t load.</b> The cause is in the Vercel logs under &quot;[sales]&quot;.</div></main>;
   }
-  const { calls, pays, missing, zoomNoRecord, people, step, lastOk, recordCount, calendars } = data;
+  const { calls: allCalls, pays: allPays, missing, zoomNoRecord, people, step, lastOk, recordCount, calendars } = data;
+  // LEAP welcome calls or 3-day event calls (sales-tracker.ts markEventCalls), or both
+  const calls = callType === "all" ? allCalls : allCalls.filter((c) => (callType === "event") === !!c.event);
+  const callContacts = new Set(calls.map((c) => c.contact_id));
+  const pays = callType === "all" ? allPays : allPays.filter((p) => callContacts.has(p.contact_id));
   const calendarName = (id: string) => calendars.find((k) => k.id === id)?.name ?? id;
   const n = numbers(calls, from, to);
   const money = moneyRows(calls, from, to);
@@ -146,6 +154,11 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
               <a href={link({ period: { kind: "last30" } })} className={period.kind === "last30" ? "active" : ""}>Last 30 days</a>
               <a href={link({ period: { kind: "all" } })} className={period.kind === "all" ? "active" : ""}>All time</a>
             </nav>
+            <nav className="seg" aria-label="Call type">
+              <a href={link({ type: "all" })} className={callType === "all" ? "active" : ""}>All calls</a>
+              <a href={link({ type: "leap" })} className={callType === "leap" ? "active" : ""}>LEAP welcome</a>
+              <a href={link({ type: "event" })} className={callType === "event" ? "active" : ""}>3-day event</a>
+            </nav>
             <nav className="seg" aria-label="Shows from">
               <a href={link({ shows: "salescall" })} className={shows === "salescall" ? "active" : ""}>Shows: Sales Call</a>
               <a href={link({ shows: "zoom" })} className={shows === "zoom" ? "active" : ""}>Shows: Zoom</a>
@@ -159,7 +172,7 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
               <a href={link({ bookings: true })} className={bookings ? "active" : ""}>No Sales Call: count</a>
             </nav>
           </div>
-          <p className="summary">{whose} calls, {periodLabel} ({period.kind === "week" ? "weeks run Monday to Sunday, Pacific" : "Pacific days"}). One call per slot, from GHL&apos;s TRC Sales Call records.</p>
+          <p className="summary">{whose} {callType === "event" ? "3-day event " : callType === "leap" ? "LEAP welcome " : ""}calls, {periodLabel} ({period.kind === "week" ? "weeks run Monday to Sunday, Pacific" : "Pacific days"}). One call per slot, from GHL&apos;s TRC Sales Call records.</p>
         </div>
       </div>
       <main>
@@ -174,6 +187,14 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
             <Card title="Show rate" value={rate(n.showRate)} warn={notFiledWarn}
               info={<>Shows ÷ calls on calendar, cancels included. Calls not filed are left out of this rate until they are filed, so a blank never counts as a no-show.</>} />
             <Card title="Not filed" value={String(n.notFiled)} sub="Past calls with no outcome on the Sales Call" warn={n.notFiled ? "Fix before the Friday report" : undefined} />
+          </div>
+          <div className="grid g4" style={{ marginTop: 10 }}>
+            <Card title="Show rate, cancels left out" value={rate(n.showRateNoCancels)} sub={`${n.showed} shows of ${n.showed + n.noShow} shows and no-shows`}
+              info={<>Shows ÷ (shows + no-shows). A cancelled call and a call not filed count in neither.</>} />
+            <Card title="Show rate, each prospect once" value={rate(n.prospectShowRate)} sub={`${n.peopleShowed} of ${n.peopleKnown} people`}
+              info={<>People who showed to at least one call ÷ people who showed or no-showed at least once, so a prospect who booked three times counts once. People whose only calls were cancelled or not filed are left out.</>} />
+            <Card title="Prospects booked" value={String(n.people)} sub={`${n.firstCalls} first calls · ${n.followUps} follow-ups`}
+              info={<>Different people with a call on the calendar. A follow-up is a call after the person already showed to one, with any closer.</>} />
           </div>
         </Section>
 
@@ -200,9 +221,9 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
         <Section title="Cash" intro="Sales Call cash is counted on the call's date; Whop cash on the day it was paid (paid payments only). They should match person by person, apart from Shop Pay sales, which are never on Whop; every difference is listed below.">
           <div className="grid g4">
             <Card title="Cash collected (Sales Call)" value={usd(n.cashSalesCall)} big />
-            <Card title="Cash collected (Whop)" value={usd(whopCash)} big warn={Math.abs(whopCash - (n.cashSalesCall - n.cashShopPay)) >= 0.5 ? "Differs from the Sales Call" : undefined}
-              sub={n.cashShopPay ? `+ ${usd(n.cashShopPay)} through Shop Pay (from the Sales Calls)` : undefined}
-              info={<>Paid Whop payments from people with one of {whose} calls, paid on or after the day of their first call (the Leap purchase that booked them comes before). Failed, open and void attempts never count. Shop Pay sales (the person's GHL Payment records say Shopify; Payment Terms say Shop Pay only for someone with no Payment record) are not on Whop: they are shown under this and left out of the comparison.</>} />
+            <Card title="Cash collected (Whop)" value={usd(whopCash)} big warn={Math.abs(whopCash - (n.cashSalesCall - n.cashShopPay - n.cashStripe)) >= 0.5 ? "Differs from the Sales Call" : undefined}
+              sub={n.cashShopPay || n.cashStripe ? [n.cashShopPay ? `+ ${usd(n.cashShopPay)} through Shop Pay` : "", n.cashStripe ? `+ ${usd(n.cashStripe)} through Stripe` : ""].filter(Boolean).join(" ") + " (from the Sales Calls)" : undefined}
+              info={<>Paid Whop payments from people with one of {whose} calls, paid on or after the day of their first call (the Leap purchase that booked them comes before). Failed, open and void attempts never count. Shop Pay and Stripe sales (the person's GHL Payment records say Shopify or Stripe; Payment Terms decide only for someone with no Payment record) are not on Whop: they are shown under this and left out of the comparison.</>} />
             <Card title="Cash per call on calendar" value={n.cashPerCall === null ? "—" : usd(n.cashPerCall)} info={<>Sales Call cash ÷ calls on calendar.</>} />
             <Card title="Contracted" value={usd(n.contract)} sub="Contract Value on the Sales Calls" />
           </div>
@@ -292,7 +313,7 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
               <thead><tr><th>Prospect</th><th>Slot</th><th>Counted as</th><th>Outcome in GHL</th><th>Disposition</th><th>Objection</th><th>Package</th><th>Cash</th><th>Zoom</th><th>Checks</th></tr></thead>
               <tbody>{[...flagged, ...inRange.filter((c) => !c.flags.length)].map((c: Call) => { const href = contactUrl(c.contact_id); return (
                 <tr key={c.id}>
-                  <td>{href ? <a href={href} target="_blank" rel="noopener noreferrer">{who(c)}</a> : who(c)}{c.followUp ? <span className="muted"> · follow-up</span> : null}</td>
+                  <td>{href ? <a href={href} target="_blank" rel="noopener noreferrer">{who(c)}</a> : who(c)}{c.followUp ? <span className="muted"> · follow-up</span> : null}{c.event ? <span className="muted"> · 3-day event</span> : null}</td>
                   <td>{slotText(c.slot_at!)}</td>
                   <td>{STATUS_LABEL[c.status]}</td>
                   <td className="muted">{c.outcome ?? "blank"}</td>
@@ -313,10 +334,11 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
             <li><b>Calls</b>: GHL&apos;s TRC Sales Call records with closer {withWhom}; the closer toggle shows one of them. The closers are whoever the Sales Calls name, so a new closer appears at the next sync. A record with no closer filed counts under the closer who hosts its booking, and is flagged. Calendars: every welcome call calendar in GHL (any calendar named "Leap Welcome Call"), now {calendars.map((k) => k.name).join(", ")}.</li>
             <li><b>One call per slot</b>: when a booking moves, the engine opens a record for the new slot and marks the old one rescheduled. A rescheduled slot is not a call, unless a recording, call length, objection or disposition is on it (then it showed and was moved afterwards). <b>Filed only</b> turns that off and reads every outcome as GHL has it.</li>
             <li><b>Zoom</b> is read per call: the meeting on the booking's link that started within an hour of the call's time. A prospect in it for 5 minutes or more (not the team, not a note-taker bot) means the call happened; a shorter join (a quick rebook) says nothing either way, which counts as evidence like a recording; only the team or a bot in it means nobody came. No meeting seen says nothing. <b>Shows: Zoom</b> lets Zoom decide showed / no-show wherever it saw the call.</li>
-            <li><b>Follow-up</b>: Call Type is follow-up, or the person already showed for an earlier call on the tracker (with {withWhom}).</li>
+            <li><b>Follow-up</b>: Call Type is follow-up, or the person already showed for an earlier call on the tracker, with any closer (a prospect Tiffany takes over from Daniel is not a new person in her view). The same goes for one sale, one close: a close repeating a sale another closer already closed is not counted again.</li>
             <li><b>Shop Pay</b>: a Sales Call whose person has a Shopify payment on their GHL Payment records (or, with no Payment record at all, whose Payment Terms say Shop Pay) was paid through Shop Pay, which the dashboard can&apos;t read yet. Its Cash Collected is the cash, it is never compared with Whop, and the webinar tab counts it as a payment on the day of the call.</li>
-            <li><b>Show rate</b> = shows ÷ (calls on calendar − not filed). <b>Close rate</b> = closed won ÷ calls on calendar; on shows = closed won ÷ shows. <b>Cash per call</b> = Sales Call cash ÷ calls on calendar.</li>
+            <li><b>Show rate</b> = shows ÷ (calls on calendar − not filed). <b>Cancels left out</b> = shows ÷ (shows + no-shows). <b>Each prospect once</b> = people who showed at least once ÷ people who showed or no-showed at least once. <b>Close rate</b> = closed won ÷ calls on calendar; on shows = closed won ÷ shows. <b>Cash per call</b> = Sales Call cash ÷ calls on calendar.</li>
             <li><b>No Sales Call: count</b> adds {whose} bookings that never got a Sales Call (made before the engine wrote them, or missed): a cancelled one counts as a cancel, a past one as not filed. <b>Leave out</b> counts Sales Calls only.</li>
+            <li><b>LEAP welcome / 3-day event</b>: a call is a 3-day event call when its person bought a 3-day event ticket (a paid order from a GHL funnel named like the event's) before the call was booked, and within 45 days of booking it. Every other call is a LEAP welcome call.</li>
             <li><b>Test and team</b> bookings (team emails, test domains) are left out, as everywhere on the dashboard.</li>
           </ul>
         </details>

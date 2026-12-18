@@ -84,7 +84,7 @@ function FromCallsTable({ rows, ctx }: { rows: FunnelRows; ctx: Ctx }) {
               <td>{b.purchases.map((p) => <div key={p.product_group}>{offer(p.product_group)}</div>)}</td>
               <td>{b.purchases.map((p) => <div key={p.product_group}>{day(p.first_paid_at)}</div>)}</td>
               <td>{b.purchases.map((p) => <div key={p.product_group}>{usd(p.cash_usd)}</div>)}</td>
-              <td>{b.purchases.map((p) => <div key={p.product_group}>{TYPE_LABEL[p.payment_type] ?? p.payment_type} · {p.shop_pay ? "Shop Pay" : "Whop"}</div>)}</td>
+              <td>{b.purchases.map((p) => <div key={p.product_group}>{TYPE_LABEL[p.payment_type] ?? p.payment_type} · {p.shop_pay ? "Shop Pay" : p.stripe ? "Stripe" : "Whop"}</div>)}</td>
             </tr>
           ))}
         </tbody>
@@ -108,7 +108,7 @@ function CashTable({ rows, ctx, total }: { rows: FunnelRows; ctx: Ctx; total: nu
               <td>{day(p.paid_at)}</td>
               <td>{offer(p.product_group)}</td>
               <td>{usd(p.net_usd, p.net_usd % 1 ? 2 : 0)}</td>
-              <td>{p.payment_type ? TYPE_LABEL[p.payment_type] ?? p.payment_type : "—"} · {p.source === "shop_pay" ? "Shop Pay" : "Whop"}</td>
+              <td>{p.payment_type ? TYPE_LABEL[p.payment_type] ?? p.payment_type : "—"} · {p.source === "shop_pay" ? "Shop Pay" : p.source === "stripe" ? "Stripe" : "Whop"}</td>
               <td>{p.closer || p.call_at ? closerName(p.closer, ctx.roster) : <span className="muted">no call before paying</span>}</td>
             </tr>
           ))}
