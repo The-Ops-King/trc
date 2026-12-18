@@ -28,6 +28,7 @@ export const env = {
       adAccountId: account.startsWith("act_") ? account : `act_${account}`,
       apiVersion: read("META_API_VERSION") ?? "v24.0",
       campaignFilter: read("META_CAMPAIGN_FILTER"),
+      campaignExclude: read("META_CAMPAIGN_EXCLUDE"),
     };
   },
   zoom: () => {

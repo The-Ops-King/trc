@@ -1,7 +1,8 @@
 import "server-only";
 import { fetchJson, qs } from "./http";
+import { campaignKept } from "./meta-core";
 
-export type MetaCreds = { token: string; adAccountId: string; apiVersion: string; campaignFilter: string | null };
+export type MetaCreds = { token: string; adAccountId: string; apiVersion: string; campaignFilter: string | null; campaignExclude: string | null };
 
 type Action = { action_type: string; value: string };
 type InsightRow = {
@@ -43,9 +44,9 @@ async function pages<T>(url: string, token: string): Promise<T[]> {
   return out;
 }
 
-/** Daily ad-level insights for [since, until] (YYYY-MM-DD, inclusive), campaigns outside META_CAMPAIGN_FILTER left out. */
+/** Daily ad-level insights for [since, until] (YYYY-MM-DD, inclusive), campaigns outside META_CAMPAIGN_FILTER or in META_CAMPAIGN_EXCLUDE left out. */
 export async function adDaily(c: MetaCreds, since: string, until: string): Promise<MetaAdDay[]> {
-  const filter = c.campaignFilter ? new RegExp(c.campaignFilter, "i") : null;
+  const kept = campaignKept(c);
   const rows = await pages<InsightRow>(
     `https://graph.facebook.com/${c.apiVersion}/${c.adAccountId}/insights?` +
       qs({
@@ -58,7 +59,7 @@ export async function adDaily(c: MetaCreds, since: string, until: string): Promi
     c.token,
   );
   return rows
-    .filter((r) => !filter || filter.test(r.campaign_name ?? ""))
+    .filter((r) => kept(r.campaign_name ?? null))
     .map((r) => ({
       date: r.date_start,
       adId: r.ad_id,
