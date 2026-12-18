@@ -297,7 +297,7 @@ export async function listOrders(c: GhlCreds, max = 20_000): Promise<GhlOrder[]>
   const limit = 100;
   for (let offset = 0; ; offset += limit) {
     const r = await fetchJson<{ data?: Array<Record<string, unknown>>; totalCount?: number }>(
-      `${BASE}/payments/orders${qs({ altId: c.locationId, altType: "location", limit, offset })}`, { headers: headers(c) });
+      `${BASE}/payments/orders?${qs({ altId: c.locationId, altType: "location", limit, offset })}`, { headers: headers(c) });
     const batch = r.data ?? [];
     for (const o of batch) out.push({
       id: String(o._id), contactId: (o.contactId as string) ?? null, email: (o.contactEmail as string) ?? null,
