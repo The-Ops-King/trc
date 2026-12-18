@@ -10,6 +10,7 @@ import * as ghl from "./ghl";
 import { ghlPaymentRow } from "./ghl-payments";
 import * as whop from "./whop";
 import * as meta from "./meta";
+import { ruleKey } from "./meta-core";
 import * as zoom from "./zoom";
 import { parseTarget } from "./targets";
 import { isTestOrTeam } from "./people";
@@ -315,10 +316,14 @@ async function writeMetaRange(c: Ctx, since: string, until: string, ads: meta.Me
 const META_CHUNK_DAYS = 28;
 
 async function syncMeta(c: Ctx, creds: meta.MetaCreds): Promise<Result> {
-  const cursor = await getCursor<{ backfilled?: boolean; through?: string }>(c.sql, "meta_daily");
+  const cursor = await getCursor<{ backfilled?: boolean; through?: string; rule?: string }>(c.sql, "meta_daily");
   const until = ymd(new Date());
+  // Which campaigns count (META_CAMPAIGN_FILTER / META_CAMPAIGN_EXCLUDE). A changed rule reads the whole history again, so every
+  // stored day follows the same rule, not just the last 7. A cursor from before the rule was kept counts as "no rule".
+  const rule = ruleKey(creds);
+  const sameRule = (cursor?.rule ?? ruleKey({ campaignFilter: null, campaignExclude: null })) === rule;
   let adRows = 0, complete = true;
-  if (cursor?.backfilled) {
+  if (cursor?.backfilled && sameRule) {
     // Meta keeps revising recent days (attribution, late spend): re-read the last 7.
     const since = ymd(new Date(Date.now() - 7 * DAY));
     const ads = await meta.adDaily(creds, since, until);
@@ -326,14 +331,14 @@ async function syncMeta(c: Ctx, creds: meta.MetaCreds): Promise<Result> {
     adRows = ads.length;
   } else {
     // first read (a new store): the history month by month, carrying on next run from where it got to
-    let from = cursor?.through ? ymd(new Date(Date.parse(`${cursor.through}T00:00:00Z`) + DAY)) : BACKFILL_START;
+    let from = sameRule && cursor?.through ? ymd(new Date(Date.parse(`${cursor.through}T00:00:00Z`) + DAY)) : BACKFILL_START;
     while (from <= until) {
       if (outOfTime(c)) { complete = false; break; }
       const to = [ymd(new Date(Date.parse(`${from}T00:00:00Z`) + (META_CHUNK_DAYS - 1) * DAY)), until].sort()[0]!;
       const ads = await meta.adDaily(creds, from, to);
       await writeMetaRange(c, from, to, ads);
       adRows += ads.length;
-      await setCursor(c.sql, "meta_daily", { backfilled: false, through: to });
+      await setCursor(c.sql, "meta_daily", { backfilled: false, through: to, rule });
       from = ymd(new Date(Date.parse(`${to}T00:00:00Z`) + DAY));
     }
   }
@@ -348,7 +353,7 @@ async function syncMeta(c: Ctx, creds: meta.MetaCreds): Promise<Result> {
     }
     info = rows.length;
   } catch { /* reported as 0 below */ }
-  if (complete) await setCursor(c.sql, "meta_daily", { backfilled: true });
+  if (complete) await setCursor(c.sql, "meta_daily", { backfilled: true, rule });
   return { ok: true, detail: { adRows, adsWithStatus: info, complete, until } };
 }
 

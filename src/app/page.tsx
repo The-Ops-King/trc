@@ -121,7 +121,7 @@ function verdict(r: AdRow, t: Targets): { key: string; label: string; why: strin
   return { key: "watch", label: "Watch", why: "Not enough to call either way" };
 }
 
-export default async function Dashboard({ searchParams }: { searchParams: Promise<{ days?: string; synced?: string; cmp?: string; from?: string; to?: string; host?: string }> }) {
+export default async function Dashboard({ searchParams }: { searchParams: Promise<{ days?: string; range?: string; synced?: string; cmp?: string; from?: string; to?: string; host?: string }> }) {
   if (!(await hasSession())) redirect("/login");
   await ready();
   const sp = await searchParams;
@@ -137,7 +137,9 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   const ymdOk = (v?: string) => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`));
   const customTo = ymdOk(sp.to) && sp.to! <= today ? sp.to! : today;
   const custom = ymdOk(sp.from) && sp.from! <= customTo && daysBetween(sp.from!, customTo) < 400 ? { from: sp.from!, to: customTo } : null;
-  const days = custom ? daysBetween(custom.from, custom.to) + 1 : RANGES.includes(Number(sp.days) as (typeof RANGES)[number]) ? Number(sp.days) : 30;
+  // This month to date (Tyler, 2026-12-18): the 1st of this Pacific month through today, a preset like "30 days" (it moves with the date).
+  const monthToDate = !custom && sp.range === "month";
+  const days = custom ? daysBetween(custom.from, custom.to) + 1 : monthToDate ? daysBetween(`${today.slice(0, 8)}01`, today) + 1 : RANGES.includes(Number(sp.days) as (typeof RANGES)[number]) ? Number(sp.days) : 30;
   const fromYmd = custom ? custom.from : shiftDays(today, -(days - 1));
   const toYmd = custom ? custom.to : today;
   const from = startOfLaDay(fromYmd);
@@ -145,6 +147,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   const prevFrom = startOfLaDay(shiftDays(fromYmd, -days));
   const prevToYmd = shiftDays(fromYmd, -1);
   const periodLabel = custom ? `${shortDay(fromYmd)} – ${shortDay(toYmd)}`
+    : monthToDate ? `this month to date (${shortDay(fromYmd)} – ${shortDay(toYmd)})`
     : days === 1 ? `today (${shortDay(toYmd)})`
     : days === 2 ? `today and yesterday (${shortDay(fromYmd)} – ${shortDay(toYmd)})`
     : `the last ${days} days (${shortDay(fromYmd)} – ${shortDay(toYmd)})`;
@@ -159,11 +162,14 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   }
   const hosts = roster.flatMap((c) => (c.ghlUserId ? [{ key: c.key, name: c.name, ghlUserId: c.ghlUserId }] : []));
   const hostPick = hosts.find((h) => h.key === sp.host) ?? null;
-  const link = (o: { days?: number; cmp?: string; keepCustom?: boolean; host?: string | null }) => {
+  const link = (o: { days?: number; month?: boolean; cmp?: string; keepCustom?: boolean; host?: string | null }) => {
     const c = (o.cmp ?? cmp) === "final" ? "&cmp=final" : "";
     const hk = o.host === undefined ? hostPick?.key ?? null : o.host;
     const h = hk ? `&host=${hk}` : "";
-    return custom && o.keepCustom !== false && o.days === undefined ? `/?from=${custom.from}&to=${custom.to}${c}${h}` : `/?days=${o.days ?? days}${c}${h}`;
+    const keep = o.days === undefined && !o.month;
+    if (custom && o.keepCustom !== false && keep) return `/?from=${custom.from}&to=${custom.to}${c}${h}`;
+    if (o.month || (monthToDate && keep)) return `/?range=month${c}${h}`;
+    return `/?days=${o.days ?? days}${c}${h}`;
   };
   const callsBy = hostPick ? `${hostPick.name}'s calls` : "everyone's calls";
   // Weeks run Monday to Sunday, Pacific.
@@ -202,6 +208,8 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   const ppc = countPartials(funnelPeople.people, prevFrom, from, funnelPeople.adDays, laDay);
 
   const metaOn = !!env.meta();
+  const metaExclude = env.meta()?.campaignExclude ?? null;
+  const metaFilter = env.meta()?.campaignFilter ?? null;
   const location = env.ghl()?.locationId ?? null;
   const minN = t.minSample ?? 10;
   // Ad spend: Meta when connected, else the team's tracker (FB Stats).
@@ -300,7 +308,8 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
           <Tabs active="webinar" />
           <div className="bar-filters">
             <nav className="seg" aria-label="Date range">
-              {RANGES.map((r) => <a key={r} href={link({ days: r })} className={!custom && r === days ? "active" : ""}>{rangeName(r)}</a>)}
+              {RANGES.map((r) => <a key={r} href={link({ days: r })} className={!custom && !monthToDate && r === days ? "active" : ""}>{rangeName(r)}</a>)}
+              <a href={link({ month: true })} className={monthToDate ? "active" : ""}>This month</a>
             </nav>
             <form method="get" action="/" className={`range-form${custom ? " active" : ""}`} aria-label="Custom dates">
               <input type="date" name="from" defaultValue={fromYmd} max={today} required aria-label="From" />
@@ -361,6 +370,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
           <div className="grid g4">
             <Card title="Ad spend" value={adNone ? "—" : usd(totals.ad_spend)} warn={adWarn} needs={adOn ? undefined : "Meta or the tracker"}
               sub={metaOn ? "Meta, webinar campaigns" : "tracker sheet, FB Stats"}
+              info={metaOn ? <p>Meta spend for these dates.{metaExclude ? <> Campaigns whose name matches <code>{metaExclude}</code> (the 3-day event) are left out, as in Jay&apos;s KPI sheet.</> : null}{metaFilter ? <> Only campaigns whose name matches <code>{metaFilter}</code> count.</> : null}</p> : undefined}
               delta={adNone || adStale ? undefined : <Delta cur={cur.adSpend} prev={prev.adSpend} kind="count" better="neither" label={vsLabel} money />} />
             <Card title="CPC" value={usd(cur.cpc, 2)} sub={`${num(totals.link_clicks)} link clicks`}
               info={<p>Ad spend ÷ link clicks (Meta&apos;s cost per link click).</p>}

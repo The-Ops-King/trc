@@ -6,6 +6,7 @@ import { dateTime, usd } from "@/lib/format";
 import { loadRoster } from "@/lib/roster";
 import { loadSalesTracker } from "@/lib/sales-tracker-data";
 import { ready } from "@/lib/db";
+import { parsePeriod, periodDays, periodParams, mondayOf, shiftDays, type Period } from "@/lib/sales-period";
 import { cashMismatches, cashOf, contractOf, moneyRows, numbers, DISPOSITION_LABEL, OBJECTION_LABEL, OBJECTIONS, PACKAGE_LABEL, type Basis, type Call, type Flag, type ShowSource } from "@/lib/sales-tracker";
 import { Card, Section } from "../ui";
 import { Tabs } from "../tabs";
@@ -13,14 +14,11 @@ import { Tabs } from "../tabs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-const DAY = 86_400_000;
 /** Give up well before Vercel's 60s limit, so a stalled database shows a message instead of a timeout page (as the webinar tab does). */
 const PAGE_DEADLINE_MS = 25_000;
 const TZ = "America/Los_Angeles";
 const laYmd = (d: Date) => new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
 const startOfLaDay = (ymd: string) => { const [y, m, d] = ymd.split("-").map(Number) as [number, number, number]; return laWallTimeToUtc(y, m - 1, d, 0, 0); };
-const shiftDays = (ymd: string, n: number) => new Date(Date.parse(`${ymd}T12:00:00Z`) + n * DAY).toISOString().slice(0, 10);
-const mondayOf = (ymd: string) => shiftDays(ymd, -((new Date(`${ymd}T12:00:00Z`).getUTCDay() + 6) % 7));
 const shortDay = (ymd: string) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" }).format(new Date(`${ymd}T12:00:00Z`));
 const slotText = (d: Date) => new Intl.DateTimeFormat("en-US", { timeZone: TZ, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(d);
 const rate = (r: number | null) => (r === null ? "—" : `${(r * 100).toFixed(1)}%`);
@@ -45,7 +43,7 @@ const FLAG_LABEL: Record<Flag, string> = {
   closer_from_booking: "The Sales Call has no closer filed: counted under the closer who hosts the booking",
 };
 
-type SP = { week?: string; all?: string; basis?: string; shows?: string; bookings?: string; closer?: string };
+type SP = { week?: string; all?: string; period?: string; basis?: string; shows?: string; bookings?: string; closer?: string };
 
 export default async function SalesTracker({ searchParams }: { searchParams: Promise<SP> }) {
   if (!(await hasSession())) redirect("/login");
@@ -56,7 +54,8 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
   const basis: Basis = sp.basis === "filed" ? "filed" : "evidence";
   const bookings = sp.bookings === "count";
   const shows: ShowSource = sp.shows === "zoom" ? "zoom" : "salescall";
-  const all = sp.all === "1";
+  const period: Period = parsePeriod(sp, today);
+  const days = periodDays(period, today);
   // The closer toggle: every closer the Sales Calls name (roster-core.ts), or one of them by key.
   let CLOSERS;
   try { CLOSERS = await loadRoster(); } catch (err) {
@@ -68,14 +67,12 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
   const names = (word: string) => { const n = CLOSERS.map((h) => h.name); return n.length > 1 ? `${n.slice(0, -1).join(", ")} ${word} ${n.at(-1)}` : n[0] ?? "no closer"; };
   const whose = closerPick ? `${closerPick.name}'s` : `${names("and")}'s`;
   const withWhom = closerPick ? closerPick.name : names("or");
-  const weekMon = /^\d{4}-\d{2}-\d{2}$/.test(sp.week ?? "") ? mondayOf(sp.week!) : mondayOf(today);
-  const from = all ? new Date(0) : startOfLaDay(weekMon);
-  const to = all ? new Date(8.64e15) : startOfLaDay(shiftDays(weekMon, 7));
-  const link = (o: Partial<{ week: string; all: boolean; basis: Basis; shows: ShowSource; bookings: boolean; closer: string | null }>) => {
-    const q = new URLSearchParams();
-    const isAll = o.all ?? (o.week ? false : all);
-    const wk = o.week ?? weekMon;
-    if (isAll) q.set("all", "1"); else if (wk !== mondayOf(today)) q.set("week", wk);
+  // The week the week arrows step from: the week shown, or this week when another period is shown.
+  const weekMon = period.kind === "week" ? period.monday : mondayOf(today);
+  const from = days ? startOfLaDay(days.from) : new Date(0);
+  const to = days ? startOfLaDay(days.until) : new Date(8.64e15);
+  const link = (o: Partial<{ period: Period; basis: Basis; shows: ShowSource; bookings: boolean; closer: string | null }>) => {
+    const q = new URLSearchParams(periodParams(o.period ?? period, today));
     if ((o.basis ?? basis) === "filed") q.set("basis", "filed");
     if (o.bookings ?? bookings) q.set("bookings", "count");
     if ((o.shows ?? shows) === "zoom") q.set("shows", "zoom");
@@ -112,7 +109,11 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
   const contactUrl = (id: string | null) => (id && location ? `https://app.tiffanyrosecoaching.com/v2/location/${location}/contacts/detail/${id}` : null);
   const who = (c: { contact_id?: string | null; person?: { name: string | null } | null }) =>
     c.person?.name ?? (c.contact_id ? people.get(c.contact_id)?.name : null) ?? c.contact_id ?? "—";
-  const periodLabel = all ? "all time" : `${shortDay(weekMon)} – ${shortDay(shiftDays(weekMon, 6))}`;
+  const periodLabel = !days ? "all time"
+    : period.kind === "month" ? `this month to date (${shortDay(days.from)} – ${shortDay(today)})`
+    : period.kind === "last30" ? `the last 30 days (${shortDay(days.from)} – ${shortDay(today)})`
+    : `${shortDay(days.from)} – ${shortDay(shiftDays(days.until, -1))}`;
+  const week = (monday: string): Period => ({ kind: "week", monday });
   const notFiledWarn = n.notFiled ? `${n.notFiled} call${n.notFiled === 1 ? "" : "s"} not filed` : undefined;
   const pkg = Object.entries(n.packages);
 
@@ -137,11 +138,13 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
               <a href={link({ closer: null })} className={!closerPick ? "active" : ""}>All closers</a>
               {CLOSERS.map((h) => <a key={h.key} href={link({ closer: h.key })} className={closerPick?.key === h.key ? "active" : ""}>{h.name}</a>)}
             </nav>
-            <nav className="seg" aria-label="Week">
-              <a href={link({ week: shiftDays(weekMon, -7) })}>← Week before</a>
-              <a href={link({ week: mondayOf(today) })} className={!all && weekMon === mondayOf(today) ? "active" : ""}>This week</a>
-              <a href={link({ week: shiftDays(weekMon, 7) })}>Week after →</a>
-              <a href={link({ all: true })} className={all ? "active" : ""}>All time</a>
+            <nav className="seg" aria-label="Period">
+              <a href={link({ period: week(shiftDays(weekMon, -7)) })}>← Week before</a>
+              <a href={link({ period: week(mondayOf(today)) })} className={period.kind === "week" && weekMon === mondayOf(today) ? "active" : ""}>This week</a>
+              <a href={link({ period: week(shiftDays(weekMon, 7)) })}>Week after →</a>
+              <a href={link({ period: { kind: "month" } })} className={period.kind === "month" ? "active" : ""}>This month</a>
+              <a href={link({ period: { kind: "last30" } })} className={period.kind === "last30" ? "active" : ""}>Last 30 days</a>
+              <a href={link({ period: { kind: "all" } })} className={period.kind === "all" ? "active" : ""}>All time</a>
             </nav>
             <nav className="seg" aria-label="Shows from">
               <a href={link({ shows: "salescall" })} className={shows === "salescall" ? "active" : ""}>Shows: Sales Call</a>
@@ -156,7 +159,7 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
               <a href={link({ bookings: true })} className={bookings ? "active" : ""}>No Sales Call: count</a>
             </nav>
           </div>
-          <p className="summary">{whose} calls, {periodLabel} (weeks run Monday to Sunday, Pacific). One call per slot, from GHL&apos;s TRC Sales Call records.</p>
+          <p className="summary">{whose} calls, {periodLabel} ({period.kind === "week" ? "weeks run Monday to Sunday, Pacific" : "Pacific days"}). One call per slot, from GHL&apos;s TRC Sales Call records.</p>
         </div>
       </div>
       <main>
