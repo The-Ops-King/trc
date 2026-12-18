@@ -105,6 +105,14 @@ export const GHL_PAYMENTS = { object: "custom_objects.trc_payment" } as const;
 
 export const SALES_TRACKER = {
   object: "custom_objects.trc_sales_call",
+  /**
+   * 3-day event calls (Tyler 12/18, James's audit: "split LEAP Welcome vs 3-day event calls"): a call is an event call when its person
+   * bought a 3-day event ticket (a paid GHL order from a funnel whose name matches `eventOrderSource`) before the call was booked, and
+   * within `eventWindowDays` of it (event funnels get reused from year to year, so an old ticket never makes a call an event call).
+   * Every other call is a LEAP welcome call. Change the pattern here when an event funnel is named differently.
+   */
+  eventOrderSource: /3[\s-]*day|invincible lender/i,
+  eventWindowDays: 45,
   /** Whop product name → Sales Call package key, read in order (the bundles before their parts); the engine's eod.package_from_product says the same. */
   packageFromProduct: [
     [/4M Mastermind \+ 6 Month Ignite/i, "4m_6mo_ignite"],

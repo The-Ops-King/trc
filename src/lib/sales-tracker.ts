@@ -59,6 +59,18 @@ export const isShopPay = (terms: string | null): boolean => /shop\s*pay/i.test(t
 export const paidThroughShopPay = (c: { payment_terms: string | null; processors?: ReadonlyArray<string> | null }): boolean =>
   c.processors?.length ? c.processors.includes("shopify") : isShopPay(c.payment_terms);
 
+/**
+ * Whether a call's cash came through Tiffany's own Stripe (James 12/18: Michelle Lester, Vicky Porter, Abby Jerin and OJ Linney, $41,491,
+ * paid by Stripe link). Same rule as Shop Pay: the processors on the person's GHL Payment records decide when there are any (Stripe only
+ * if one is stripe); Payment Terms decide only for a person with none. Stripe is never on Whop, so like Shop Pay it is counted on its own
+ * and left out of the Whop comparison.
+ */
+export const isStripe = (terms: string | null): boolean => /\bstripe\b/i.test(terms ?? "");
+export const paidThroughStripe = (c: { payment_terms: string | null; processors?: ReadonlyArray<string> | null }): boolean =>
+  c.processors?.length ? c.processors.includes("stripe") && !c.processors.includes("shopify") : isStripe(c.payment_terms) && !isShopPay(c.payment_terms);
+/** Paid somewhere the dashboard can't compare with Whop (Shop Pay or Stripe). */
+const offWhop = (c: { payment_terms: string | null; processors?: ReadonlyArray<string> | null }) => paidThroughShopPay(c) || paidThroughStripe(c);
+
 /** Dispositions that mean an offer was made, when the Pitched field is blank. */
 const OFFER_DISPOSITIONS = new Set(["closed_won", "deposit", "close_pending", "follow_up", "lost", "financing_denied"]);
 const NO_OFFER_DISPOSITIONS = new Set(["dq", "no_offer"]);
@@ -136,6 +148,8 @@ export type Flag =
 export type Call = SalesCallRow & {
   packageFrom?: "sales_call" | "whop";   // where the package came from: the Sales Call, else the person's Whop products
   status: Status; flags: Flag[]; followUp: boolean; offer: boolean | null; zoom: boolean | null; person: Person | null;
+  /** A 3-day event call: the person bought an event ticket before the call was booked (markEventCalls); else a LEAP welcome call. */
+  event?: boolean;
   /** Tyler 12/17 ("only one call gets marked as closed won"): this close repeats the sale an earlier call already closed (markSecondCloses). */
   secondOf?: { id: string; at: Date; cash: number; contract: number };
 };
@@ -174,6 +188,20 @@ export function markSecondCloses(calls: Call[], paidAt: ReadonlyMap<string, Read
         cash = Math.max(cash, c.cash_collected ?? 0); contract = Math.max(contract, c.contract_value ?? 0);
       } else { first = c; cash = c.cash_collected ?? 0; contract = c.contract_value ?? 0; }
     }
+  }
+}
+
+/**
+ * Tyler 12/18 (James's audit: "split LEAP Welcome vs 3-day event calls"): a call is a 3-day event call when its person bought an event
+ * ticket before the call was booked, and no more than `windowDays` before (event funnels are reused, so last year's ticket says nothing).
+ * `bookedAt`: when each call's booking was made (the appointment's), else its slot. `tickets`: each person's event ticket times.
+ */
+export function markEventCalls(calls: Call[], bookedAt: (c: Call) => Date, tickets: ReadonlyMap<string, ReadonlyArray<Date>>, windowDays: number): void {
+  const win = windowDays * 86_400_000;
+  for (const c of calls) {
+    const t = c.contact_id ? tickets.get(c.contact_id) ?? [] : [];
+    const b = bookedAt(c).getTime();
+    c.event = t.some((x) => x.getTime() <= b && b - x.getTime() <= win);
   }
 }
 
@@ -245,7 +273,8 @@ export function classify(
   for (const list of closesBy.values()) for (const c of list) {
     if (list.some((x) => x !== c && Math.abs(x.slot_at!.getTime() - c.slot_at!.getTime()) <= 30 * 86_400_000)) c.flags.push("two_closes");
   }
-  // A follow-up call: marked one, or the person already had a call that showed with this closer before this slot.
+  // A follow-up call: marked one, or the person already had a call that showed, with any closer, before this slot (the loader passes
+  // every closer's calls and filters to the toggle afterwards).
   const byContact = new Map<string, Call[]>();
   for (const c of out) if (c.contact_id) byContact.set(c.contact_id, [...(byContact.get(c.contact_id) ?? []), c]);
   for (const c of out) {
@@ -294,7 +323,9 @@ export type Numbers = {
   closes: number; deposits: number; pending: number; followUpDisp: number; lost: number; financingDenied: number; dq: number; noOffer: number;
   closeRate: number | null;           // closes ÷ calls on calendar (James: every call on the calendar, not just shows)
   closeRateShows: number | null;      // closes ÷ shows
-  cashSalesCall: number; cashShopPay: number; contract: number; cashPerCall: number | null;   // cashShopPay: the part of cashSalesCall paid through Shop Pay
+  cashSalesCall: number; cashShopPay: number; cashStripe: number; contract: number; cashPerCall: number | null;   // cashShopPay / cashStripe: the parts of cashSalesCall paid through Shop Pay / Stripe
+  showRateNoCancels: number | null;   // shows ÷ (shows + no-shows): cancels and calls not filed left out (James 12/18)
+  peopleKnown: number; peopleShowed: number; prospectShowRate: number | null;   // each prospect once: showed at least once ÷ showed or no-showed at least once
   objections: Record<string, number>; objectionBlank: number;
   packages: Record<string, number>;   // closes, deposits and pending by package; "" = not recorded
 };
@@ -331,16 +362,21 @@ export function numbers(calls: Call[], from: Date, to: Date): Numbers {
   }
   const cash = counted.reduce((a, c) => a + cashOf(c), 0);
   const known = onCalendar - notFiled;
+  const whoShowed = new Set(counted.filter((c) => c.status === "showed").map((c) => c.contact_id ?? c.id));
+  const whoKnown = new Set(counted.filter((c) => c.status === "showed" || c.status === "no_show").map((c) => c.contact_id ?? c.id));
   return {
     onCalendar, showed, noShow: n("no_show"), cancelled: n("cancelled"), notFiled, moved: n("moved"), upcoming: n("upcoming"),
     people: new Set(counted.map((c) => c.contact_id ?? c.id)).size,
     firstCalls: counted.filter((c) => !c.followUp).length, followUps: counted.filter((c) => c.followUp).length,
     showRate: known ? showed / known : null,
+    showRateNoCancels: showed + n("no_show") ? showed / (showed + n("no_show")) : null,
+    peopleKnown: whoKnown.size, peopleShowed: whoShowed.size, prospectShowRate: whoKnown.size ? whoShowed.size / whoKnown.size : null,
     offers: counted.filter((c) => c.offer === true).length, offerUnknown: counted.filter((c) => c.status === "showed" && c.offer === null).length,
     closes, deposits: d("deposit"), pending: d("close_pending"), followUpDisp: d("follow_up"), lost: d("lost"),
     financingDenied: d("financing_denied"), dq: d("dq"), noOffer: d("no_offer"),
     closeRate: onCalendar ? closes / onCalendar : null, closeRateShows: showed ? closes / showed : null,
-    cashSalesCall: cash, cashShopPay: counted.filter((c) => paidThroughShopPay(c)).reduce((a, c) => a + cashOf(c), 0), contract: counted.reduce((a, c) => a + contractOf(c), 0), cashPerCall: onCalendar ? cash / onCalendar : null,
+    cashSalesCall: cash, cashShopPay: counted.filter((c) => paidThroughShopPay(c)).reduce((a, c) => a + cashOf(c), 0),
+    cashStripe: counted.filter((c) => paidThroughStripe(c)).reduce((a, c) => a + cashOf(c), 0), contract: counted.reduce((a, c) => a + contractOf(c), 0), cashPerCall: onCalendar ? cash / onCalendar : null,
     objections, objectionBlank, packages,
   };
 }
@@ -366,13 +402,13 @@ export function trackerPayments(calls: Call[], payments: WhopPayment[], dayStart
   });
 }
 
-/** Per person: Cash Collected on their Sales Calls against Whop's paid payments, all time. Only the ones that differ. Shop Pay sales are not on Whop, so they are left out. */
+/** Per person: Cash Collected on their Sales Calls against Whop's paid payments, all time. Only the ones that differ. Shop Pay and Stripe sales are not on Whop, so they are left out. */
 export function cashMismatches(calls: Call[], pays: Array<WhopPayment & { contact_id: string }>) {
   const sc = new Map<string, number>(), wh = new Map<string, number>(), who = new Map<string, Person | null>();
   for (const c of calls) {
     if (!c.contact_id || !COUNTED.has(c.status)) continue;
     who.set(c.contact_id, c.person);
-    if (c.cash_collected !== null && !paidThroughShopPay(c)) sc.set(c.contact_id, (sc.get(c.contact_id) ?? 0) + cashOf(c));
+    if (c.cash_collected !== null && !offWhop(c)) sc.set(c.contact_id, (sc.get(c.contact_id) ?? 0) + cashOf(c));
   }
   for (const p of pays) wh.set(p.contact_id, (wh.get(p.contact_id) ?? 0) + p.net_usd);
   const ids = new Set([...sc.keys(), ...wh.keys()]);

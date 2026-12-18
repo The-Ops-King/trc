@@ -508,6 +508,24 @@ async function syncGhlPayments(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
 }
 
 // ---------------------------------------------------------------------------
+// GHL: 3-day event tickets (paid funnel orders from an event funnel, config.ts SALES_TRACKER.eventOrderSource), so the sales tracker
+// can tell an event call from a LEAP welcome call. Read whole and replaced whole; an empty read never wipes a full table.
+// ---------------------------------------------------------------------------
+async function syncEventOrders(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
+  const all = await ghl.listOrders(creds);
+  const rows = all.filter((o) => o.paymentStatus === "paid" && o.amount > 0 && SALES_TRACKER.eventOrderSource.test(o.sourceName ?? ""))
+    .map((o) => ({ id: o.id, contact_id: o.contactId, email: o.email?.toLowerCase() ?? null, source_id: o.sourceId, source_name: o.sourceName, amount: o.amount, paid_at: new Date(o.createdAt) }))
+    .filter((o) => !Number.isNaN(o.paid_at.getTime()));
+  const [stored] = await c.sql<{ n: number }[]>`select count(*)::int as n from trc.event_orders`;
+  if (!rows.length && (stored?.n ?? 0) > 0) throw new Error(`GHL returned no event orders but ${stored!.n} are stored; kept them`);
+  await c.sql.begin(async (tx) => {
+    await tx`delete from trc.event_orders`;
+    for (let i = 0; i < rows.length; i += 500) await tx`insert into trc.event_orders ${tx(rows.slice(i, i + 500))}`;
+  });
+  return { ok: true, detail: { orders: all.length, eventOrders: rows.length } };
+}
+
+// ---------------------------------------------------------------------------
 // Targets: GHL Custom Values named "KPI …" (see targets.ts). Replaced whole, so a target removed in GHL goes here too.
 // ---------------------------------------------------------------------------
 async function syncTargets(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
@@ -590,6 +608,7 @@ export async function runSync(trigger: SyncTrigger, budgetMs = 270_000): Promise
   await step("ghl_appointments", g, () => syncAppointments(c, g!));
   await step("ghl_sales_calls", g, () => syncSalesCalls(c, g!));
   await step("ghl_payments", g, () => syncGhlPayments(c, g!));
+  await step("ghl_event_orders", g, () => syncEventOrders(c, g!));
   await step("kpi_targets", g, () => syncTargets(c, g!));
   await step("whop_payments", w, () => syncWhop(c, w!.key));
   await step("meta_ads", m, () => syncMeta(c, m!));

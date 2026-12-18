@@ -355,7 +355,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
           <Card big title="ROAS" value={adNone ? "—" : times(cur.roas)} target={tgt(t.roasMin, "x")} flag={f.roas} warn={adWarn}
             sub={adNone ? "no ad spend for these dates" : <>{`${usd(funnel.ht_cash)} high-ticket cash ÷ ${usd(totals.ad_spend)} ad spend`}<br />
               <b>{`With $97 sales: ${times(cur.roasTotal)}`}</b>{` (+${usd(cur.lmCash)}, ${num(cur.lmBuys)} sales from the tracker)`}</>}
-            info={<><p><b>ROAS</b>: high-ticket cash (Whop and Shop Pay, by payment date, net of refunds) ÷ Meta ad spend, for the dates picked above.</p><p><b>With $97 sales</b>: the same, plus the $97 sales the team logs in the tracker for webinars held in these dates. They are kept out of the headline number because they are typed by hand.</p><p>The target is GHL&apos;s &quot;KPI Min ROAS&quot; custom value.</p></>}
+            info={<><p><b>ROAS</b>: high-ticket cash (Whop, Shop Pay and Stripe, by payment date, net of refunds) ÷ Meta ad spend, for the dates picked above.</p><p><b>With $97 sales</b>: the same, plus the $97 sales the team logs in the tracker for webinars held in these dates. They are kept out of the headline number because they are typed by hand.</p><p>The target is GHL&apos;s &quot;KPI Min ROAS&quot; custom value.</p></>}
             delta={<Delta cur={cur.roas} prev={prev.roas} kind="count" label={vsLabel} />} />
         </div>
 
@@ -473,10 +473,10 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
               needs={withZoom.length ? undefined : "a Zoom webinar in these dates (from Nov 12)"}
               info={<p>Attendees still in Tiffany&apos;s Zoom room {PITCH_MINUTE} minutes after the webinar's advertised start (not when the room opened) ÷ attendees. Zoom only: the tracker has counts, not who stayed.</p>}
               delta={<Delta cur={cur.stayed} prev={prev.stayed} kind="rate" label={vsLabel} />} />
-            <Card n={5} title="Buyers from webinar" value={num(cur.buyers)} sub={`of ${num(cur.registered)} registered · Whop + Shop Pay`}
+            <Card n={5} title="Buyers from webinar" value={num(cur.buyers)} sub={`of ${num(cur.registered)} registered · Whop + Shop Pay + Stripe`}
               info={<p>People who bought a high-ticket offer (Ignite or Mastermind, on Whop or through Shop Pay) after registering for one of these webinars, each counted once. The $97 sales are counted on their own.</p>}
               delta={<Delta cur={cur.buyers} prev={prev.buyers} kind="count" label={vsLabel} />} />
-            <Card n={6} title="$ from webinar" value={usd(cur.cash)} sub="high-ticket cash from those buyers (Whop + Shop Pay), net of refunds"
+            <Card n={6} title="$ from webinar" value={usd(cur.cash)} sub="high-ticket cash from those buyers (Whop + Shop Pay + Stripe), net of refunds"
               delta={<Delta cur={cur.cash} prev={prev.cash} kind="count" label={vsLabel} money />} />
             <Card n={7} title="Attendee → buyer" value={pctOf(cur.attBuyer)} target={tgt(t.webinarConversion, "%")} flag={f.attBuyer}
               sub={`attended in Zoom, then bought · ${num(cur.zoomMatched)} of ${num(cur.zoomAttendees)} attendees matched`} needs={withZoom.length ? undefined : "a Zoom webinar in these dates (from Nov 12)"}
@@ -500,7 +500,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
               {rosterFailed && <span className="muted small">(closers couldn&apos;t load: see the Vercel logs under &quot;[dashboard]&quot;)</span>}
             </nav>
           )}
-          intro={<>Leap Welcome calls (and reschedules) by the day of the call, {hostPick ? <><b>{hostPick.name}&apos;s calls only</b> (the calls GHL assigned to {hostPick.name})</> : <>everyone&apos;s (including bookings from before the calendar assigned a host, through Oct 29)</>}; high-ticket sales (Ignite, Mastermind) from Whop and Shop Pay by payment date, every buyer{hostPick ? `, with "from calls" meaning ${hostPick.name}'s calls` : ""}.</>}>
+          intro={<>Leap Welcome calls (and reschedules) by the day of the call, {hostPick ? <><b>{hostPick.name}&apos;s calls only</b> (the calls GHL assigned to {hostPick.name})</> : <>everyone&apos;s (including bookings from before the calendar assigned a host, through Oct 29)</>}; high-ticket sales (Ignite, Mastermind) from Whop, Shop Pay and Stripe by payment date, every buyer{hostPick ? `, with "from calls" meaning ${hostPick.name}'s calls` : ""}.</>}>
           <div className="grid g4">
             <Card n={8} title="Welcome calls attended" value={num(funnel.onb_attended)} drill={DRILL.attended} sub={`of ${num(funnel.onb_booked)} booked`}
               warn={onbUnknown ? `${num(onbUnknown)} without a result` : undefined}
@@ -514,7 +514,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
             <Card n={11} title="High ticket purchase rate" value={pctOf(cur.callToHt)} target={tgt(t.close, "%")} flag={f.close} drill={DRILL.rate}
               sub="of people who showed to a call"
               delta={<Delta cur={cur.callToHt} prev={prev.callToHt} kind="rate" label={vsLabel} />} />
-            <Card n={12} title="High-ticket cash collected" value={usd(funnel.ht_cash)} drill={DRILL.cash} sub={<>{`${num(funnel.ht_buyers)} high-ticket buyers · Whop + Shop Pay`}<CashNames rows={funnel.rows} contactUrl={contactUrl} /></>}
+            <Card n={12} title="High-ticket cash collected" value={usd(funnel.ht_cash)} drill={DRILL.cash} sub={<>{`${num(funnel.ht_buyers)} high-ticket buyers · Whop + Shop Pay + Stripe`}<CashNames rows={funnel.rows} contactUrl={contactUrl} /></>}
               delta={<Delta cur={cur.htCash} prev={prev.htCash} kind="count" label={vsLabel} money />} />
             <Card n={13} title="Paid in full" value={pctOf(cur.pif)} target={tgt(t.pifRate, "%")} flag={f.pif}
               sub={`${num(funnel.ht_pif)} PIF · ${num(funnel.ht_financing)} third-party financing · ${num(funnel.ht_plan)} payment plan`}
@@ -544,7 +544,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
             <Card n={14} title="Churn" value="—" needs="Kajabi" target={tgt(t.churnMax, "%", true)} />
             <Card n={15} title="LTV : CAC" value={cur.ltvCac === null ? "—" : `${cur.ltvCac.toFixed(1)} : 1`} target={tgt(t.ltvCacMin, "x")} flag={f.ltvCac}
               sub={`LTV ${usd(ltv.ltv)} · CAC ${usd(ltv.cac)}`}
-              info={<><p><b>LTV</b>: the cash a high-ticket buyer has paid so far (Whop and Shop Pay), on average ({num(ltv.ltv_buyers)} buyers to date).</p><p><b>CAC</b>: ad spend in this period ÷ new high-ticket buyers in this period ({num(ltv.new_buyers)}).</p><p>Churn (Kajabi) isn&apos;t in it yet.</p></>}
+              info={<><p><b>LTV</b>: the cash a high-ticket buyer has paid so far (Whop, Shop Pay and Stripe), on average ({num(ltv.ltv_buyers)} buyers to date).</p><p><b>CAC</b>: ad spend in this period ÷ new high-ticket buyers in this period ({num(ltv.new_buyers)}).</p><p>Churn (Kajabi) isn&apos;t in it yet.</p></>}
               delta={<Delta cur={cur.ltvCac} prev={prev.ltvCac} kind="count" label={vsLabel} />} />
             <Card title="Cost per high-ticket buyer" value={usd(cur.cac)} target={tgt(t.costPerCloseMax, "$", true)} flag={f.cac}
               sub={`${usd(totals.ad_spend)} ÷ ${num(ltv.new_buyers)} new buyers`} warn={adWarn}
@@ -661,7 +661,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
                       <td>{GROUP_LABEL[b.product_group] ?? b.product_group}</td>
                       <td>{shortDate(b.first_paid_at)}</td>
                       <td>{usd(b.cash)}</td>
-                      <td>{TYPE_LABEL[b.payment_type] ?? b.payment_type}{b.shop_pay ? " · Shop Pay" : ""}</td>
+                      <td>{TYPE_LABEL[b.payment_type] ?? b.payment_type}{b.shop_pay ? " · Shop Pay" : b.stripe ? " · Stripe" : ""}</td>
                       <td>{b.session_at ? sessionLabel(b.session_at) : <span className="muted">none before buying</span>}</td>
                       <td>{b.onboarding_attended === true ? "Showed" : b.onboarding_attended === false ? "No-show" : <span className="muted">none or unknown</span>}</td>
                     </tr>

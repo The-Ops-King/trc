@@ -5,7 +5,7 @@ import { attendedPeople, buyersFromCalls, cashByPerson, funnelFromRows, type HtP
 const call = (o: Partial<WelcomeCall>): WelcomeCall => ({ id: "a", email_key: "a@x.com", contact_id: null, name: null, start_at: new Date("2026-11-05T17:00Z"),
   attended: true, host_user_id: null, bought_group: null, bought_at: null, bought_cash: null, ...o });
 const buy = (o: Partial<HtPurchase>): HtPurchase => ({ email_key: "a@x.com", contact_id: null, name: null, product_group: "ignite",
-  first_paid_at: new Date("2026-11-06T00:00Z"), cash_usd: 5000, payment_type: "pif", shop_pay: false, call_at: null, call_host_user_id: null, ...o });
+  first_paid_at: new Date("2026-11-06T00:00Z"), cash_usd: 5000, payment_type: "pif", shop_pay: false, stripe: false, call_at: null, call_host_user_id: null, ...o });
 const pay = (o: Partial<HtPayment>): HtPayment => ({ id: "p", email_key: "a@x.com", contact_id: null, name: null, product_group: "ignite",
   paid_at: new Date("2026-11-06T00:00Z"), net_usd: 0, source: "whop", method: "card", payment_type: "pif", closer: null, call_at: null, ...o });
 

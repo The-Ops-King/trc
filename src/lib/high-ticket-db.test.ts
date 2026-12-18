@@ -91,3 +91,27 @@ test("high ticket by amount; Shop Pay from GHL Payment records; a Sales Call nev
     await store.close();
   }
 });
+
+test("migration 026: Tiffany's Stripe sales count as their own source; a Stripe refund comes off Stripe only (James 12/18)", async () => {
+  const store = await openStore(null);
+  const { sql } = store;
+  try {
+    await sql.begin(async (tx) => {
+      await tx`insert into trc.ghl_contacts ${tx([{ contact_id: "C_ABBY", email: "abby@x.com" }, { contact_id: "C_OJ", email: "oj@x.com" }])}`;
+      await tx`insert into trc.ghl_payments ${tx(([
+        ghlPaymentRow({ id: "s1", properties: { processor: "stripe", type: "paid_in_full", status: "succeeded", amount: 12000, occurred_at: "2026-12-17T21:30:00Z", contact_id: "C_ABBY", transaction_id: "ch_abby" } }),
+        ghlPaymentRow({ id: "s2", properties: { processor: "stripe", type: "deposit", status: "succeeded", amount: 2000, occurred_at: "2026-12-17T20:30:00Z", contact_id: "C_OJ", transaction_id: "ch_oj" } }),
+        ghlPaymentRow({ id: "s3", properties: { processor: "shopify", type: "refund", status: "refunded", amount: -2000, occurred_at: "2026-12-18T20:30:00Z", contact_id: "C_OJ", transaction_id: "r_oj" } }),
+      ]).map((r) => ({ ...r })))}`;
+    });
+    const rows = await sql<Array<{ id: string; source: string; method: string; net_usd: string; product_group: string }>>`
+      select id, source, method, net_usd, product_group from trc.paid_payments where id like 'ghl_payment:s%' order by id`;
+    assert.deepEqual(rows.map((r) => [r.id, r.source, r.method, Number(r.net_usd)]), [
+      ["ghl_payment:s1", "stripe", "stripe", 12000],
+      ["ghl_payment:s2", "stripe", "stripe", 2000],          // a Shopify refund never comes off a Stripe payment
+    ]);
+    assert.equal(rows[0]!.product_group, "high_ticket");
+    const types = await sql<Array<{ email_key: string; payment_type: string }>>`select email_key, payment_type from trc.purchases where email_key in ('abby@x.com', 'oj@x.com') order by email_key`;
+    assert.deepEqual(types.map((t) => [t.email_key, t.payment_type]), [["abby@x.com", "pif"], ["oj@x.com", "payment_plan"]]);   // a Stripe deposit leaves a balance due
+  } finally { await store.close?.(); }
+});

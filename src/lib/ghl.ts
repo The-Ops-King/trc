@@ -284,3 +284,27 @@ export async function upsertOpportunity(c: GhlCreds, o: { pipelineId: string; co
     body: JSON.stringify({ locationId: c.locationId, pipelineId: o.pipelineId, contactId: o.contactId, pipelineStageId: o.stageId, status: o.status, monetaryValue: o.value, name: o.name }),
   });
 }
+
+export type GhlOrder = { id: string; contactId: string | null; email: string | null; sourceId: string | null; sourceName: string | null; amount: number; paymentStatus: string | null; createdAt: string };
+
+/**
+ * Every order in the location (GHL Payments > Orders: funnel checkouts, the 3-day event's tickets among them), newest first, paged
+ * by offset. GHL ignores startAt for orders (the engine saw 2025 orders come back, D410), so the caller filters by createdAt.
+ * Needs the PIT scope payments/orders.readonly.
+ */
+export async function listOrders(c: GhlCreds, max = 20_000): Promise<GhlOrder[]> {
+  const out: GhlOrder[] = [];
+  const limit = 100;
+  for (let offset = 0; ; offset += limit) {
+    const r = await fetchJson<{ data?: Array<Record<string, unknown>>; totalCount?: number }>(
+      `${BASE}/payments/orders${qs({ altId: c.locationId, altType: "location", limit, offset })}`, { headers: headers(c) });
+    const batch = r.data ?? [];
+    for (const o of batch) out.push({
+      id: String(o._id), contactId: (o.contactId as string) ?? null, email: (o.contactEmail as string) ?? null,
+      sourceId: (o.sourceId as string) ?? null, sourceName: (o.sourceName as string) ?? null, amount: Number(o.amount ?? 0),
+      paymentStatus: (o.paymentStatus as string) ?? null, createdAt: String(o.createdAt),
+    });
+    if (batch.length < limit) return out;
+    if (out.length > max) throw new Error(`GHL orders passed ${max}; stopped`);
+  }
+}

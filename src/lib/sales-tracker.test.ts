@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { SALES_TRACKER } from "./config.ts";
-import { bookingRows, bookingsWithoutRecord, cashMismatches, cashOf, classify, contractOf, markSecondCloses, moneyRows, isProspect, isShopPay, paidThroughShopPay, numbers, packageFromProducts, packageKey, salesCallRow, trackerPayments, zoomWithoutRecord, type Appt, type Person, type ZoomSeen } from "./sales-tracker.ts";
+import { bookingRows, bookingsWithoutRecord, cashMismatches, cashOf, classify, contractOf, markEventCalls, markSecondCloses, paidThroughStripe, moneyRows, isProspect, isShopPay, paidThroughShopPay, numbers, packageFromProducts, packageKey, salesCallRow, trackerPayments, zoomWithoutRecord, type Appt, type Person, type ZoomSeen } from "./sales-tracker.ts";
 
 // The live TRC Sales Call records on 2026-11-20 (names, notes and links taken out), Nick's and one of Tiffany's.
 const raw = JSON.parse(readFileSync(new URL("./fixtures/sales-calls-2026-11-20.json", import.meta.url), "utf8"));
@@ -241,4 +241,72 @@ test("sales tracker: a Whop payment the engine linked to a contact counts for th
   assert.deepEqual(trackerPayments(calls, [{ id: "p1", email: "other@y.com", ...paid }], day), []);
   // linked to a contact with no call: the email still finds the person
   assert.deepEqual(trackerPayments(calls, [{ id: "p1", email: "r@x.com", contact_id: "someone-else", ...paid }], day).map((p) => p.contact_id), ["VFp3bKCAvcKH8Aj4Y3XM"]);
+});
+
+test("sales tracker: follow-ups and one sale, one close are decided across closers, then the toggle filters (James 12/18, Stacy Skaggs)", () => {
+  const base = rows.find((r: { closer: string | null; slot_at: Date | null }) => r.closer === "nick" && r.slot_at)!;
+  const call = (id: string, closer: string, at: string, disp: string | null, cash: number | null) => ({ ...base, id, appointment_id: id, contact_id: "stacy",
+    closer, outcome: "showed", disposition: disp, cash_collected: cash, contract_value: cash, slot_at: new Date(at), payment_terms: null });
+  const opts = { now: new Date("2026-12-18T00:00:00Z"), calendars: CAL, basis: "evidence" as const, shows: "salescall" as const };
+  // Daniel closed her Dec 1; Tiffany's Dec 11 call was filed closed won again with no payment between
+  const all = classify([call("dan", "daniel", "2026-12-01T22:00:00Z", "closed_won", 7777), call("tif", "tiffany", "2026-12-11T19:00:00Z", "closed_won", null)], appts, none, { ...opts, closers: ["daniel", "tiffany"] });
+  markSecondCloses(all, new Map());
+  const tiffany = all.filter((c) => c.closer === "tiffany");
+  assert.equal(tiffany.length, 1);
+  assert.equal(tiffany[0]!.followUp, true);                         // she already showed to Daniel: not a new person in Tiffany's view
+  assert.ok(tiffany[0]!.flags.includes("second_close"));
+  const span = [new Date("2026-12-01T00:00:00Z"), new Date("2027-01-01T00:00:00Z")] as const;
+  assert.equal(numbers(tiffany, span[0], span[1]).closes, 0);       // Daniel's sale is not Tiffany's close too
+  assert.equal(numbers(all.filter((c) => c.closer === "daniel"), span[0], span[1]).closes, 1);
+});
+
+test("sales tracker: show rate with cancels left out, and each prospect once (James 12/18)", () => {
+  const base = rows.find((r: { closer: string | null; slot_at: Date | null }) => r.closer === "nick" && r.slot_at)!;
+  let i = 0;
+  const call = (who: string, outcome: string) => ({ ...base, id: `x${++i}`, appointment_id: `x${i}`, contact_id: who, closer: "daniel", outcome, disposition: null,
+    cash_collected: null, contract_value: null, slot_at: new Date(Date.UTC(2026, 11, 1 + i, 18)), recording_url: null, duration_min: null, objection: null });
+  // Michelle: showed, cancelled, cancelled, no-show; Ann: showed; Bob: no-show; Cy: cancelled only
+  const calls = classify([call("michelle", "showed"), call("michelle", "cancelled"), call("michelle", "cancelled"), call("michelle", "no_show"),
+    call("ann", "showed"), call("bob", "no_show"), call("cy", "cancelled")], appts, none,
+    { now: new Date("2026-12-31T00:00:00Z"), closers: ["daniel"], calendars: CAL, basis: "evidence", shows: "salescall" });
+  const n = numbers(calls, new Date("2026-12-01T00:00:00Z"), new Date("2027-01-01T00:00:00Z"));
+  assert.equal(n.onCalendar, 7);
+  assert.equal(n.showRate, 2 / 7);                 // cancels in
+  assert.equal(n.showRateNoCancels, 2 / 4);        // shows ÷ (shows + no-shows)
+  assert.equal(n.peopleKnown, 3);                  // Cy only cancelled
+  assert.equal(n.peopleShowed, 2);
+  assert.equal(n.prospectShowRate, 2 / 3);
+  assert.equal(n.people, 4);
+});
+
+test("sales tracker: Stripe is its own processor, never compared with Whop (James 12/18: Michelle Lester, Vicky Porter, Abby Jerin, OJ Linney)", () => {
+  assert.equal(paidThroughStripe({ payment_terms: "PIF", processors: ["stripe"] }), true);
+  assert.equal(paidThroughStripe({ payment_terms: "Stripe (Visa)", processors: [] }), true);
+  assert.equal(paidThroughStripe({ payment_terms: "Stripe (Visa)" }), true);
+  assert.equal(paidThroughStripe({ payment_terms: "Stripe declined, paid on Whop", processors: ["whop"] }), false);   // the records decide
+  assert.equal(paidThroughStripe({ payment_terms: "Shop Pay" }), false);
+  const base = rows.find((r: { closer: string | null; slot_at: Date | null }) => r.closer === "nick" && r.slot_at)!;
+  const abby = { ...base, id: "ab", appointment_id: "ab", contact_id: "abby", closer: "tiffany", outcome: "showed", disposition: "closed_won",
+    cash_collected: 12000, contract_value: 12000, payment_terms: "Stripe (Visa)", processors: ["stripe"], slot_at: new Date("2026-12-17T21:00:00Z") };
+  const calls = classify([abby], appts, none, { now: new Date("2026-12-18T00:00:00Z"), closers: ["tiffany"], calendars: CAL, basis: "evidence", shows: "salescall" });
+  const n = numbers(calls, new Date("2026-12-01T00:00:00Z"), new Date("2027-01-01T00:00:00Z"));
+  assert.equal(n.cashSalesCall, 12000);
+  assert.equal(n.cashStripe, 12000);
+  assert.equal(n.cashShopPay, 0);
+  assert.deepEqual(cashMismatches(calls, []), []);
+});
+
+test("sales tracker: a 3-day event call is one whose person bought a ticket before booking it, within the window (Tyler 12/18)", () => {
+  const base = rows.find((r: { closer: string | null; slot_at: Date | null }) => r.closer === "nick" && r.slot_at)!;
+  const call = (id: string, who: string) => ({ ...base, id, appointment_id: id, contact_id: who, closer: "daniel", outcome: "showed", slot_at: new Date("2026-12-17T20:00:00Z") });
+  const calls = classify([call("oj", "oj"), call("leap", "leap"), call("late", "late"), call("old", "old")], appts, none,
+    { now: new Date("2026-12-18T00:00:00Z"), closers: ["daniel"], calendars: CAL, basis: "evidence", shows: "salescall" });
+  const booked = new Date("2026-12-15T19:45:00Z");
+  const tickets = new Map([
+    ["oj", [new Date("2026-12-10T17:32:00Z")]],      // bought the $34 ticket, then booked
+    ["late", [new Date("2026-12-16T10:00:00Z")]],    // bought after booking: still a LEAP call
+    ["old", [new Date("2025-12-10T10:00:00Z")]],     // last year's ticket on a reused funnel
+  ]);
+  markEventCalls(calls, () => booked, tickets, 45);
+  assert.deepEqual(Object.fromEntries(calls.map((c) => [c.id, c.event])), { oj: true, leap: false, late: false, old: false });
 });

@@ -28,6 +28,7 @@ export type HtPurchase = {
   cash_usd: number;              // every payment on it so far, not only the window's
   payment_type: string;
   shop_pay: boolean;
+  stripe: boolean;               // paid through Tiffany's own Stripe (migration 026)
   /** The last welcome call the buyer showed to before paying (of the toggled host's); null = none, so not "from calls". */
   call_at: Date | null;
   call_host_user_id: string | null;
@@ -42,7 +43,7 @@ export type HtPayment = {
   product_group: string;
   paid_at: Date;
   net_usd: number;
-  source: string;                // whop | shop_pay
+  source: string;                // whop | shop_pay | stripe
   method: string | null;
   payment_type: string | null;   // the purchase's: pif, third_party_financing, payment_plan
   /** Who closed it: the Shop Pay Sales Call's closer, else the host of the last welcome call they showed to before paying. */
