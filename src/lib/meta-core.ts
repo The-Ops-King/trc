@@ -6,12 +6,17 @@
 export type CampaignRule = { campaignFilter: string | null; campaignExclude: string | null };
 
 export function campaignKept(rule: CampaignRule): (campaignName: string | null) => boolean {
-  const keep = rule.campaignFilter ? new RegExp(rule.campaignFilter, "i") : null;
-  const drop = rule.campaignExclude ? new RegExp(rule.campaignExclude, "i") : null;
+  const keep = rule.campaignFilter ? regex("META_CAMPAIGN_FILTER", rule.campaignFilter) : null;
+  const drop = rule.campaignExclude ? regex("META_CAMPAIGN_EXCLUDE", rule.campaignExclude) : null;
   return (name) => {
     const n = name ?? "";
     return (!keep || keep.test(n)) && !(drop && drop.test(n));
   };
+}
+
+/** A setting's regex, or an error that names the setting (shown as the Meta sync's failure) instead of a bare SyntaxError. */
+function regex(setting: string, source: string): RegExp {
+  try { return new RegExp(source, "i"); } catch { throw new Error(`${setting} is not a valid regular expression: ${source}`); }
 }
 
 /** The rule as one string, kept on the sync cursor: when it changes, every stored day is read again under the new rule. */

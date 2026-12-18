@@ -46,7 +46,9 @@ See `.env.example`.
    with *View performance* (`ads_read`).
 2. Generate a token for it (no expiry). Add `META_ACCESS_TOKEN` and
    `META_AD_ACCOUNT_ID` in Vercel. Optional: `META_CAMPAIGN_FILTER` if the ad
-   account runs ads that are not for the webinar.
+   account runs ads that are not for the webinar, and `META_CAMPAIGN_EXCLUDE`
+   to leave campaigns out by name (TRC: `^\s*3\s*day\b`, the 3-day event, as
+   Jay's KPI sheet does). Changing either re-reads Meta from Aug 1 at the next sync.
 3. Redeploy, then press **Sync now**. The first sync backfills from Aug 1.
 
 **Zoom** (metrics 4, 5, 8 and onboarding-call attendance)

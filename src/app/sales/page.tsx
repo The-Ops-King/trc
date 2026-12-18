@@ -159,7 +159,7 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
               <a href={link({ bookings: true })} className={bookings ? "active" : ""}>No Sales Call: count</a>
             </nav>
           </div>
-          <p className="summary">{whose} calls, {periodLabel} (weeks run Monday to Sunday, Pacific). One call per slot, from GHL&apos;s TRC Sales Call records.</p>
+          <p className="summary">{whose} calls, {periodLabel} ({period.kind === "week" ? "weeks run Monday to Sunday, Pacific" : "Pacific days"}). One call per slot, from GHL&apos;s TRC Sales Call records.</p>
         </div>
       </div>
       <main>

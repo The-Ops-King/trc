@@ -26,6 +26,10 @@ test("meta campaigns: filter and exclude together", () => {
   assert.deepEqual(names.filter(kept), ["TOF Legacy Winners", "TOF Thunder"]);
 });
 
+test("meta campaigns: a broken setting names itself", () => {
+  assert.throws(() => campaignKept({ campaignFilter: null, campaignExclude: "(3 day" }), /META_CAMPAIGN_EXCLUDE is not a valid regular expression/);
+});
+
 test("meta campaigns: the rule key changes when either part does", () => {
   const a = ruleKey({ campaignFilter: null, campaignExclude: null });
   assert.notEqual(a, ruleKey({ campaignFilter: null, campaignExclude: "^3 Day" }));
