@@ -1,0 +1,50 @@
+/*
+ * One place where BoardUI and shadcn/ui get their colors from the theme file (themes/*.css). No BoardUI or shadcn color is used,
+ * so a new theme changes every piece at once, light and dark. BoardUI's own styles/theme.css is not needed and not copied.
+ */
+@theme inline {
+  /* corners and shadows */
+  --radius-sm: 4px; --radius-md: calc(var(--radius-btn) - 2px); --radius-lg: var(--radius-btn); --radius-2lg: var(--radius-btn); --radius-xl: var(--radius-btn); --radius-2xl: var(--radius-card); --radius-3xl: var(--radius-card);
+  --shadow-2xs: 0 1px 2px color-mix(in srgb, var(--shade) 10%, transparent); --shadow-xs: 0 1px 2px color-mix(in srgb, var(--shade) 8%, transparent); --shadow-dropdown: var(--pop-shadow); --shadow-checkbox-selected: 0 0 0 0 transparent;
+
+  /* shadcn/ui and EvilCharts. shadcn's "accent" is a hover surface, not the brand color. The full set, so the next piece copied in is themed too */
+  --color-background: var(--surface); --color-foreground: var(--text); --color-card: var(--surface); --color-card-foreground: var(--text); --color-popover: var(--surface); --color-popover-foreground: var(--text);
+  --color-primary: var(--accent); --color-primary-foreground: var(--on-accent); --color-secondary: var(--surface-2); --color-secondary-foreground: var(--text); --color-muted: var(--surface-2); --color-muted-foreground: var(--text-subtle);
+  --color-accent: var(--surface-2); --color-accent-foreground: var(--text); --color-destructive: var(--bad); --color-border: var(--hairline-strong); --color-input: var(--hairline-strong); --color-ring: var(--accent-text);
+
+  /* BoardUI text and icons */
+  --color-text-primary: var(--text); --color-text-secondary: var(--text-muted); --color-text-tertiary: var(--text-subtle); --color-text-white: var(--on-accent);
+  --color-text-error-primary: var(--bad); --color-text-error-placeholder: var(--bad); --color-input-disabled-text: var(--text-subtle); --color-input-disabled-foreground: var(--text-subtle);
+  --color-foreground-icon-secondary: var(--text-muted); --color-foreground-icon-tertiary: var(--text-subtle); --color-foreground-icon-quaternary: var(--text-subtle); --color-foreground-icon-error: var(--bad); --color-foreground-disabled-danger: var(--text-subtle);
+  /* surfaces */
+  --color-background-full: var(--surface); --color-background-primary-default: var(--surface); --color-background-primary-hover: var(--surface-2); --color-background-primary-active: var(--surface-2); --color-background-primary-disabled: var(--surface);
+  --color-background-secondary-default: var(--surface-2); --color-background-secondary-hover: var(--surface-2); --color-background-tertiary-default: var(--hairline-strong); --color-background-tertiary-hover: var(--surface-2); --color-background-tertiary-error: var(--surface-2); --color-input-disabled-background: var(--surface-2);
+  --color-segmented-control-background: var(--surface-2); --color-segmented-control-selected-background: var(--surface); --color-avatar-neutral-background: var(--accent-soft);
+  /* edges */
+  --color-separator-border: var(--hairline); --color-border-button-default: var(--hairline-strong); --color-border-button-hover: var(--text-subtle); --color-border-button-active: var(--text-subtle);
+  --color-border-checkbox-default: var(--text-subtle); --color-border-checkbox-hover: var(--text-muted); --color-border-focus-ring: var(--accent-text);
+  /* brand color: buttons, ticks, switches, dates */
+  --color-accent-400: color-mix(in srgb, var(--accent) 88%, var(--surface)); --color-accent-500: var(--accent); --color-accent-600: var(--accent);
+  --color-button-ghost-background: transparent; --color-button-ghost-hover: var(--surface-2); --color-button-ghost-active: var(--surface-2); --color-button-ghost-foreground: var(--accent-text); --color-button-ghost-disabled: transparent; --color-button-ghost-disabled-foreground: var(--text-subtle); --color-button-primary-disabled-foreground: var(--text-subtle);
+  --color-date-range-background: var(--accent-soft); --color-date-range-edge-background: var(--accent);
+  --color-control-indicator-background: var(--surface); --color-control-indicator-background-subtle: var(--surface);
+  /* status: lime is good, rose is bad, yellow is a warning, blue is neutral news */
+  --color-status-lime-background: color-mix(in srgb, var(--good) 13%, var(--surface)); --color-status-lime-text: var(--good); --color-status-rose-background: color-mix(in srgb, var(--bad) 11%, var(--surface)); --color-status-rose-text: var(--bad);
+  --color-status-yellow-background: color-mix(in srgb, var(--warn) 13%, var(--surface)); --color-status-yellow-text: var(--warn); --color-status-blue-background: var(--surface-2); --color-status-blue-text: var(--text-muted);
+}
+@utility button-press-motion {
+  transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease, color 150ms ease, transform 420ms cubic-bezier(.4, 0, .2, 1);
+  &:active:not(:disabled):not([aria-disabled="true"]) { transform: scale(.98); }
+  @media (prefers-reduced-motion: reduce) { transition: none; transform: none; }
+}
+/* flat, where BoardUI has a gradient */
+@utility bg-button-primary {
+  background: var(--accent);
+  &:hover { background: color-mix(in srgb, var(--accent) 88%, var(--text)); }
+  &:disabled, &[aria-disabled="true"] { background: var(--surface-2); }
+}
+@layer components {
+  .bui-skeleton { animation: bui-pulse 1.6s ease-in-out infinite; }
+  @keyframes bui-pulse { 50% { opacity: .5; } }
+  @media (prefers-reduced-motion: reduce) { .bui-skeleton { animation: none; } }
+}

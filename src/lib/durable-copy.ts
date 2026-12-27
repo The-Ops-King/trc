@@ -9,6 +9,7 @@
 import "server-only";
 import postgres from "postgres";
 import type { SnapshotMeta } from "./snapshot";
+import { isPreview, previewCopy, previewMeta } from "./preview-copy";
 
 const READ_MS = 8_000;
 const WRITE_MS = 20_000;
@@ -19,7 +20,7 @@ let warnedOff = false;
 
 /**
  * Production only: previews share the integration's POSTGRES_URL and must never replace production's copy. VERCEL_ENV unset (a local
- * run with POSTGRES_URL set on purpose) is keyed "local".
+ * run with POSTGRES_URL set on purpose) is keyed "local". A preview only reads production's copy (preview-copy.ts), so it has no scope.
  */
 function scope(): string | null {
   const e = process.env.VERCEL_ENV;
@@ -104,6 +105,7 @@ export async function writeDurable(name: string, meta: SnapshotMeta, zipped: str
 
 /** The durable copy of `name`, or null when there is none (or none kept here). Throws when Supabase can't be read in time. */
 export async function readDurable(name: string): Promise<{ meta: SnapshotMeta; zipped: string } | null> {
+  if (isPreview() && db()) return limited(READ_MS, "read", (sql) => previewCopy(sql, name));
   if (!durableOn()) return null;
   const key = `${scope()}:${name}`;
   return limited(READ_MS, "read", async (sql) => {
@@ -111,4 +113,11 @@ export async function readDurable(name: string): Promise<{ meta: SnapshotMeta; z
     const [row] = await sql<Array<{ meta: SnapshotMeta; data: string }>>`select meta, data from trc_dash.store_copies where name = ${key}`;
     return row ? { meta: row.meta, zipped: row.data } : null;
   });
+}
+
+/** On a preview: the id and time of production's newest copy, read only. Null when there is none. Throws when it can't be read in time. */
+export async function readPreviewPointer(name: string): Promise<SnapshotMeta | null> {
+  if (!isPreview()) throw new Error("only a preview reads the pointer from Supabase");
+  if (!db()) return null;
+  return limited(READ_MS, "read", (sql) => previewMeta(sql, name));
 }

@@ -4,6 +4,7 @@ import type postgres from "postgres";
 import { dumpTables, openStore, type MemStore } from "./store";
 import { readDurableSnapshot, readPointer, readSnapshot, writeSnapshot, type SnapshotMeta } from "./snapshot";
 import { writeDurable } from "./durable-copy";
+import { isPreview } from "./preview-copy";
 import { baseFor, keepsLocal, type Base } from "./store-copy-core";
 
 /**
@@ -74,7 +75,7 @@ export async function memoryStore(name: string): Promise<{ sql: postgres.Sql; me
       // the runtime cache's copy is gone, incomplete or unreadable: Supabase keeps the newest one saved (durable-copy.ts)
       const durable = cached ? null : await readDurableSnapshot(name);
       if (cacheErr !== undefined && durable?.meta.id !== pointer?.id) throw cacheErr;
-      if (pointer && !cached) console.error(`[store] ${name}: copy ${pointer.id} is ${cacheErr !== undefined ? "unreadable" : "missing pieces"}; ${durable ? `using the Supabase copy ${durable.meta.id} of ${durable.meta.createdAt}` : "no Supabase copy, starting empty until the next full sync rebuilds it"}`);
+      if (pointer && !cached && !isPreview()) console.error(`[store] ${name}: copy ${pointer.id} is ${cacheErr !== undefined ? "unreadable" : "missing pieces"}; ${durable ? `using the Supabase copy ${durable.meta.id} of ${durable.meta.createdAt}` : "no Supabase copy, starting empty until the next full sync rebuilds it"}`);
       const snap = cached ?? durable;
       let discarded = false;
       const store = await openStore(snap?.dump ?? null, (why) => { discarded = true; console.error(`[store] ${name}: copy not used: ${why}`); });
@@ -101,6 +102,10 @@ export async function memoryStore(name: string): Promise<{ sql: postgres.Sql; me
 export async function saveMemoryStore(name: string): Promise<SnapshotMeta> {
   const l = mem().get(name);
   if (!l) throw new Error(`no ${name} store on this server`);
+  if (isPreview()) { // a preview saves nothing
+    if (!l.meta) throw new Error(`a preview has no ${name} copy and saves none`);
+    return l.meta;
+  }
   const dump = await serial(() => dumpTables(l.store.sql));
   const { meta, zipped } = await writeSnapshot(name, dump);
   l.meta = meta;

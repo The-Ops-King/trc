@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { loginPath } from "./lib/after-login";
 import { SESSION_COOKIE, isValidSession } from "./lib/auth";
 
 // First line of defense. Every page and API route re-checks the session itself.
@@ -8,7 +9,7 @@ export async function proxy(request: NextRequest) {
   if (request.nextUrl.pathname.startsWith("/api/")) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
-  return NextResponse.redirect(new URL("/login", request.url));
+  return NextResponse.redirect(new URL(loginPath(request.nextUrl.pathname + request.nextUrl.search), request.url));
 }
 
 export const config = {

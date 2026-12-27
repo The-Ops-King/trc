@@ -1,0 +1,40 @@
+/*
+ * TRC theme (Tiffany Rose Coaching). Made 2026-12-27 with the theme-maker skill.
+ * Source: src/app/(main)/globals.css, the current dashboard's look (cream page, white cards, gold, a serif for titles).
+ * Light keeps the source's page, card, text, muted, gold and green. Changed, so small text can be read on cream:
+ *   --surface-2 #fffdf9 -> #fbf5e8 (the source's is too close to white to show a raised card), --warn #a8680a -> #9a5200, --bad #b9382d -> #b3332a.
+ *   --good is the source's darker green (#1f7a33, its "On target" green): the button green #2fae2f is too light for text.
+ * The brand gold #dcc185 is too pale on white, so it is the accent in dark only. In light, fills use the source's gold for text (#8a6a2c)
+ * and charts use a gold between the two.
+ * Dark is new, built from the brand's darkest neutral (#1d1913). Chart 2 and 3 are the source's blue and green, 4 is new.
+ * Titles use Fraunces (open license, loaded by src/app/(v2)/layout.tsx) in place of the source's Larken: Larken is a paid font, and nobody
+ * has confirmed TRC's license covers a web app. With a license, load its files and name it first in --font-head.
+ */
+:root {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-head: "Fraunces Variable", Georgia, "Times New Roman", serif;
+  --font-num: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --radius-card: 12px;
+  --radius-btn: 8px;
+  --first-mode: light;
+}
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f7f3ea; --surface: #ffffff; --surface-2: #fbf5e8;
+  --text: #1d1913; --text-muted: #5c5344; --text-subtle: #6f6656;
+  --hairline: #e7dcc5; --hairline-strong: #c9b07a;
+  --accent: #80601f; --accent-text: #80601f; --accent-soft: #f7edd6; --on-accent: #ffffff;
+  --good: #1f7a33; --warn: #9a5200; --bad: #b3332a;
+  --chart-1: #b28a35; --chart-2: #3d6fb6; --chart-3: #2f8f5b; --chart-4: #a04a78;
+  --chart-muted: #8f8676; --chart-grid: #efe7d6;
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #17130d; --surface: #211c14; --surface-2: #2c261b;
+  --text: #f7f3ea; --text-muted: #d5cbb7; --text-subtle: #b3a891;
+  --hairline: #3a3224; --hairline-strong: #5e5238;
+  --accent: #dcc185; --accent-text: #dcc185; --accent-soft: #3a301c; --on-accent: #1d1913;
+  --good: #86d191; --warn: #f5a95c; --bad: #f28d82;
+  --chart-1: #d1b06a; --chart-2: #6f9be0; --chart-3: #4fb07c; --chart-4: #c87aa6;
+  --chart-muted: #8b816d; --chart-grid: #332c1f;
+}
