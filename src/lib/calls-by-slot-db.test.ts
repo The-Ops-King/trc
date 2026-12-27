@@ -40,6 +40,7 @@ test("a moved booking's call counts on the slot it happened on, never on the new
       appt("alone", ago(1)),                                   // as "late", and only the host was in the room on the new date
       appt("empty", ago(1), { appointment_status: "noshow", meeting_url: "https://zoom.us/j/9" }),   // marked a no-show, moved, and no room was opened again
       appt("both", ago(1)),                                    // held on both dates, Zoom saw them both times, the first recording is on both
+      appt("verdict", ago(1), { zoom_attended: true }),         // Zoom's verdict with no meeting on file, and moved: whose slot it is about is unknown
       appt("near", new Date(+ago(3) + 20 * 60_000)),           // nudged 20 minutes: the same call
     ].map((a) => (a.id === "again" ? { ...a, zoom_attended: true } : a)))}`;
     await sql`insert into trc.zoom_instances (uuid, zoom_id, zoom_type, kind, start_at, appointment_id) values ('z1', '1', 'meeting', 'onboarding', ${ago(6)}, 'again'), ('z2', '2', 'meeting', 'onboarding', ${ago(1)}, 'twice'), ('z3', '3', 'meeting', 'onboarding', ${ago(4)}, 'hours'), ('z4', '4', 'meeting', 'onboarding', ${ago(1)}, 'alone'), ('z5', '5', 'meeting', 'onboarding', ${ago(6)}, 'empty'), ('z6', '6', 'meeting', 'onboarding', ${ago(6)}, 'both'), ('z7', '7', 'meeting', 'onboarding', ${ago(1)}, 'both')`;
@@ -64,6 +65,7 @@ test("a moved booking's call counts on the slot it happened on, never on the new
       sc("a1", "alone", ago(6), "showed", { updated_at: ago(5) }), sc("a2", "alone", ago(1), "showed", { ...rec(9), updated_at: ago(0) }),
       sc("e1", "empty", ago(6), "rescheduled"),
       sc("b1", "both", ago(6), "showed", rec(10)), sc("b2", "both", ago(1), "showed", rec(10)),
+      sc("v1", "verdict", ago(6), "showed"),
       sc("s9", "near", ago(3), "showed"),
     ])}`;
     await sql`insert into trc.welcome_status_writes (appointment_id, status, evidence) values ('stamped', 'showed', 'sales_call')`;
@@ -92,11 +94,12 @@ test("a moved booking's call counts on the slot it happened on, never on the new
       ["redo", -2, true, true, false],
       ["stamped", -6, true, false, false], ["stamped", -1, null, true, false],
       ["twice", -6, true, false, false], ["twice", -1, true, true, false],
+      ["verdict", -6, true, false, false], ["verdict", -1, null, true, false],
       ["won", -4, true, true, false],
       ["zmoved", -6, true, false, false], ["zmoved", -1, null, true, false],
     ]);
     const f = funnelFromRows(await funnelRows(sql, ...win, null));
-    assert.equal(f.onb_attended, 18);                                  // again, ahead, alone, both, blank, host, hours, late, lone, near, nmoved, nudged, plain, redo, stamped, twice, won, zmoved: once each
+    assert.equal(f.onb_attended, 19);                                  // again, ahead, alone, both, blank, host, hours, late, lone, near, nmoved, nudged, plain, redo, stamped, twice, verdict, won, zmoved: once each
     const future = await funnelRows(sql, new Date(now), win[1], null);
     assert.equal(attendedPeople(future.calls).length, 0);              // nobody has attended a call that hasn't come
   } finally { await store.close(); }

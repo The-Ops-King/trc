@@ -74,8 +74,10 @@ left join lateral (
 ) s on true
 left join lateral (
   select count(z.slot_at) > 0 as met,
-         -- a booking with Zoom's verdict and no meeting on file: nothing says which slot, so the verdict stands, as it did before this view
-         case when exists (select 1 from trc.zoom_instances i where i.appointment_id = x.id) then bool_or(z.showed) else x.zoom_attended end as showed
+         -- a booking with Zoom's verdict and no meeting on file: it stands, as it did before this view, unless the booking had another slot it may be about
+         case when exists (select 1 from trc.zoom_instances i where i.appointment_id = x.id) then bool_or(z.showed)
+              when not exists (select 1 from trc.sales_calls o where o.appointment_id = x.id and o.slot_at not between x.start_at - interval '30 minutes' and x.start_at + interval '30 minutes')
+              then x.zoom_attended end as showed
   from zoom z
   where z.appointment_id = x.id and z.slot_at between x.start_at - interval '30 minutes' and x.start_at + interval '30 minutes'
 ) z on true
