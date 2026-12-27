@@ -113,9 +113,9 @@ export async function sessionMetrics(from: Date, to: Date, host: string | null =
              -- a cancelled booking is out of every welcome call number, as in the period cards (funnel-sql.ts): counting its
              -- attendance here showed 5 attended of 4 booked for Nov 19
              count(distinct email_key) filter (where attended and not cancelled)::int as attended,
-             count(distinct email_key) filter (
-               where attended is null and start_at < now() and not cancelled
-             )::int as unknown
+             -- people none of whose calls has a result: not someone who showed and then rebooked (funnel.ts peopleWithNoResult)
+             (count(distinct email_key) filter (where start_at < now() and not cancelled)
+               - count(distinct email_key) filter (where attended is not null and not cancelled))::int as unknown
       from trc.welcome_calls where session_at is not null and (${host}::text is null or host_user_id = ${host})
       group by session_at
     ),

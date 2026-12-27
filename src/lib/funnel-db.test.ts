@@ -26,7 +26,7 @@ async function before(sql: postgres.TransactionSql, from: Date, to: Date, host: 
     select
       (select count(distinct email_key)::int from onb) as onb_booked,
       (select count(distinct email_key) filter (where attended)::int from onb) as onb_attended,
-      (select count(distinct email_key) filter (where attended is null)::int from onb) as onb_unknown,
+      (select count(distinct email_key) - count(distinct email_key) filter (where attended is not null) from onb)::int as onb_unknown,   -- nobody with a result on another call
       (select count(distinct email_key)::int from ht) as ht_buyers,
       (select count(distinct ht.email_key)::int from ht where exists (
          select 1 from trc.welcome_calls o

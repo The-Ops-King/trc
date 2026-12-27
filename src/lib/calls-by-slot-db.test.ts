@@ -106,6 +106,8 @@ test("a moved booking's call counts on the slot it happened on, never on the new
     ]);
     const f = funnelFromRows(await funnelRows(sql, ...win, null));
     assert.equal(f.onb_attended, 21);                                  // again, ahead, alone, both, blank, host, hours, late, lone, near, nmoved, nudged, plain, pushed, redo, reopen, stamped, twice, verdict, won, zmoved: once each
+    // someone who showed and then rebooked has a result: the show rate can't divide by fewer people than showed
+    assert.deepEqual([f.onb_booked, f.onb_unknown], [f.onb_attended + 3, 1]);   // never showed: missed, empty, and ns, who has no result
     const future = await funnelRows(sql, new Date(now), win[1], null);
     assert.equal(attendedPeople(future.calls).length, 0);              // nobody has attended a call that hasn't come
   } finally { await store.close(); }
