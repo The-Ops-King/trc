@@ -28,6 +28,8 @@ const STATUS_LABEL: Record<string, string> = {
 };
 const FLAG_LABEL: Record<Flag, string> = {
   moved_after_call: "Marked rescheduled, but the call happened on this slot (recording, length or objection on it)",
+  result_too_early: "Filed as showed or no-show, but the call hasn't happened yet: not counted (nor any cash on it) until its time comes. Fix the outcome in GHL",
+  recording_elsewhere: "Filed as showed with an earlier call's recording: nothing says this call happened, so it counts as not filed. Check it in GHL",
   outcome_not_filed: "No outcome filed, but the record says the call happened (disposition, recording or objection)",
   not_filed: "Past call with nothing filed",
   showed_no_disposition: "Showed, no disposition",

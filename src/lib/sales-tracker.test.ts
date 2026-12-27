@@ -147,7 +147,7 @@ test("sales tracker: bookings with no Sales Call count only with the toggle; a c
 
 test("sales tracker: Nick and Tiffany are both on the tracker; the toggle narrows it to one", () => {
   const base = rows.find((r: { closer: string | null; slot_at: Date | null }) => r.closer === "nick" && r.slot_at)!;
-  const tiff = { ...base, id: "t1", appointment_id: "t1", contact_id: "tc1", closer: "tiffany", outcome: "showed", disposition: "closed_won",
+  const tiff = { ...base, id: "t1", appointment_id: "t1", contact_id: "tc1", closer: "tiffany", slot_at: new Date("2026-11-18T19:00:00Z"), outcome: "showed", disposition: "closed_won",
     cash_collected: 9997, contract_value: 9997, payment_terms: "Shop Pay, paid in full" };
   const both = classify([...rows, tiff], appts, none, { now: NOW, closers: ["nick", "tiffany"], calendars: CAL, basis: "evidence", shows: "salescall" });
   const nick = classify([...rows, tiff], appts, none, { now: NOW, closers: ["nick"], calendars: CAL, basis: "evidence", shows: "salescall" });
@@ -309,4 +309,26 @@ test("sales tracker: a 3-day event call is one whose person bought a ticket befo
   ]);
   markEventCalls(calls, () => booked, tickets, 45);
   assert.deepEqual(Object.fromEntries(calls.map((c) => [c.id, c.event])), { oj: true, leap: false, late: false, old: false });
+});
+
+test("sales tracker: a result filed on a call that hasn't happened yet is not a show, a no-show or cash", () => {
+  const base = rows.find((r: { closer: string | null; slot_at: Date | null }) => r.closer === "nick" && r.slot_at)!;
+  const blank = { ...base, contact_id: "moved", appointment_id: "ap", closer: "daniel", outcome: null, disposition: null, objection: null, duration_min: null, recording_url: null, cash_collected: null };
+  // the booking moved from Dec 21 to Dec 29, and the new record was filed showed with the old call's recording
+  const list = [
+    { ...blank, id: "old", slot_at: new Date("2026-12-22T00:00:00Z"), outcome: "scheduled", recording_url: "https://rec/1", duration_min: 73 },
+    { ...blank, id: "new", slot_at: new Date("2026-12-30T01:00:00Z"), outcome: "showed", disposition: "follow_up", recording_url: "https://rec/1", duration_min: 73, cash_collected: 500 },
+    { ...blank, id: "ns", contact_id: "other", slot_at: new Date("2026-12-30T02:00:00Z"), outcome: "no_show" },
+  ];
+  const run = (now: string, zoomSeen: Array<{ appointment_id: string; start_at: Date; prospect: boolean }> = []) => classify(list, appts, none,
+    { now: new Date(now), closers: ["daniel"], calendars: CAL, basis: "evidence", shows: "salescall", zoomSeen });
+  const before = run("2026-12-27T17:00:00Z");
+  assert.deepEqual(before.map((c) => [c.id, c.status]), [["old", "showed"], ["new", "upcoming"], ["ns", "upcoming"]]);
+  assert.ok(before.slice(1).every((c) => c.flags.includes("result_too_early")));
+  const n = numbers(before, new Date("2026-12-01T00:00:00Z"), new Date("2027-01-01T00:00:00Z"));
+  assert.deepEqual([n.onCalendar, n.showed, n.noShow, n.cashSalesCall], [1, 1, 0, 0]);
+  // once Dec 29 has passed, the old recording still doesn't prove it; Zoom seeing the prospect does
+  assert.deepEqual(run("2026-12-31T00:00:00Z").map((c) => [c.id, c.status]), [["old", "showed"], ["new", "not_filed"], ["ns", "no_show"]]);
+  assert.ok(run("2026-12-31T00:00:00Z")[1]!.flags.includes("recording_elsewhere"));
+  assert.equal(run("2026-12-31T00:00:00Z", [{ appointment_id: "ap", start_at: new Date("2026-12-30T01:02:00Z"), prospect: true }])[1]!.status, "showed");
 });

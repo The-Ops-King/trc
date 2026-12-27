@@ -1,6 +1,7 @@
 import "server-only";
 import { db } from "./db";
 import { laDay } from "./metrics";
+import { sameBuyer } from "./funnel-sql.ts";
 import { DEFAULT_TARGETS, TARGET_NAMES, type Targets } from "./targets";
 import { PITCH_MINUTE } from "./config";
 import { buildPeople, type ApptRecord, type FunnelPerson, type RegRecord } from "./partials.ts";
@@ -140,16 +141,10 @@ export async function highTicketBuyers(from: Date, to: Date, host: string | null
   const sql = db();
   return sql<BuyerRow[]>`
     select pa.email_key as email,
-           -- the contact the engine linked their Whop payment to (a Whop email can differ from the GHL contact's), else their registration
-           coalesce((select gp.contact_id from trc.paid_payments p join trc.ghl_payments gp on gp.transaction_id = p.id
-                      where p.email_key = pa.email_key and p.source = 'whop' and gp.contact_id is not null order by p.paid_at desc limit 1),
-                    (select contact_id from trc.registrations r where lower(r.email) = pa.email_key and contact_id is not null order by created_at desc limit 1),
-                    -- a Shop Pay buyer who never registered: the contact on their Sales Call
-                    (select sc.contact_id from trc.paid_payments p join trc.ghl_payments sc on p.id = 'ghl_payment:' || sc.id
-                      where p.email_key = pa.email_key and p.source <> 'whop' and sc.contact_id is not null limit 1)) as contact_id,
+           pa.contact_id,
            pa.product_group, pa.first_paid_at, pa.cash_usd as cash, pa.payment_type, pa.session_at,
-           (select bool_or(o.attended) from trc.onboarding_attribution o
-             where o.email_key = pa.email_key and o.start_at <= pa.first_paid_at and coalesce(o.appointment_status, '') <> 'cancelled'
+           (select bool_or(o.attended) from trc.welcome_calls o
+             where ${sameBuyer(sql, "o", "pa")} and o.start_at <= pa.first_paid_at and not o.cancelled
                and (${host}::text is null or o.host_user_id = ${host})) as onboarding_attended,
            exists (select 1 from trc.paid_payments p where p.email_key = pa.email_key and p.product_group = pa.product_group and p.source = 'shop_pay') as shop_pay,
            exists (select 1 from trc.paid_payments p where p.email_key = pa.email_key and p.product_group = pa.product_group and p.source = 'stripe') as stripe
@@ -159,7 +154,7 @@ export async function highTicketBuyers(from: Date, to: Date, host: string | null
 }
 
 export type LtvCac = {
-  ltv: number | null;         // average Whop high-ticket cash per high-ticket buyer, every buyer so far
+  ltv: number | null;         // average high-ticket cash (Whop, Shop Pay, Stripe) per high-ticket buyer, every buyer so far
   ltv_buyers: number;
   new_buyers: number;         // people whose first high-ticket payment is in the period
   ad_spend: number;
@@ -168,7 +163,7 @@ export type LtvCac = {
 };
 
 /**
- * LTV : CAC from what is connected today (Whop and ad spend): LTV is the cash a high-ticket buyer has paid on Whop so far, on
+ * LTV : CAC from what is connected today: LTV is the cash a high-ticket buyer has paid so far (Whop, Shop Pay and Stripe), on
  * average; CAC is the period's ad spend per new high-ticket buyer. Churn (Kajabi) is not in it yet.
  */
 export async function ltvCac(from: Date, to: Date, adSpend: number): Promise<LtvCac> {

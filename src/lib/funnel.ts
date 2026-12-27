@@ -3,7 +3,7 @@
 // so a popup always adds up to its card: one set of rows (funnel-sql.ts), counted here, listed on the page. Pure functions only,
 // so the tests can run them without a database.
 
-/** A Leap Welcome call (or reschedule) in the window, not cancelled, of the toggled host's (trc.onboarding_attribution). */
+/** A Leap Welcome call (or reschedule) in the window, not cancelled, of the toggled host's (trc.welcome_calls). */
 export type WelcomeCall = {
   id: string;
   email_key: string | null;      // null: no email on the booking or its contact; such a call is counted nowhere (count distinct skips it)

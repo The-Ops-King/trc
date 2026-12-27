@@ -11,12 +11,12 @@ import { openStore } from "./store.ts";
 type Conn = Parameters<typeof funnelRows>[0];
 const NICK = "H8UbUee6hajfvonGAHOS", TIFF = "mnOeNUNPmTiuwZSH890N";
 
-/** periodFunnel as it was before the popups (src/lib/metrics.ts at 2e1421f). */
+/** The cards counted straight in SQL, separately from the rows the popups list (src/lib/metrics.ts at 2e1421f, on migration 028's views). */
 async function before(sql: postgres.TransactionSql, from: Date, to: Date, host: string | null): Promise<PeriodFunnel> {
   const [row] = await sql<PeriodFunnel[]>`
     with onb as (
-      select * from trc.onboarding_attribution
-      where start_at >= ${from} and start_at < ${to} and coalesce(appointment_status, '') <> 'cancelled'
+      select * from trc.welcome_calls
+      where start_at >= ${from} and start_at < ${to} and not cancelled
         and (${host}::text is null or host_user_id = ${host})
     ),
     ht as (
@@ -29,8 +29,8 @@ async function before(sql: postgres.TransactionSql, from: Date, to: Date, host: 
       (select count(distinct email_key) filter (where attended is null)::int from onb) as onb_unknown,
       (select count(distinct email_key)::int from ht) as ht_buyers,
       (select count(distinct ht.email_key)::int from ht where exists (
-         select 1 from trc.onboarding_attribution o
-         where o.email_key = ht.email_key and o.start_at <= ht.first_paid_at and o.attended
+         select 1 from trc.welcome_calls o
+         where (o.email_key = ht.email_key or o.contact_id = ht.contact_id) and o.start_at <= ht.first_paid_at and o.attended and not o.cancelled
            and (${host}::text is null or o.host_user_id = ${host})
        )) as ht_after_onb_attended,
       (select coalesce(sum(net_usd), 0) from trc.paid_payments
@@ -82,6 +82,10 @@ async function seed(tx: postgres.TransactionSql) {
     ('sc1', 'a9', 'a9', 'c_fay', '2026-11-14T17:00Z', 'tiffany', 'closed_won', null, 3000, 6000, 'Shop Pay'),
     ('sc2', 'a4', 'a4', 'c_cy', '2026-11-07T17:00Z', 'tiffany', 'closed_won', 'ignite', 5000, 5000, 'Whop'),
     ('sc3', 'a7', 'a7', 'c_ed', '2026-11-09T18:00Z', 'tiffany', 'deposit', 'ignite', 1000, 5000, 'shop pay installments')`;
+  // the Shop Pay money itself comes from GHL's Payment records (migration 025)
+  await tx`insert into trc.ghl_payments (id, processor, type, status, amount, occurred_at, contact_id) values
+    ('sc1', 'shopify', 'deposit', 'succeeded', 3000, '2026-11-14T18:00Z', 'c_fay'),
+    ('sc3', 'shopify', 'deposit', 'succeeded', 1000, '2026-11-09T19:00Z', 'c_ed')`;
 }
 
 const WINDOWS: Array<[string, string]> = [
@@ -121,13 +125,13 @@ test("popup rows count to exactly what the cards counted before, every window an
       assert.equal(bo.calls.length, 2);
       assert.deepEqual(bo.bought, { group: "mastermind", at: d("2026-11-13T00:00Z"), cash: 3500 });
       const buyers = buyersFromCalls(all.purchases);
-      assert.deepEqual(buyers.map((b) => b.name).sort(), ["Ann Able", "Bo Baker", "Fay Ford", "Gus Gray"]);   // Gus: call in October
+      assert.deepEqual(buyers.map((b) => b.name).sort(), ["Ann Able", "Bo Baker", "Ed Eves", "Fay Ford", "Gus Gray"]);   // Gus: call in October; Ed: no email, matched by contact
       assert.equal(buyers.find((b) => b.name === "Bo Baker")!.purchases.length, 2);
-      const fay = all.payments.find((p) => p.id === "sales_call:sc1")!;
+      const fay = all.payments.find((p) => p.id === "ghl_payment:sc1")!;
       assert.equal(fay.closer, "tiffany");
       assert.equal(fay.payment_type, "payment_plan");
       assert.equal(fay.name, "Fay Ford");
-      const ed = all.payments.find((p) => p.id === "sales_call:sc3")!;
+      const ed = all.payments.find((p) => p.id === "ghl_payment:sc3")!;
       assert.equal(ed.name, "Ed Eves");
       assert.equal(ed.payment_type, "third_party_financing");
       assert.equal(all.payments.find((p) => p.id === "w1")!.closer, NICK);

@@ -131,6 +131,8 @@ export type ShowSource = "salescall" | "zoom";
 export type Status = "showed" | "no_show" | "cancelled" | "not_filed" | "moved" | "upcoming";
 export type Flag =
   | "moved_after_call"        // marked rescheduled, but the call happened on this slot
+  | "result_too_early"        // filed as showed or no-show, but the slot is still in the future
+  | "recording_elsewhere"     // filed as showed on the recording of an earlier call, so nothing says this slot happened
   | "outcome_not_filed"       // no outcome, but a disposition / recording says the call happened
   | "not_filed"               // past call, nothing filed
   | "showed_no_disposition"   // showed, no disposition
@@ -222,16 +224,30 @@ export function classify(
     return near.length ? near.some((z) => z.prospect) : null;
   };
   const mine = rows.filter((r) => r.closer && o.closers.includes(r.closer) && r.slot_at);
+  // When a booking is moved, its new Sales Call can be filed with the old call's recording and result. The recording belongs to the first
+  // slot it is on, and a record holding another slot's recording says nothing about its own.
+  const firstSlotOf = new Map<string, number>();
+  const recKey = (r: SalesCallRow) => (r.recording_url ? `${r.appointment_id}|${r.recording_url}` : null);
+  for (const r of rows) { const k = recKey(r); if (k && r.slot_at) firstSlotOf.set(k, Math.min(firstSlotOf.get(k) ?? Infinity, r.slot_at.getTime())); }
   const out: Call[] = mine.map((r) => {
     const flags: Flag[] = [];
     const past = r.slot_at!.getTime() <= o.now.getTime();
     // Zoom, per slot: the meeting that started within an hour of this slot's time, never another slot's (a moved booking keeps its link)
     const zoom = past ? zoomOf(r) : null;
-    const ev = hasEvidence(r) || zoom === true;
+    const k = recKey(r), carried = k !== null && firstSlotOf.get(k)! < r.slot_at!.getTime();
+    const ev = past && ((!carried && hasEvidence(r)) || zoom === true);
     let status: Status;
     switch (r.outcome) {
-      case "showed": status = "showed"; break;
-      case "no_show": status = "no_show"; break;
+      // a call that hasn't come yet can't have been attended or missed, whatever is filed on it
+      case "showed":
+        if (!past) { status = "upcoming"; flags.push("result_too_early"); }
+        else if (carried && !ev && o.basis === "evidence") { status = "not_filed"; flags.push("recording_elsewhere"); }
+        else status = "showed";
+        break;
+      case "no_show":
+        if (!past) { status = "upcoming"; flags.push("result_too_early"); }
+        else status = "no_show";
+        break;
       case "cancelled": status = "cancelled"; break;
       case "rescheduled":
         if (ev && o.basis === "evidence") { status = "showed"; flags.push("moved_after_call"); }
@@ -247,7 +263,7 @@ export function classify(
     const filedShow = r.outcome === "showed", filedOther = r.outcome === "no_show" || r.outcome === "rescheduled";
     if (zoom !== null && ((filedShow && !zoom) || (filedOther && zoom))) flags.push("zoom_disagrees");
     if (o.shows === "zoom" && zoom !== null && (status === "showed" || status === "no_show" || status === "not_filed" || status === "moved")) {
-      if (status === "not_filed") flags.splice(flags.indexOf("not_filed"), 1);
+      if (status === "not_filed" && flags.includes("not_filed")) flags.splice(flags.indexOf("not_filed"), 1);
       if (status === "moved" && zoom && !flags.includes("moved_after_call")) flags.push("moved_after_call");
       status = zoom ? "showed" : status === "moved" ? "moved" : "no_show";
     }
