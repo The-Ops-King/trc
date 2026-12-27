@@ -96,7 +96,12 @@ cross join lateral (
       select 1 from trc.welcome_status_writes w where w.appointment_id = x.id and w.status = 'showed' and w.evidence = 'sales_call'
     )) then 'ghl'
     when s.filed_held or s.no_show then 'sales_call'
-    when z.showed is not null then 'zoom'
+    -- nobody came to this slot's meeting, but the prospect was in another of the booking's meetings within 3 hours: which slot that was for
+    -- isn't certain, so it is left for a person
+    when z.showed or (not z.showed and not exists (
+      select 1 from trc.zoom_instances i join trc.zoom_attendees za on za.instance_uuid = i.uuid and za.minutes >= 5
+      where i.appointment_id = x.id and i.start_at between x.start_at - interval '3 hours' and x.start_at + interval '3 hours'
+    )) then 'zoom'
     when s.rescheduled then null
     -- 017's rule, for this slot: a past Zoom call nobody opened a meeting for, once Zoom has reported since. Not when its Sales Call says
     -- they showed, though that may be an earlier call's result: the two disagree, so a person decides

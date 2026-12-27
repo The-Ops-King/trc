@@ -42,10 +42,11 @@ test("a moved booking's call counts on the slot it happened on, never on the new
       appt("both", ago(1)),                                    // held on both dates, Zoom saw them both times, the first recording is on both
       appt("verdict", ago(1), { zoom_attended: true, meeting_url: "https://zoom.us/j/8" }),         // Zoom's verdict with no meeting on file, and moved: whose slot it is about is unknown
       appt("pushed", new Date(+ago(2) + 45 * 60_000), { meeting_url: "https://zoom.us/j/7" }),   // moved 45 minutes later beforehand; the room opened in between
+      appt("reopen", new Date(+ago(2) + 45 * 60_000)),         // as "pushed", the old record never closed, and the host reopened the room alone after
       appt("near", new Date(+ago(3) + 20 * 60_000)),           // nudged 20 minutes: the same call
     ].map((a) => (a.id === "again" ? { ...a, zoom_attended: true } : a)))}`;
-    await sql`insert into trc.zoom_instances (uuid, zoom_id, zoom_type, kind, start_at, appointment_id) values ('z1', '1', 'meeting', 'onboarding', ${ago(6)}, 'again'), ('z2', '2', 'meeting', 'onboarding', ${ago(1)}, 'twice'), ('z3', '3', 'meeting', 'onboarding', ${ago(4)}, 'hours'), ('z4', '4', 'meeting', 'onboarding', ${ago(1)}, 'alone'), ('z5', '5', 'meeting', 'onboarding', ${ago(6)}, 'empty'), ('z6', '6', 'meeting', 'onboarding', ${ago(6)}, 'both'), ('z7', '7', 'meeting', 'onboarding', ${ago(1)}, 'both'), ('z8', '8', 'meeting', 'onboarding', ${new Date(+ago(2) + 20 * 60_000)}, 'pushed')`;
-    await sql`insert into trc.zoom_attendees (instance_uuid, person_key, minutes) values ('z1', 'p', 40), ('z2', 'p', 40), ('z3', 'p', 40), ('z6', 'p', 40), ('z7', 'p', 30), ('z8', 'p', 40)`;
+    await sql`insert into trc.zoom_instances (uuid, zoom_id, zoom_type, kind, start_at, appointment_id) values ('z1', '1', 'meeting', 'onboarding', ${ago(6)}, 'again'), ('z2', '2', 'meeting', 'onboarding', ${ago(1)}, 'twice'), ('z3', '3', 'meeting', 'onboarding', ${ago(4)}, 'hours'), ('z4', '4', 'meeting', 'onboarding', ${ago(1)}, 'alone'), ('z5', '5', 'meeting', 'onboarding', ${ago(6)}, 'empty'), ('z6', '6', 'meeting', 'onboarding', ${ago(6)}, 'both'), ('z7', '7', 'meeting', 'onboarding', ${ago(1)}, 'both'), ('z8', '8', 'meeting', 'onboarding', ${new Date(+ago(2) + 20 * 60_000)}, 'pushed'), ('z9', '9', 'meeting', 'onboarding', ${new Date(+ago(2) + 20 * 60_000)}, 'reopen'), ('z10', '9', 'meeting', 'onboarding', ${new Date(+ago(2) + 70 * 60_000)}, 'reopen')`;
+    await sql`insert into trc.zoom_attendees (instance_uuid, person_key, minutes) values ('z1', 'p', 40), ('z2', 'p', 40), ('z3', 'p', 40), ('z6', 'p', 40), ('z7', 'p', 30), ('z8', 'p', 40), ('z9', 'p', 40)`;
     await sql`insert into trc.zoom_events (event, zoom_type, zoom_id, instance_uuid, participant_key, at, received_at) values ('meeting.participant_joined', 'meeting', '0', 'other', 'p', ${ago(0)}, ${ago(0)})`;
     await sql`insert into trc.sales_calls ${sql([
       sc("s1", "ahead", ago(6), "scheduled", rec(1)), sc("s2", "ahead", ago(-5), "showed", { ...rec(1), disposition: "follow_up" }),
@@ -68,6 +69,7 @@ test("a moved booking's call counts on the slot it happened on, never on the new
       sc("b1", "both", ago(6), "showed", rec(10)), sc("b2", "both", ago(1), "showed", rec(10)),
       sc("v1", "verdict", ago(6), "showed"),
       sc("p1", "pushed", ago(2), "rescheduled"), sc("p2", "pushed", new Date(+ago(2) + 45 * 60_000), "scheduled"),
+      sc("o1", "reopen", ago(2), "scheduled"),
       sc("s9", "near", ago(3), "showed"),
     ])}`;
     await sql`insert into trc.welcome_status_writes (appointment_id, status, evidence) values ('stamped', 'showed', 'sales_call')`;
@@ -95,6 +97,7 @@ test("a moved booking's call counts on the slot it happened on, never on the new
       ["plain", -3, true, true, false],
       ["pushed", -2, true, true, false],
       ["redo", -2, true, true, false],
+      ["reopen", -2, true, false, false], ["reopen", -2, null, true, false],
       ["stamped", -6, true, false, false], ["stamped", -1, null, true, false],
       ["twice", -6, true, false, false], ["twice", -1, true, true, false],
       ["verdict", -6, true, false, false], ["verdict", -1, null, true, false],
@@ -102,7 +105,7 @@ test("a moved booking's call counts on the slot it happened on, never on the new
       ["zmoved", -6, true, false, false], ["zmoved", -1, null, true, false],
     ]);
     const f = funnelFromRows(await funnelRows(sql, ...win, null));
-    assert.equal(f.onb_attended, 20);                                  // again, ahead, alone, both, blank, host, hours, late, lone, near, nmoved, nudged, plain, pushed, redo, stamped, twice, verdict, won, zmoved: once each
+    assert.equal(f.onb_attended, 21);                                  // again, ahead, alone, both, blank, host, hours, late, lone, near, nmoved, nudged, plain, pushed, redo, reopen, stamped, twice, verdict, won, zmoved: once each
     const future = await funnelRows(sql, new Date(now), win[1], null);
     assert.equal(attendedPeople(future.calls).length, 0);              // nobody has attended a call that hasn't come
   } finally { await store.close(); }
