@@ -331,4 +331,12 @@ test("sales tracker: a result filed on a call that hasn't happened yet is not a 
   assert.deepEqual(run("2026-12-31T00:00:00Z").map((c) => [c.id, c.status]), [["old", "showed"], ["new", "not_filed"], ["ns", "no_show"]]);
   assert.ok(run("2026-12-31T00:00:00Z")[1]!.flags.includes("recording_elsewhere"));
   assert.equal(run("2026-12-31T00:00:00Z", [{ appointment_id: "ap", start_at: new Date("2026-12-30T01:02:00Z"), prospect: true }])[1]!.status, "showed");
+  // the recording only on the new record: saved before the slot, or touched since, it proves nothing; with no earlier call it does
+  const only = (more: Partial<(typeof list)[number]>, first: Partial<(typeof list)[number]> | null = { recording_url: null, disposition: "follow_up" }) =>
+    classify([...(first ? [{ ...list[0]!, ...first }] : []), { ...list[1]!, ...more }], appts, none, { now: new Date("2026-12-31T00:00:00Z"), closers: ["daniel"], calendars: CAL, basis: "evidence", shows: "salescall" }).at(-1)!;
+  const early = only({ updated_at: new Date("2026-12-22T20:00:00Z") }), late = only({ updated_at: new Date("2026-12-30T20:00:00Z") });
+  assert.deepEqual([early.status, early.flags.includes("result_too_early")], ["not_filed", true]);
+  assert.deepEqual([late.status, late.flags.includes("recording_elsewhere")], ["not_filed", true]);
+  assert.equal(only({}, null).status, "showed");
+  assert.equal(only({}, { outcome: "cancelled" }).status, "showed");
 });

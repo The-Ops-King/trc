@@ -16,7 +16,7 @@ test("a moved booking's call counts on the slot it happened on, never on the new
   const { sql } = store;
   try {
     const appt = (id: string, start: Date, more = {}) => ({ id, calendar_id: "c", kind: "onboarding", contact_id: `k_${id}`, email: `${id}@x.com`, start_at: start, appointment_status: "confirmed", zoom_attended: null as boolean | null, ...more });
-    const sc = (id: string, a: string, slot: Date, outcome: string | null, more = {}) => ({ id, external_id: id, appointment_id: a, contact_id: `k_${a}`, slot_at: slot, outcome, disposition: null as string | null, recording_url: null as string | null, duration_min: null as number | null, ...more });
+    const sc = (id: string, a: string, slot: Date, outcome: string | null, more = {}) => ({ id, external_id: id, appointment_id: a, contact_id: `k_${a}`, slot_at: slot, outcome, disposition: null as string | null, recording_url: null as string | null, duration_min: null as number | null, updated_at: null as Date | null, ...more });
     const rec = (n: number) => ({ recording_url: `https://rec/${n}`, duration_min: 45 });
     await sql`insert into trc.appointments ${sql([
       appt("ahead", ago(-5)),                                  // held 6 days ago, rebooked for 5 days from now, new record filed showed too
@@ -28,9 +28,18 @@ test("a moved booking's call counts on the slot it happened on, never on the new
       appt("stamped", ago(1), { appointment_status: "showed" }),   // held 6 days ago, moved, and this dashboard marked the new date showed
       appt("host", ago(1), { appointment_status: "showed" }),      // a person marked it: that stands
       appt("blank", ago(3)),                                   // no outcome filed, but there is a recording
+      appt("lone", ago(1)),                                    // held 6 days ago; the recording was filed only on the new date, before it came
+      appt("late", ago(1)),                                    // the same, and the new record was touched again after its slot
+      appt("twice", ago(1)),                                   // held on both dates: Zoom saw a meeting on the second
+      appt("ns", ago(1)),                                      // a no-show filed before the slot
+      appt("zmoved", ago(1), { appointment_status: "showed" }),   // this dashboard marked it from Zoom, then it was moved
+      appt("nmoved", ago(1), { appointment_status: "noshow" }),   // this dashboard marked a no-show, then it was moved, held and closed
+      appt("hours", new Date(+ago(4) + 2 * HOUR), { zoom_attended: true }),   // held, then moved to two hours later
+      appt("nudged", ago(1)),                                  // two records 20 minutes apart for one call, then moved
+      appt("redo", ago(2)),                                    // the recording is on a cancelled slot too; the call was held and closed
       appt("near", new Date(+ago(3) + 20 * 60_000)),           // nudged 20 minutes: the same call
     ].map((a) => (a.id === "again" ? { ...a, zoom_attended: true } : a)))}`;
-    await sql`insert into trc.zoom_instances (uuid, zoom_id, zoom_type, kind, start_at, appointment_id) values ('z1', '1', 'meeting', 'onboarding', ${ago(6)}, 'again')`;
+    await sql`insert into trc.zoom_instances (uuid, zoom_id, zoom_type, kind, start_at, appointment_id) values ('z1', '1', 'meeting', 'onboarding', ${ago(6)}, 'again'), ('z2', '2', 'meeting', 'onboarding', ${ago(1)}, 'twice'), ('z3', '3', 'meeting', 'onboarding', ${ago(4)}, 'hours')`;
     await sql`insert into trc.sales_calls ${sql([
       sc("s1", "ahead", ago(6), "scheduled", rec(1)), sc("s2", "ahead", ago(-5), "showed", { ...rec(1), disposition: "follow_up" }),
       sc("s3", "again", ago(6), "rescheduled", { ...rec(2), disposition: "follow_up" }), sc("s4", "again", ago(1), "showed", { ...rec(2), disposition: "follow_up" }),
@@ -39,9 +48,18 @@ test("a moved booking's call counts on the slot it happened on, never on the new
       sc("s8", "won", ago(4), "showed", { disposition: "closed_won" }),
       sc("s10", "stamped", ago(6), "showed"), sc("s11", "stamped", ago(1), "rescheduled"),
       sc("s12", "blank", ago(3), null, rec(4)),
+      sc("l1", "lone", ago(6), "scheduled", { disposition: "follow_up" }), sc("l2", "lone", ago(1), "showed", { ...rec(5), updated_at: ago(5) }),
+      sc("m1", "late", ago(6), "showed", { updated_at: ago(5) }), sc("m2", "late", ago(1), "showed", { ...rec(6), updated_at: ago(0) }),
+      sc("t1", "twice", ago(6), "showed", { updated_at: ago(5) }), sc("t2", "twice", ago(1), "showed", { ...rec(7), updated_at: ago(0) }),
+      sc("n1", "ns", ago(1), "no_show", { updated_at: ago(5) }),
+      sc("zm", "zmoved", ago(6), "showed"), sc("nm", "nmoved", ago(1), "showed", { disposition: "closed_won" }),
+      sc("h1", "hours", ago(4), "showed"), sc("h2", "hours", new Date(+ago(4) + 2 * HOUR), "scheduled"),
+      sc("u1", "nudged", ago(6), "showed"), sc("u2", "nudged", new Date(+ago(6) + 20 * 60_000), "showed"),
+      sc("r1", "redo", ago(5), "cancelled", rec(8)), sc("r2", "redo", ago(2), "showed", { ...rec(8), disposition: "closed_won" }),
       sc("s9", "near", ago(3), "showed"),
     ])}`;
     await sql`insert into trc.welcome_status_writes (appointment_id, status, evidence) values ('stamped', 'showed', 'sales_call')`;
+    await sql`insert into trc.welcome_status_writes (appointment_id, status, evidence, written_at) values ('zmoved', 'showed', 'zoom', ${ago(5)}), ('nmoved', 'noshow', 'zoom', ${ago(5)})`;
     const got = await sql<Array<{ appointment_id: string; start_at: Date; attended: boolean | null; current_slot: boolean; cancelled: boolean }>>`
       select appointment_id, start_at, attended, current_slot, cancelled from trc.welcome_calls order by appointment_id, start_at`;
     const days = (d: Date) => Math.round((+d - now) / DAY);
@@ -50,15 +68,24 @@ test("a moved booking's call counts on the slot it happened on, never on the new
       ["ahead", -6, true, false, false], ["ahead", 5, null, true, false],
       ["blank", -3, true, true, false],
       ["host", -1, true, true, false],
+      ["hours", -4, true, false, false], ["hours", -4, null, true, false],
+      ["late", -6, true, false, false], ["late", -1, null, true, false],
+      ["lone", -6, true, false, false], ["lone", -1, null, true, false],
       ["missed", -2, false, true, false],
       ["near", -3, true, true, false],
+      ["nmoved", -1, true, true, false],
+      ["ns", -1, null, true, false],
+      ["nudged", -6, true, false, false], ["nudged", -1, null, true, false],
       ["off", -4, null, true, true],
       ["plain", -3, true, true, false],
+      ["redo", -2, true, true, false],
       ["stamped", -6, true, false, false], ["stamped", -1, null, true, false],
+      ["twice", -6, true, false, false], ["twice", -1, true, true, false],
       ["won", -4, true, true, false],
+      ["zmoved", -6, true, false, false], ["zmoved", -1, null, true, false],
     ]);
     const f = funnelFromRows(await funnelRows(sql, ...win, null));
-    assert.equal(f.onb_attended, 8);                                   // again, ahead, blank, host, near, plain, stamped, won: once each
+    assert.equal(f.onb_attended, 16);                                  // again, ahead, blank, host, hours, late, lone, near, nmoved, nudged, plain, redo, stamped, twice, won, zmoved: once each
     const future = await funnelRows(sql, new Date(now), win[1], null);
     assert.equal(attendedPeople(future.calls).length, 0);              // nobody has attended a call that hasn't come
   } finally { await store.close(); }
@@ -97,5 +124,29 @@ test("a buyer is matched to their call by GHL contact, and two checkout emails a
     assert.deepEqual(buyersFromCalls(buys).map((b) => b.name).sort(), ["Lee Moss", "Rae Sun"]);
     const f = funnelFromRows(await funnelRows(sql, ...win, null));
     assert.deepEqual([f.ht_buyers, f.ht_after_onb_attended, f.ht_cash], [2, 2, 14000]);
+  } finally { await store.close(); }
+});
+
+test("deposits, sessions and payments with no email", async () => {
+  const store = await openStore(null);
+  const { sql } = store;
+  try {
+    await sql`insert into trc.registrations (submission_id, form_id, email, contact_id, session_at, created_at) values ('r1', 'f', 'kim@one.com', 'k1', ${ago(9)}, ${ago(10)}), ('r2', 'f', 'kim@two.com', 'k9', ${ago(2)}, ${ago(3)})`;
+    await sql`insert into trc.sales_calls (id, external_id, appointment_id, contact_id, slot_at, outcome, disposition) values ('s2', 'a2', 'a2', 'k2', ${ago(5)}, 'showed', 'deposit')`;
+    await sql`insert into trc.whop_payments (id, status, email, product_id, product_title, method, billing_reason, created_at, paid_at, total_usd) values
+      ('w1', 'paid', 'kim@two.com', 'p_leap', 'LEAP', 'card', null, ${ago(8)}, ${ago(8)}, 97), ('w2', 'paid', 'kim@one.com', 'p_ign', 'Ignite Academy', 'card', null, ${ago(4)}, ${ago(4)}, 9000),
+      ('w3', 'paid', 'sol@x.com', 'p_dep', '$500 Deposit', 'card', 'one_time', ${ago(4)}, ${ago(4)}, 500),
+      ('w4', 'paid', null, 'p_ign', 'Ignite Academy', 'card', null, ${ago(4)}, ${ago(4)}, 5000), ('w5', 'paid', null, 'p_ign', 'Ignite Academy', 'card', null, ${ago(4)}, ${ago(4)}, 6000)`;
+    await sql`insert into trc.ghl_payments (id, transaction_id, processor, type, status, amount, occurred_at, contact_id) values
+      ('g1', 'w1', 'whop', 'paid_in_full', 'succeeded', 97, ${ago(8)}, 'k1'), ('g2', 'w2', 'whop', 'paid_in_full', 'succeeded', 9000, ${ago(4)}, 'k1'),
+      ('g3', 'w3', 'whop', 'deposit', 'succeeded', 500, ${ago(4)}, 'k2'), ('g4', 'w4', 'whop', 'paid_in_full', 'succeeded', 5000, ${ago(4)}, 'k4')`;
+    const buys = await sql<Array<{ cash_usd: number; payment_type: string; session_at: Date | null }>>`
+      select cash_usd, payment_type, session_at from trc.purchase_attribution where contact_id in ('k1', 'k2') and trc.is_high_ticket(product_group) order by cash_usd desc`;
+    assert.deepEqual(buys.map((b) => [Number(b.cash_usd), b.payment_type, b.session_at && +b.session_at]), [
+      [9000, "pif", +ago(9)],           // the webinar before the sale, though registered with their other email
+      [500, "payment_plan", null],      // a deposit alone is never paid in full, whatever Whop calls it
+    ]);
+    const pay = await sql<Array<{ id: string; contact_id: string | null }>>`select id, contact_id from trc.paid_payments where id in ('w4', 'w5') order by id`;
+    assert.deepEqual(pay.map((p) => [p.id, p.contact_id]), [["w4", "k4"], ["w5", null]]);   // no email says nothing about whose it is
   } finally { await store.close(); }
 });
