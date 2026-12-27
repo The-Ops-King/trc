@@ -64,7 +64,7 @@ export default function App() {
     setBusy(true); setError('');
     try {
       const r = await fetch('/api/v2', { credentials: 'same-origin' });
-      if (r.status === 401) { window.location.assign('/login'); return; }
+      if (r.status === 401) { window.location.assign('/login?next=' + encodeURIComponent('/v2' + window.location.search)); return; }
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || `The server answered ${r.status}.`);
       setData({ ...hydrate(j, CONTACT_LINK), loadedAt: Date.now() }); setPhase('ready');
