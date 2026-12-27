@@ -225,11 +225,15 @@ export function buildModel(raw: Raw, o: { now: Date; readAt: string | null; even
     };
     calls.push(c);
     const zoom = at <= now ? sawProspect(r) : null;
-    const proof = zoom ? "Zoom shows the prospect there" : r.recording_url ? "there's a recording" : (r.duration_min ?? 0) > 0 ? "it has a call length" : r.disposition ? `its result says "${r.disposition.replace(/_/g, " ")}"` : null;
+    // GHL's calendar keeps one mark per booking, so it only speaks for the time the booking is on now
+    const mark = a && at <= now && Math.abs(+a.start_at - at) <= HOUR / 2 ? OUTCOME[(a.appointment_status ?? "").replace("noshow", "no_show")] : undefined;
+    const proof = zoom ? "Zoom shows the prospect there" : r.recording_url ? "there's a recording" : (r.duration_min ?? 0) > 0 ? "it has a call length" : r.disposition ? `its result says "${r.disposition.replace(/_/g, " ")}"` : mark === "showed" ? "GHL's calendar says they showed" : null;
     if (c.status === "unlogged") flag(c, proof ? `No outcome logged, but ${proof}` : "No outcome logged", "Log the outcome on the Sales Call");
     if (c.status === "rescheduled" && proof) flag(c, `Marked rescheduled, but ${proof}`, "If the call happened, mark it showed");
     if (zoom === false && c.status === "showed") flag(c, "Marked showed, but Zoom saw only the team", "Check the recording, then fix the outcome if nobody came");
     if (zoom === true && c.status === "noshow") flag(c, "Marked no-show, but Zoom shows the prospect there", "Check the recording, then fix the outcome");
+    if (mark && ((mark === "showed" && (c.status === "cancelled" || (c.status === "noshow" && zoom !== true))) || (mark === "noshow" && (c.status === "cancelled" || (c.status === "showed" && zoom !== false)))))
+      flag(c, `Marked ${{ cancelled: "cancelled", noshow: "no-show", showed: "showed" }[c.status as "cancelled"]}, but GHL's calendar says ${mark === "showed" ? "they showed" : "no-show"}`, "Check which is right, then fix the other");
     if (c.closed && c.status !== "showed") flag(c, "Marked closed, but not marked showed", "Fix the outcome or the disposition");
     if (c.status === "showed" && !c.disposition) flag(c, "Showed, but no result logged", "Set the disposition");
     if (movedTo.has(c.id)) flag(c, `Result was filed on the call's new time, ${words(dayOf(slotOf.get(movedTo.get(c.id)!)!))}. Counted here, on the day it happened`, "Move the result to this Sales Call");

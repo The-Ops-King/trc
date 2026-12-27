@@ -67,7 +67,7 @@ Everyone shares one password. A view changes what's shown, not what someone may 
 
 ## Rules used here
 
-- **Showed comes from the GHL Sales Call outcome, and nothing else.** A past call with no outcome is Not logged, even when there's a recording or Zoom saw the prospect. Where Zoom disagrees, the call is listed under What needs checking and the count stays as filed.
+- **Showed comes from the GHL Sales Call outcome, and nothing else.** A past call with no outcome is Not logged, even when there's a recording or Zoom saw the prospect. Where Zoom or GHL's own calendar mark disagrees, the call is listed under What needs checking and the count stays as filed.
 - **A result filed on a time that hasn't come yet** belongs to the call that happened. When a booking is moved, the closer can file the old call's result on the new time, and GHL copies the recording across. The result and recording go back to the earlier call, on its own day, and it's listed. With no earlier call to put it on, it isn't counted.
 - **Only closed won is a close.** One sale filed on several calls is one close, dated by the first. It's a second sale only if a payment landed in between, or more than 30 days passed.
 - **People, not records.** One person is everyone who shares a GHL contact, an email or a phone. A buyer is matched by the contact on the payment first, then by email. A match by email alone is counted and listed.
@@ -83,6 +83,10 @@ Everyone shares one password. A view changes what's shown, not what someone may 
 - Someone's source and campaign are from their first registration, and count for their calls, payments and sale too. In registrant numbers they're from the first registration in the dates picked.
 - When a split adds up to more than its number, someone had records in more than one part. The page says by how many.
 - The Setter report runs `src/lib/setter-core.ts`, the same code as the Setter tab, once for the week and once per person, so its lists add up to its numbers.
+
+## Next to the current pages
+
+Since migration 028 the current pages count a call as attended by GHL's calendar mark first, then the Sales Call, then Zoom. This page goes by the Sales Call alone, so it shows fewer calls as showed until outcomes are logged. Every call where the two differ because of evidence is under What needs checking. A person who showed and then booked again stays in the show rate on both.
 
 ## Not settled
 

@@ -78,6 +78,13 @@ test("a past call with no outcome is not logged, whatever the evidence, and Zoom
   assert.ok(m.flags.some((f) => /^No outcome logged, but Zoom/.test(f.what)) && m.flags.some((f) => /^Marked no-show, but Zoom/.test(f.what)));
 });
 
+test("GHL's calendar mark against the Sales Call is listed and changes nothing, and only speaks for the booking's current time", () => {
+  const off = call({ outcome: "cancelled" }), moved = call({ contact_id: "bob", outcome: "rescheduled" }), old = call({ contact_id: "cat", outcome: "cancelled" });
+  const m = model({ calls: [off, moved, old], appts: [appt(off, { appointment_status: "showed" }), appt(moved, { appointment_status: "showed" }), appt(old, { appointment_status: "showed", start_at: at("2026-12-15") })] });
+  assert.deepEqual([v(m, "showed"), v(m, "cancelled"), v(m, "rescheduled")], [0, 2, 1]);
+  assert.deepEqual(m.flags.filter((f) => /calendar says/.test(f.what)).map((f) => f.what), ["Marked cancelled, but GHL's calendar says they showed", "Marked rescheduled, but GHL's calendar says they showed"]);
+});
+
 test("close rate is people who closed over people who showed; closes per booked call is over every call that was due", () => {
   const m = model({ calls: [call({ day: "2026-12-03", disposition: "follow_up" }), call({ day: "2026-12-08", disposition: "closed_won" }), call({ contact_id: "bob" }), call({ contact_id: "cat", outcome: "no_show" }), call({ contact_id: "cat", day: "2026-12-28", outcome: null })] });
   const x = numbers(m, DEC);
