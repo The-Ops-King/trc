@@ -70,7 +70,64 @@ test("no email or phone leaves in a name", () => {
 test("a close filed early on a call still to come, with nothing before it, is listed", () => {
   const m = model({ calls: [call({ day: "2026-12-28", outcome: "scheduled", disposition: "closed_won", updated_at: at("2026-12-19") })] });
   assert.equal(v(m, "closes"), 0);
-  assert.ok(m.flags.some((f) => /^Marked as happened before its time came/.test(f.what)));
+  assert.equal(notCounted(m).length, 1);
+});
+
+// one booking held on Dec 10 and moved to Dec 30, with whatever each Sales Call says
+const movedTwo = (old: Partial<RawCall>, next: Partial<RawCall>) => {
+  const two = [call({ id: "old", appointment_id: "a", day: "2026-12-10", ...old }), call({ id: "new", appointment_id: "a", day: "2026-12-30", outcome: "scheduled", updated_at: at("2026-12-12"), ...next })];
+  return model({ calls: two, appts: [appt(two[1]!)] });
+};
+const notCounted = (m: Page) => m.flags.filter((f) => /before its time came/.test(f.what) && /Not counted/.test(f.what)).map((f) => f.what);
+
+test("a close filed on the new time, while that call is still scheduled, counts on the call that was held", () => {
+  const m = movedTwo({}, { disposition: "closed_won", cash_collected: 4000, contract_value: 9000 });
+  assert.deepEqual(m.sales.map((s) => [s.day, s.value]), [["2026-12-10", 9000]]);
+  assert.deepEqual([v(m, "showed"), notCounted(m).length], [1, 0]);
+  assert.ok(m.flags.some((f) => /payment is on record/.test(f.what)));
+});
+
+test("a second result is never dropped quietly: the first stays, the other is listed with its money", () => {
+  const differ = movedTwo({ disposition: "follow_up" }, { disposition: "closed_won", cash_collected: 4000, contract_value: 9000 });
+  assert.equal(v(differ, "closes"), 0);
+  assert.match(notCounted(differ)[0]!, /closed won.*\$4,000.*\$9,000/);
+  const clash = movedTwo({ outcome: "no_show" }, { outcome: "showed", disposition: "closed_won", contract_value: 9000 });
+  assert.match(notCounted(clash)[0]!, /showed.*closed won.*\$9,000/);
+  // the same result twice, but only the new time has the money: it's kept
+  assert.equal(movedTwo({ disposition: "closed_won" }, { disposition: "closed_won", contract_value: 9000 }).sales[0]!.value, 9000);
+  assert.match(notCounted(movedTwo({ disposition: "closed_won", contract_value: 5000 }, { disposition: "closed_won", contract_value: 9000 }))[0]!, /\$9,000/);
+  // money with no result, on a call still to come
+  assert.equal(notCounted(model({ calls: [call({ day: "2026-12-30", outcome: "scheduled", cash_collected: 500, updated_at: at("2026-12-12") })] })).length, 1);
+  // copied with the recording, seen after the new time passed
+  const rec = { recording_url: "https://rec.example/1", duration_min: 40, disposition: "closed_won" };
+  const late = model({ calls: [call({ id: "old", appointment_id: "a", ...rec }), call({ id: "new", appointment_id: "a", day: "2026-12-15", outcome: "scheduled", contract_value: 9000, ...rec })] });
+  assert.deepEqual(late.sales.map((s) => s.value), [9000]);
+});
+
+test("two records for one time are one call that keeps both halves of the result", () => {
+  const two = [call({ id: "x", appointment_id: "a", outcome: "scheduled", disposition: "closed_won" }), call({ id: "y", appointment_id: "a", contract_value: 9000 })];
+  const m = model({ calls: two, appts: [appt(two[0]!)] });
+  assert.deepEqual([v(m, "showed"), v(m, "closes"), v(m, "revenue")], [1, 1, 9000]);
+  const odd = model({ calls: [two[0]!, { ...two[1]!, disposition: "follow_up" }], appts: [appt(two[0]!)] });
+  assert.match(odd.leftOut.find((x) => /^Second record/.test(x.reason))!.reason, /follow up|closed won/);
+});
+
+test("a part-refunded sale is still high ticket, at what was kept", () => {
+  assert.equal(v(model({ whop: [whop({ total: 2000, refunded: 1500 })] }), "cash"), 500);
+});
+
+test("a Zoom meeting counts for the nearest call within 3 hours of it", () => {
+  const who = [{ name: "Ann Lee", email: "ann@example.com", minutes: 40 }], c = call({ outcome: null });
+  const says = (h: number) => model({ calls: [c], zoomCalls: [{ appointment_id: c.appointment_id, start_at: at("2026-12-10", 18 + h), who }] }).flags.some((f) => /but Zoom shows/.test(f.what));
+  assert.deepEqual([says(2), says(4)], [true, false]);
+  const two = [call({ id: "old", appointment_id: "a", outcome: null }), call({ id: "new", appointment_id: "a", outcome: null, slot_at: at("2026-12-10", 20) })];
+  const m = model({ calls: two, appts: [appt(two[1]!)], zoomCalls: [{ appointment_id: "a", start_at: at("2026-12-10", 20), who }] });
+  assert.deepEqual(m.flags.filter((f) => /but Zoom shows/.test(f.what)).map((f) => f.id), ["new"]);
+});
+
+test("someone with a booking ahead isn't owed a follow-up, even before its Sales Call exists", () => {
+  const f = call({ disposition: "follow_up" }), next = (x: Partial<RawAppt>) => followUps(model({ calls: [f], appts: [appt(f), appt(f, { id: "next", start_at: at("2026-12-28"), ...x })] })).length;
+  assert.deepEqual([next({}), next({ appointment_status: "cancelled" }), next({ start_at: at("2026-12-15") }), next({ welcome: false })], [0, 1, 1, 1]);
 });
 
 test("a payment matched by email alone is counted, and listed", () => {

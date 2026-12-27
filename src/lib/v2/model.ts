@@ -3,7 +3,7 @@
  * metrics.ts counts. Nothing is dropped quietly: a record that isn't used is in `leftOut` with its reason, and a record that is used
  * but looks wrong is in `flags`. No email or phone ever leaves this file.
  */
-import { HELD_MINUTES, isProspect } from "../call-attendance.ts";
+import { CALL_MATCH_MS, HELD_MINUTES, isProspect } from "../call-attendance.ts";
 import { fromAd, gaveContact } from "../partials.ts";
 import { groupPeople, isTestOrTeam, normEmail, normName, type Contactish } from "../people.ts";
 import { closerOf, type Closer } from "../roster-core.ts";
@@ -15,8 +15,6 @@ const HIGH_TICKET = 1000;
 const HOUR = 3_600_000, DAY = 24 * HOUR;
 /** Two closes this close together with no payment between them are one sale (the sales tab's rule, sales-tracker.ts). */
 const ONE_SALE = 30 * DAY;
-/** The sales tab matches a Zoom meeting to a call within an hour of its time. */
-const ZOOM_MATCH = HOUR;
 
 export type RawCall = {
   id: string; appointment_id: string; contact_id: string | null; slot_at: Date | null; closer: string | null; outcome: string | null;
@@ -63,6 +61,8 @@ export type Model = {
   /** First day it is known to be complete. A period that starts before it is never compared. */
   full: Record<Kind, string | null>;
   closers: Array<{ key: string; name: string; left: boolean }>; people: Record<string, PersonInfo>;
+  /** People with a live welcome call booked ahead, whether or not its Sales Call exists yet. */
+  ahead: string[];
   calls: Call[]; payments: Payment[]; pending: Payment[]; sales: Sale[]; leads: Lead[]; attendees: Attendee[]; webinars: Webinar[]; spend: Spend[];
   flags: Flag[]; leftOut: LeftOut[]; read: Record<string, number>;
 };
@@ -88,43 +88,66 @@ const refundLanded = (p: RawGhlPayment) => !/^(failed|pending)$/i.test(p.status 
 export const safeName = (n: string | null | undefined): string | null => { const s = n?.trim(); return s && !s.includes("@") && s.replace(/\D/g, "").length < 7 ? s : null; };
 const isOff = (status: string | null) => /cancel|invalid/i.test(status ?? "");
 
+const held = (r: RawCall) => r.outcome === "showed" || r.outcome === "no_show";
+const MONEY = [["cash_collected", "collected"], ["contract_value", "contract value"]] as const;
+/** What a Sales Call says happened, in words. */
+const resultOf = (r: RawCall) => [held(r) ? r.outcome!.replace("_", "-") : "", r.disposition ? `"${r.disposition.replace(/_/g, " ")}"` : "", ...MONEY.map(([k, w]) => (r[k] ? `${usd(r[k])} ${w}` : ""))].filter(Boolean).join(", ");
+/**
+ * Gives one record's result to another, filling only what that one doesn't say. When they disagree the first keeps its own, and what
+ * was not taken comes back in words so it can be listed.
+ */
+function give(from: RawCall, to: RawCall): { gave: boolean; lost: string } {
+  const clash = (held(from) && held(to) && from.outcome !== to.outcome) || (!!from.disposition && !!to.disposition && from.disposition !== to.disposition);
+  if (clash) return { gave: false, lost: resultOf(from) };
+  const lost: string[] = [];
+  let gave = false;
+  if (held(from) && !held(to)) { to.outcome = from.outcome; gave = true; }
+  if (from.disposition && !to.disposition) { to.disposition = from.disposition; gave = true; }
+  for (const [k, w] of MONEY) {
+    if (!from[k] || from[k] === to[k]) continue;
+    if (to[k]) lost.push(`${usd(from[k])} ${w}`); else { to[k] = from[k]; gave = true; }
+  }
+  if (gave) to.call_type = from.call_type ?? to.call_type;
+  return { gave, lost: lost.join(", ") };
+}
+
 /**
  * A result filed on a time that hadn't come yet belongs to the call that did happen: the same booking's latest earlier time. GHL moves
  * the booking, the closer files the call they just had, and the result lands on the new time. Returns the calls with each result on the
- * time it happened, and the ids whose result was moved or couldn't be placed. A recording or result copied onto the new time stays with the
- * earlier call after the new time passes too. Two records for one time are one call.
+ * time it happened, the ids whose result was moved, and in words any result that couldn't be placed. A recording or result copied onto the
+ * new time stays with the earlier call after the new time passes too. Two records for one time are one call.
  */
-export function settle(rows: RawCall[]): { rows: RawCall[]; movedFrom: Map<string, string>; movedTo: Map<string, string>; unplaced: Set<string>; doubles: RawCall[] } {
-  const movedFrom = new Map<string, string>(), movedTo = new Map<string, string>(), unplaced = new Set<string>(), doubles: RawCall[] = [];
+export function settle(rows: RawCall[]): { rows: RawCall[]; movedFrom: Map<string, string>; movedTo: Map<string, string>; unplaced: Map<string, string>; doubles: Array<{ row: RawCall; lost: string }> } {
+  const movedFrom = new Map<string, string>(), movedTo = new Map<string, string>(), unplaced = new Map<string, string>(), doubles: Array<{ row: RawCall; lost: string }> = [];
   const byAppt = new Map<string, RawCall[]>();
   for (const r of rows) push(byAppt, r.appointment_id, { ...r });
   const out: RawCall[] = [];
-  const held = (r: RawCall) => r.outcome === "showed" || r.outcome === "no_show";
   const weight = (r: RawCall) => (r.disposition ? 4 : 0) + (held(r) ? 2 : r.outcome && r.outcome !== "scheduled" ? 1 : 0);
   for (const list of byAppt.values()) {
     const bySlot = new Map<number, RawCall>();
-    for (const r of [...list].sort((a, b) => weight(b) - weight(a))) { const k = +r.slot_at!; if (bySlot.has(k)) doubles.push(r); else bySlot.set(k, r); }
+    for (const r of [...list].sort((a, b) => weight(b) - weight(a))) {
+      const k = +r.slot_at!, first = bySlot.get(k);
+      if (first) doubles.push({ row: r, lost: give(r, first).lost }); else bySlot.set(k, r);
+    }
     const slots = [...bySlot.values()].sort((a, b) => +a.slot_at! - +b.slot_at!);
     for (const r of slots) {
       const early = !!r.updated_at && +r.updated_at < +r.slot_at! - HOUR;
       // GHL copies the old call's recording and result onto the new time, so the same recording twice is the earlier call's
       const twin = slots.find((s) => +s.slot_at! < +r.slot_at! && !!r.recording_url && s.recording_url === r.recording_url && !!r.duration_min && s.duration_min === r.duration_min);
       if (!early && !twin) continue;
-      const real = twin ?? slots.filter((s) => s !== r && +s.slot_at! <= +r.updated_at!).pop();
-      if (early && (held(r) || r.disposition)) {
-        const takes = !!real && (!held(real) || (real.outcome === r.outcome && !real.disposition));
-        if (real && takes) {
-          Object.assign(real, {
-            outcome: held(r) ? r.outcome : real.outcome, disposition: r.disposition ?? real.disposition, call_type: r.call_type ?? real.call_type,
-            cash_collected: r.cash_collected ?? real.cash_collected, contract_value: r.contract_value ?? real.contract_value,
-          });
-          movedTo.set(real.id, r.id);
-          movedFrom.set(r.id, real.id);
-        } else if (held(r) || (r.disposition && !real)) unplaced.add(r.id);
+      const before = slots.filter((s) => s !== r && +s.slot_at! < +r.slot_at! && +s.slot_at! <= +r.updated_at!), last = before.at(-1);
+      // a result with no "showed" of its own says nothing about a time that was called off, so it goes to the last one that wasn't
+      const real = twin ?? (held(r) ? last : before.filter((s) => s.outcome !== "cancelled" && s.outcome !== "rescheduled").at(-1) ?? last);
+      const says = resultOf(r);
+      if (says && (early || (!held(r) && r.disposition === twin!.disposition))) {
+        const { gave, lost } = real ? give(r, real) : { gave: false, lost: says };
+        if (real && gave) movedTo.set(real.id, r.id);
+        if (real && !lost && (gave || held(r))) movedFrom.set(r.id, real.id);
+        if (lost) unplaced.set(r.id, lost);
         Object.assign(r, { outcome: held(r) ? null : r.outcome, disposition: null, cash_collected: null, contract_value: null });
-      } else if (twin && !held(r) && r.disposition === twin.disposition) Object.assign(r, { disposition: null, cash_collected: null, contract_value: null });
+      }
       if (real) { real.recording_url ??= r.recording_url; real.duration_min ??= r.duration_min; }
-      if (early || twin) Object.assign(r, { recording_url: null, duration_min: null });
+      Object.assign(r, { recording_url: null, duration_min: null });
     }
     out.push(...slots);
   }
@@ -198,7 +221,7 @@ export function buildModel(raw: Raw, o: { now: Date; readAt: string | null; even
     usable.push(r);
   }
   const { rows, movedFrom, movedTo, unplaced, doubles } = settle(usable);
-  for (const d of doubles) leftOut.push({ kind: "Sales Call", id: d.id, name: nameFor(d.contact_id), day: dayOf(d.slot_at!), reason: "Second record for the same call" });
+  for (const { row: d, lost } of doubles) leftOut.push({ kind: "Sales Call", id: d.id, name: nameFor(d.contact_id), day: dayOf(d.slot_at!), reason: `Second record for the same call${lost ? `. It also says ${lost}, which isn't counted` : ""}` });
   const callsFrom = rows.filter((r) => r.outcome && r.outcome !== "scheduled" && +r.slot_at! <= now).map((r) => dayOf(r.slot_at!)).sort()[0] ?? null;
   const appts = new Map(raw.appts.map((a) => [a.id, a])), slotOf = new Map(rows.map((r) => [r.id, +r.slot_at!]));
   const ticketsOf = new Map<string, number[]>();
@@ -207,8 +230,15 @@ export function buildModel(raw: Raw, o: { now: Date; readAt: string | null; even
   const eventAt = (personId: string, at: number) => (ticketsOf.get(personId) ?? []).some((t) => t <= at && at - t <= windowMs);
   const zoomOf = new Map<string, RawZoomCall[]>();
   for (const z of raw.zoomCalls) push(zoomOf, z.appointment_id, z);
+  const timesOf = new Map<string, number[]>();
+  for (const r of rows) push(timesOf, r.appointment_id, +r.slot_at!);
+  /** A meeting on the booking's link belongs to the booking's nearest time, within the 3 hours the rest of the app allows. */
+  const isAt = (z: RawZoomCall, r: RawCall) => {
+    const off = (t: number) => Math.abs(+z.start_at - t), mine = off(+r.slot_at!);
+    return mine <= CALL_MATCH_MS && timesOf.get(r.appointment_id)!.every((t) => mine <= off(t));
+  };
   const sawProspect = (r: RawCall): boolean | null => {
-    const near = (zoomOf.get(r.appointment_id) ?? []).filter((z) => Math.abs(+z.start_at - +r.slot_at!) <= ZOOM_MATCH).flatMap((z) => {
+    const near = (zoomOf.get(r.appointment_id) ?? []).filter((z) => isAt(z, r)).flatMap((z) => {
       const there = z.who.filter((w) => isProspect(w, (e, n) => isTestOrTeam(e, n, team)));
       const held = there.some((w) => Number(w.minutes ?? 0) >= HELD_MINUTES);
       return !held && there.length ? [] : [held]; // someone there only briefly says nothing either way
@@ -243,7 +273,7 @@ export function buildModel(raw: Raw, o: { now: Date; readAt: string | null; even
     if (c.status === "showed" && !c.disposition) flag(c, "Showed, but no result logged", "Set the disposition");
     if (movedTo.has(c.id)) flag(c, `Result was filed on the call's new time, ${words(dayOf(slotOf.get(movedTo.get(c.id)!)!))}. Counted here, on the day it happened`, "Move the result to this Sales Call");
     if (movedFrom.has(c.id)) flag(c, "Result was filed before this time came. Counted on the earlier call", "Clear the result on this Sales Call");
-    if (unplaced.has(c.id)) flag(c, "Marked as happened before its time came. Not counted", "Fix the outcome or the time");
+    if (unplaced.has(c.id)) flag(c, `Result filed before its time came: ${unplaced.get(c.id)}. Not counted`, "Put the right result on the call that happened, and clear it here");
     if (who.inferred) flag(c, "No closer on the call. Counted for whoever hosts the booking", "Set the closer");
     else if (!who.key) flag(c, "No closer on the call", "Set the closer");
     if (!a) flag(c, "Its booking isn't in GHL's calendars any more", "Check whether the call was moved or deleted");
@@ -261,6 +291,7 @@ export function buildModel(raw: Raw, o: { now: Date; readAt: string | null; even
       || (liveAppts.get(personId) ?? []).some((a) => +a.start_at > c.at);
     if (c.status === "rescheduled" && !c.later) flag(c, "Marked rescheduled, but there's no new call", "Book the new call, or change the outcome");
   }
+  const ahead = [...callsBy.keys()].filter((id) => (liveAppts.get(id) ?? []).some((a) => a.welcome && +a.start_at > now));
   if (callsFrom) {
     const have = new Set(raw.calls.map((c) => c.appointment_id));
     for (const a of raw.appts) {
@@ -274,8 +305,9 @@ export function buildModel(raw: Raw, o: { now: Date; readAt: string | null; even
   // ── Payments ──
   const whopRefunds = new Set(raw.ghlPayments.filter((p) => p.processor === "whop" && isRefund(p) && refundLanded(p) && !p.excluded && p.occurred_at).map((p) => p.transaction_id));
   const linked = new Map(raw.ghlPayments.filter((p) => p.transaction_id && p.contact_id && !isRefund(p)).map((p) => [p.transaction_id!, p]));
+  // what a product sells for, so a part refund doesn't make it a small sale
   const productOf = (w: RawWhop) => w.product_id ?? w.product_title ?? w.id, productMax = new Map<string, number>();
-  for (const w of raw.whop) if (w.status === "paid" && !w.excluded) productMax.set(productOf(w), Math.max(productMax.get(productOf(w)) ?? 0, w.total - w.refunded));
+  for (const w of raw.whop) if (w.status === "paid" && !w.excluded) productMax.set(productOf(w), Math.max(productMax.get(productOf(w)) ?? 0, w.total));
   type Pay = Payment & { weak: boolean; matched: boolean; high: boolean; txn: string | null; processor: string; refund: boolean };
   const buyers = new Map<string, string>(); // an email nobody in GHL has: its payments are one person, known by the first of them
   const whose = (contactId: string | null, email: string | null, id: string): { personId: string; weak: boolean; matched: boolean; team: boolean } => {
@@ -434,7 +466,7 @@ export function buildModel(raw: Raw, o: { now: Date; readAt: string | null; even
   const plain = ({ weak: _w, matched: _m, high: _h, txn: _t, processor: _p, refund: _r, ...p }: Pay): Payment => p;
   return {
     now, today, readAt: o.readAt, trackedFrom: Object.values(from).filter((d): d is string => !!d).sort()[0] ?? o.start, from, full: { ...from, payments: paysFull },
-    closers: raw.roster.map((c) => ({ key: c.key, name: c.name, left: left.includes(c.key) })), people,
+    closers: raw.roster.map((c) => ({ key: c.key, name: c.name, left: left.includes(c.key) })), people, ahead,
     calls: calls.map(({ raw: _r, bookedAt: _b, ...c }) => c), payments: payments.map(plain), pending: pending.map(plain), sales, leads, attendees, webinars, spend, flags, leftOut,
     read: { calls: raw.calls.length, payments: raw.whop.length + raw.ghlPayments.length, contacts: raw.contacts.length, registrations: raw.regs.length, appointments: raw.appts.length },
   };

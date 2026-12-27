@@ -58,7 +58,7 @@ export const DEFS: Def[] = [
     def: "Dollars from deposits. Already inside cash collected." },
   { key: "pending", name: "Pending payments", better: "down", since: ["payments"], unit: "Dollars", date: "Day it was started", from: "GHL Payment records and Whop payments: status = pending",
     def: "Payments started but not landed. Not in cash collected." },
-  { key: "followUps", name: "To follow up", better: "down", since: ["calls"], unit: "Prospects", date: "Today", from: `${CALL}: disposition = follow_up`,
+  { key: "followUps", name: "To follow up", better: "down", since: ["calls"], unit: "Prospects", date: "Today", from: `${CALL}: disposition = follow_up. GHL calendar: bookings ahead`,
     def: "People whose latest attended call ended in \"follow up\", who haven't bought and have no call booked. Always as of today, whatever dates are picked." },
   { key: "leads", name: "Registrants", better: "up", since: ["leads"], unit: "People", date: "Day they registered", from: `${REG}: created date, name, email, phone`,
     def: "Unique people who registered for a webinar in these dates and gave a name with an email or phone. Someone who registered twice counts once." },

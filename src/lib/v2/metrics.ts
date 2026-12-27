@@ -193,9 +193,9 @@ function mixedNumbers(model: Page, range: Range, o: Opts): Group {
 
 /** People to follow up with right now: their latest attended call ended in "follow up", and they haven't bought or got a call booked. */
 export function followUps(model: Page, o: Opts = {}) {
-  const sold = new Set(model.sales.map((s) => s.personId)), out: Row[] = [];
+  const sold = new Set(model.sales.map((s) => s.personId)), ahead = new Set(model.ahead), out: Row[] = [];
   for (const [id, cs] of model.callsBy) {
-    if (sold.has(id) || model.paysBy.has(id)) continue;
+    if (sold.has(id) || ahead.has(id) || model.paysBy.has(id)) continue;
     const met = cs.filter((c) => c.status === "showed").pop();
     if (!met || met.disposition !== "follow_up" || cs.some((c) => c.status === "upcoming") || !isFor(met, o)) continue;
     out.push({ ...met, waiting: Math.round((Date.parse(`${model.today}T12:00:00Z`) - Date.parse(`${met.day}T12:00:00Z`)) / 864e5) });
