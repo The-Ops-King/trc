@@ -23,8 +23,8 @@ async function dashDays(sql: postgres.Sql, from: string, to: string): Promise<Da
       (select count(*)::int from trc.appointments a
         where a.kind = 'onboarding' and coalesce(a.appointment_status, '') not in ('cancelled', 'invalid')
           and (a.start_at at time zone 'America/Los_Angeles')::date = d.d) as booked,
-      (select count(*)::int from trc.onboarding_attribution o
-        where o.attended and coalesce(o.appointment_status, '') not in ('cancelled', 'invalid')
+      (select count(*)::int from trc.welcome_calls o
+        where o.attended and not o.cancelled and coalesce(o.appointment_status, '') <> 'invalid'
           and (o.start_at at time zone 'America/Los_Angeles')::date = d.d) as "callShows",
       (select count(*)::int from trc.purchases p
         where trc.is_high_ticket(p.product_group) and (p.first_paid_at at time zone 'America/Los_Angeles')::date = d.d) as upsells,

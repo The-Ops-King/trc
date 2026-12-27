@@ -7,7 +7,7 @@ import { registrantsBySession, type FunnelPerson } from "./partials.ts";
 
 import { PITCH_MINUTE } from "./config";
 import { funnelFromRows, type FunnelRows, type PeriodFunnel } from "./funnel.ts";
-import { funnelRows } from "./funnel-sql.ts";
+import { funnelRows, sameBuyer } from "./funnel-sql.ts";
 export { PITCH_MINUTE };
 
 export type SessionRow = {
@@ -100,23 +100,23 @@ export async function sessionMetrics(from: Date, to: Date, host: string | null =
     -- attendees matched to a contact (webinar-match.ts) who bought; the webinar room gives Zoom no emails, so this is by the match
     att_buy as (
       select pa.session_at, count(distinct pa.email_key)::int as n
-      from pa join trc.webinar_people wp on wp.session_at = pa.session_at and wp.email_key = pa.email_key
+      from pa join trc.webinar_people wp on wp.session_at = pa.session_at and (wp.email_key = pa.email_key or wp.contact_id = pa.contact_id)
       where trc.is_high_ticket(pa.product_group)   -- the same buyers as "Buyers from webinar"
       group by pa.session_at
     ),
     onb as (
       select session_at,
-             count(distinct email_key) filter (where coalesce(appointment_status, '') <> 'cancelled')::int as booked,
+             count(distinct email_key) filter (where not cancelled)::int as booked,
              count(distinct email_key) filter (
-               where start_at < now() and coalesce(appointment_status, '') <> 'cancelled'
+               where start_at < now() and not cancelled
              )::int as past,
              -- a cancelled booking is out of every welcome call number, as in the period cards (funnel-sql.ts): counting its
              -- attendance here showed 5 attended of 4 booked for Nov 19
-             count(distinct email_key) filter (where attended and coalesce(appointment_status, '') <> 'cancelled')::int as attended,
-             count(distinct email_key) filter (
-               where attended is null and start_at < now() and coalesce(appointment_status, '') <> 'cancelled'
-             )::int as unknown
-      from trc.onboarding_attribution where session_at is not null and (${host}::text is null or host_user_id = ${host})
+             count(distinct email_key) filter (where attended and not cancelled)::int as attended,
+             -- people none of whose calls has a result: not someone who showed and then rebooked (funnel.ts peopleWithNoResult)
+             (count(distinct email_key) filter (where start_at < now() and not cancelled)
+               - count(distinct email_key) filter (where attended is not null and not cancelled))::int as unknown
+      from trc.welcome_calls where session_at is not null and (${host}::text is null or host_user_id = ${host})
       group by session_at
     ),
     ht as (
@@ -128,13 +128,13 @@ export async function sessionMetrics(from: Date, to: Date, host: string | null =
              count(*) filter (where pa.payment_type = 'third_party_financing')::int as financing,
              count(*) filter (where pa.payment_type = 'payment_plan')::int as plan,
              count(distinct pa.email_key) filter (where exists (
-               select 1 from trc.onboarding_attribution o
-               where o.email_key = pa.email_key and o.start_at <= pa.first_paid_at
-                 and coalesce(o.appointment_status, '') <> 'cancelled' and (${host}::text is null or o.host_user_id = ${host})
+               select 1 from trc.welcome_calls o
+               where ${sameBuyer(sql, "o", "pa")} and o.start_at <= pa.first_paid_at
+                 and not o.cancelled and (${host}::text is null or o.host_user_id = ${host})
              ))::int as after_onb_booked,
              count(distinct pa.email_key) filter (where exists (
-               select 1 from trc.onboarding_attribution o
-               where o.email_key = pa.email_key and o.start_at <= pa.first_paid_at and o.attended and (${host}::text is null or o.host_user_id = ${host})
+               select 1 from trc.welcome_calls o
+               where ${sameBuyer(sql, "o", "pa")} and o.start_at <= pa.first_paid_at and o.attended and not o.cancelled and (${host}::text is null or o.host_user_id = ${host})
              ))::int as after_onb_attended
       from pa where trc.is_high_ticket(pa.product_group)
       group by pa.session_at
@@ -210,7 +210,7 @@ export async function periodTotals(from: Date, to: Date): Promise<PeriodTotals> 
       (select coalesce(sum(net_usd), 0) from trc.paid_payments where paid_at >= ${from} and paid_at < ${to} and trc.is_high_ticket(product_group)) as cash_all,
       (select coalesce(sum(p.net_usd), 0) from trc.paid_payments p
         where p.paid_at >= ${from} and p.paid_at < ${to} and trc.is_high_ticket(p.product_group)
-          and exists (select 1 from trc.registrations r where lower(r.email) = p.email_key and r.session_at <= p.paid_at)) as cash_webinar`;
+          and exists (select 1 from trc.registrations r where (lower(r.email) in (p.email_key, lower(p.email)) or r.contact_id = p.contact_id) and r.session_at <= p.paid_at)) as cash_webinar`;
 
   const by_group = await sql<PeriodTotals["by_group"]>`
     select product_group, payment_type, count(*)::int as purchases, sum(cash_usd) as cash
@@ -229,7 +229,7 @@ export async function periodTotals(from: Date, to: Date): Promise<PeriodTotals> 
            -- Retries are not added up: each person counts once, at their largest attempted amount.
            (select coalesce(sum(amount), 0) from per_person) as attempted_usd,
            (select count(distinct f2.email_key)::int from f f2
-             where exists (select 1 from trc.paid_payments p where p.email_key = f2.email_key and p.paid_at >= f2.created_at)) as recovered_people
+             where exists (select 1 from trc.paid_payments p where (p.email_key = f2.email_key or lower(p.email) = f2.email_key) and p.paid_at >= f2.created_at)) as recovered_people
     from f`;
 
   return { ...base!, by_group, failed: failed! };

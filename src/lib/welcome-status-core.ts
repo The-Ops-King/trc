@@ -1,10 +1,10 @@
 // The pure part of welcome-status.ts, so the tests can run it without GHL.
 
-/** What decided a call (onboarding_attribution.attended_by): the Sales Call, Zoom, or no Zoom meeting opened at all. */
+/** What decided a call (welcome_calls.attended_by): the Sales Call, Zoom, or no Zoom meeting opened at all. */
 export type Evidence = "sales_call" | "zoom" | "no_meeting";
 
 /**
- * The GHL status to write for one "confirmed" call from the show rate's own verdict (onboarding_attribution.attended and the evidence
+ * The GHL status to write for one "confirmed" call from the show rate's own verdict (welcome_calls.attended and the evidence
  * behind it). Nothing when the evidence says nothing, or when it is GHL's own mark (already set: never overwritten). Pure, for the tests.
  */
 export function markFor(e: { attended: boolean | null; attended_by: string | null }): { status: "showed" | "noshow"; evidence: Evidence } | null {
