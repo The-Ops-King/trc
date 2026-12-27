@@ -18,7 +18,7 @@ const midnight = (ymd: string) => { const [y, m, d] = ymd.split("-").map(Number)
 const monday = (ymd: string): string => addDays(ymd, -((new Date(`${ymd}T12:00:00Z`).getUTCDay() + 6) % 7));
 
 type Seg = Segment | "all";
-type Num = Exclude<keyof SegmentNumbers, "segment"> | "unreachable" | "touches";
+type Num = Exclude<keyof SegmentNumbers, "segment"> | "unreachable" | "touches" | "perContacted" | "perBooked";
 type Rule = {
   key: Num; name: string; def: string; money?: true; per?: true; only?: Segment;
   rate?: (n: SegmentNumbers) => [number, number]; target?: Target | ((s: Seg) => Target | null);
@@ -43,8 +43,10 @@ export const RULES: Rule[] = [
   { key: "sales", name: "Sales", def: `Closed won or deposit on a Sales Call within ${SALE_DAYS} days of entering the segment, for leads the team reached or who booked. Credited to one window only.` },
   { key: "revenue", name: "Contract value", def: "From those Sales Calls.", money: true },
   { key: "cash", name: "Cash", def: "From those Sales Calls.", money: true },
+  { key: "perContacted", name: "Contract value per lead contacted", def: "Contract value divided by the leads the team contacted.", money: true, per: true, rate: (n) => [n.revenue, n.contacted] },
+  { key: "perBooked", name: "Contract value per booked call", def: "Contract value divided by the leads who booked.", money: true, per: true, rate: (n) => [n.revenue, n.booked] },
 ];
-const read = (n: SegmentNumbers, k: Num): number => (k === "unreachable" ? n.leads - n.eligible : k === "touches" ? n.calls + n.texts : n[k] ?? 0);
+const read = (n: SegmentNumbers, k: Num): number => (k === "unreachable" ? n.leads - n.eligible : k === "touches" ? n.calls + n.texts : k === "perContacted" || k === "perBooked" ? n.revenue : n[k] ?? 0);
 const targetText = (t: Target, per?: boolean) => {
   const f = (v: number) => (per ? String(v) : `${Math.round(v * 100)}%`);
   return t.high === null ? (t.low >= 1 && !per ? "100%" : `${f(t.low)} or more`) : `${f(t.low)} to ${f(t.high)}`;

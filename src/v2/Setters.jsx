@@ -54,7 +54,7 @@ function Report({ d, s, go }) {
   const sorted = d.sessions.filter((t) => t.pending < t.registrants), missed = sorted.reduce((a, t) => a + (t.zoom ? t.zoom.joined - t.zoom.matched : 0), 0);
   const scripts = d.segments.flatMap((g) => [...new Set(d.leads.filter((l) => l.seg === g.key && l.started).map((l) => l.script))].sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b, 'en', { numeric: true }))).map((v) => { const ls = d.leads.filter((l) => l.seg === g.key && l.started && l.script === v), sum = (k) => ls.reduce((t, l) => t + (l.n[k] || 0), 0); return { id: `${g.key}|${v}`, seg: g.name, script: v, leads: ls.length, reach: ls.length - sum('unreachable'), contacted: sum('contacted'), responded: sum('responded'), respondersBooked: sum('respondersBooked'), booked: sum('booked') }; }));
   const part = (k, label, den) => ({ key: k, label, num: true, get: (r) => r[k], cell: (r) => <span className="cell"><N id={`script|${r.id}|${k}`} v={r[k]} /><span className="muted">{share(r[k], r[den])}</span></span> });
-  const due = d.leads.filter((l) => l.due), late = due.filter((l) => l.due < d.today), listed = (k) => new Set(d.leads.filter((l) => l.seg === k && l.listed).map((l) => l.url || l.id)).size;
+  const due = d.leads.filter((l) => l.due), late = due.filter((l) => l.due < d.today), listed = (k) => d.leads.filter((l) => l.seg === k && l.listed).length;
   return (
     <>
       <div className="grid gap-3">
@@ -67,7 +67,7 @@ function Report({ d, s, go }) {
         <h2>How is each segment doing?</h2>
         <p className="muted">A segment counts each person once per webinar, and All counts each person once. A rate with fewer than {d.minSample} leads behind it isn't judged. In progress means it's under target while more than a quarter of the leads can still move.</p>
         <DataTable name="trc-setter-segments" rows={d.rules} keyOf={(r) => r.key}
-          cols={[{ key: 'name', label: 'Number', get: (r) => r.name, cell: (r) => <span title={r.def}>{r.name}</span> }, ...segs.map((g) => ({ key: g.key, label: g.name, num: true, get: (r) => r.cells[g.key]?.value ?? null, cell: (r) => say(r, r.cells[g.key], g.key) })), { key: 'target', label: 'Target', get: (r) => r.target }, { key: 'def', label: 'Meaning', get: (r) => r.def }]} />
+          cols={[{ key: 'name', label: 'Number', get: (r) => `${r.name}: ${r.def}`, cell: (r) => <span className="meaning">{r.name}<small className="muted">{r.def}</small></span> }, ...segs.map((g) => ({ key: g.key, label: g.name, num: true, get: (r) => r.cells[g.key]?.value ?? null, cell: (r) => say(r, r.cells[g.key], g.key) })), { key: 'target', label: 'Target', get: (r) => r.target }]} />
       </section>
 
       <section className="section">
@@ -116,7 +116,7 @@ function lists({ d, seg, rule, user }, open) {
   if (!open?.startsWith('s:')) return null;
   const [k, a, b, c] = open.slice(2).split('|'), base = [name, { key: 'seg', label: 'Segment', get: (r) => seg(r.seg) }, day('session', 'Webinar'), day('day', 'Entered')];
   const adds = (key) => (rows, label) => ({ name: label || 'Total', [key]: rule(key)?.money ? usd(rows.reduce((t, r) => t + (r.n[key] || 0), 0)) : rows.reduce((t, r) => t + (r.n[key] || 0), 0) });
-  const amount = (key) => (key === 'leads' || key === 'unreachable' ? [] : [{ key, label: rule(key).key === 'touches' ? 'Touches' : rule(key).name, num: true, get: (r) => r.n[key] || 0, ...(rule(key).money && { cell: (r) => usd(r.n[key] || 0) }) }]);
+  const amount = (key) => (key === 'leads' || key === 'unreachable' ? [] : [{ key, label: { touches: 'Touches', perContacted: 'Contract value', perBooked: 'Contract value' }[key] || rule(key).name, num: true, get: (r) => r.n[key] || 0, ...(rule(key).money && { cell: (r) => usd(r.n[key] || 0) }) }]);
   if (rule(k) && (a === 'all' || d.segments.some((g) => g.key === a))) {
     const rows = (a === 'all' ? d.people : d.leads.filter((l) => l.week && l.seg === a)).filter((l) => l.n[k]);
     return { title: `${rule(k).name}: ${seg(a)}`, def: rule(k).def, rows, cols: [...(a === 'all' ? base.filter((x) => x.key !== 'seg') : base), ...amount(k)], total: adds(k) };
