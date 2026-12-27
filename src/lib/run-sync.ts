@@ -3,6 +3,7 @@
 import "server-only";
 import { getCache } from "@vercel/functions";
 import { LIVE_COPY, memoryStore, saveMemoryStore, withSql } from "./db";
+import { isPreview } from "./preview-copy";
 import { readPointer } from "./snapshot";
 import { maySave } from "./store-copy-core";
 import { runSync, type SyncTrigger } from "./sync";
@@ -20,6 +21,7 @@ const heldLock = async () => {
 };
 
 export async function syncNow(trigger: SyncTrigger, budgetMs?: number): ReturnType<typeof runSync> {
+  if (isPreview()) return { ok: true, results: {}, skipped: "a preview only reads production's data: it never syncs" };
   const t0 = Date.now();
   let held = await heldLock();
   if (held && trigger !== "payments" && held.trigger === "payments") {

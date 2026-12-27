@@ -5,7 +5,8 @@
 import { gunzipSync, gzipSync } from "node:zlib";
 import { getCache } from "@vercel/functions";
 import type { TableDump } from "./store.ts";
-import { readDurable } from "./durable-copy";
+import { readDurable, readPreviewPointer } from "./durable-copy";
+import { isPreview } from "./preview-copy";
 
 /** Pieces stay well under the runtime cache's 2 MB item limit (base64 text). */
 const PIECE_CHARS = 1_500_000;
@@ -21,14 +22,14 @@ const pointerKey = (name: string) => `${name}:pointer`;
 const pieceKey = (name: string, id: string, i: number) => `${name}:${id}:${i}`;
 
 export async function readPointer(name: string): Promise<SnapshotMeta | null> {
-  const m = (await cache().get(pointerKey(name))) as SnapshotMeta | null;
+  const m = isPreview() ? await readPreviewPointer(name) : ((await cache().get(pointerKey(name))) as SnapshotMeta | null);
   return m && typeof m.id === "string" && Number.isInteger(m.pieces) ? m : null;
 }
 
 /** The copy the pointer names, or null when there is none or a piece has gone (then the copy is unusable as a whole). */
 export async function readSnapshot(name: string, meta?: SnapshotMeta | null): Promise<{ meta: SnapshotMeta; dump: TableDump } | null> {
   const m = meta === undefined ? await readPointer(name) : meta;
-  if (!m) return null;
+  if (!m || isPreview()) return null; // a preview has no copy in its own cache: it reads production's from Supabase
   const parts: string[] = [];
   for (let i = 0; i < m.pieces; i++) {
     const p = await cache().get(pieceKey(name, m.id, i));
@@ -59,12 +60,13 @@ export async function writeSnapshot(name: string, dump: TableDump, now = new Dat
   const zipped = gzipSync(Buffer.from(JSON.stringify(dump), "utf8")).toString("base64");
   const id = `${now.getTime().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const pieces = Math.max(1, Math.ceil(zipped.length / PIECE_CHARS));
-  for (let i = 0; i < pieces; i++) {
+  const saves = !isPreview(); // a preview saves nothing, anywhere
+  for (let i = 0; saves && i < pieces; i++) {
     await cache().set(pieceKey(name, id, i), zipped.slice(i * PIECE_CHARS, (i + 1) * PIECE_CHARS), { ttl: TTL_S, name: "" });
   }
   const rows = Object.fromEntries(Object.entries(dump.tables).map(([t, j]) => [t, countRows(j)]));
   const meta: SnapshotMeta = { id, createdAt: now.toISOString(), pieces, bytes: zipped.length, rows };
-  await cache().set(pointerKey(name), meta, { ttl: TTL_S, name: "" });
+  if (saves) await cache().set(pointerKey(name), meta, { ttl: TTL_S, name: "" });
   return { meta, zipped };
 }
 
