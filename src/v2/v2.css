@@ -110,4 +110,5 @@ tr.dim td { color: var(--text-subtle); } tr.dim .linky { color: inherit; }
 .toggle, .choice { min-height: 36px; font-size: 14px; } .choice { width: 100%; padding: 0 8px; border-radius: var(--radius-btn); } .choice:hover { background: var(--surface-2); }
 .panel { gap: 0; padding: 0; } .face { color: var(--accent-text); } .tile-foot .flat { background: var(--surface); }
 @media (max-width: 680px) { .fold > span { padding: 0; } }
+@media (max-width: 380px) { .tile { min-width: 0; } .tops .tile { grid-template-columns: minmax(0, 1fr); } .tops .big { font-size: 24px; } }
 @supports (grid-template-rows: subgrid) { .tops .tile { display: grid; grid-row: span 2; grid-template-rows: subgrid; gap: 0; } } /* the sheets line up whatever sits under them */

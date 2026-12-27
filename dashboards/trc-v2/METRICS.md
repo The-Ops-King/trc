@@ -90,5 +90,5 @@ Each of these works one way today. The other way is a small change.
 
 - **Cost per close** includes 3-day event buyers. Their ads aren't in the spend, so leaving them out would match return on ad spend.
 - **Showed and prospects with a call** include follow-up calls.
-- **$97 sales** are the team's typed count, by webinar day.
+- **$97 sales** are the team's typed count, by webinar day. GHL's own record of these buyers (the `leap-buyer` tag and LEAP Buyer Date) agrees with the sheet within one or two a day from October 27 to November 25, 2026, and has no buyer after that. Once GHL is filled in again it could be the source, with a list of people behind the number, which the sheet can't give.
 - **Calls before November 13** are left out, because no results were logged then.
