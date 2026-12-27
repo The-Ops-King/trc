@@ -16,7 +16,7 @@ export type Def = {
 
 export const DEFS: Def[] = [
   { key: "cash", name: "Cash collected", better: "up", since: ["payments"], unit: "Dollars", date: "Day it was paid", from: `${PAID}: amount, paid date`,
-    def: "High-ticket payments that landed, deposits included, minus refunds. Before processor fees. A payment under $1,000 counts when its buyer has a closed Sales Call. $97 sales and event tickets aren't in it.",
+    def: "High-ticket payments that landed, deposits included, minus refunds. Before processor fees. A payment under $1,000 counts when its buyer has a closed Sales Call, and on Whop only if it's a deposit. $97 sales and event tickets aren't in it.",
     note: "A Whop refund comes off on the day it was paid when Whop doesn't say which day it was refunded." },
   { key: "closes", name: "Closes", better: "up", since: ["calls"], unit: "Sales", date: "Day of the call it closed on", from: `${CALL}: disposition = closed_won`,
     def: "Sales closed, on any call including follow-ups. One sale filed on several calls is one close. A later close is a second sale only if a payment landed in between, or it's more than 30 days on." },
@@ -53,7 +53,7 @@ export const DEFS: Def[] = [
   { key: "revenue", name: "Contract value", better: "up", since: ["calls"], unit: "Dollars", date: "Day of the call it closed on", from: `${CALL}: contract_value`,
     def: "Contract value of sales closed in these dates. A plus sign means at least one sale has no value filed, so the real total is higher." },
   { key: "deposits", name: "Deposits", better: "up", since: ["payments"], unit: "Payments", date: "Day it was paid", from: "GHL Payment records: type = deposit, or a Whop product named Deposit",
-    def: "Deposit payments. A deposit isn't a close unless the deposits toggle is on, and one that becomes a sale still counts once." },
+    def: "Deposit payments. A deposit isn't a close unless the deposits toggle is on, and one that becomes a sale still counts once. One under $1,000 from someone with no closed Sales Call is listed under What needs checking instead." },
   { key: "depositCash", name: "Deposit cash", better: "up", since: ["payments"], unit: "Dollars", date: "Day it was paid", from: "GHL Payment records: type = deposit, or a Whop product named Deposit",
     def: "Dollars from deposits. Already inside cash collected." },
   { key: "pending", name: "Pending payments", better: "down", since: ["payments"], unit: "Dollars", date: "Day it was started", from: "GHL Payment records and Whop payments: status = pending",

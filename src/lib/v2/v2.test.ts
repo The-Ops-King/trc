@@ -23,12 +23,14 @@ const pay = (x: Partial<RawGhlPayment> & { day?: string }): RawGhlPayment => { c
 const whop = (x: Partial<RawWhop> & { day?: string }): RawWhop => { const { day = "2026-12-10", ...r } = x; return { id: `w${++n}`, status: "paid", email: "ann@example.com", product_id: "prog", product_title: "Program", created_at: at(day, 19), paid_at: at(day, 19), total: 2000, refunded: 0, excluded: false, ...r }; };
 const reg = (x: Partial<RawReg> & { day?: string }): RawReg => { const { day = "2026-12-02", ...r } = x; return { id: `r${++n}`, contact_id: "ann", full_name: "Ann Lee", email: "ann@example.com", phone: null, created_at: at(day), session_at: null, utm_source: "facebook", utm_campaign: "Camp A", ...r }; };
 const person = (id: string, name: string, email = `${id}@example.com`) => ({ contact_id: id, full_name: name, email, phone: null });
-function model(raw: Partial<Raw>, now = NOW): Page {
+const buildModelJson = (raw: Partial<Raw>) => JSON.stringify(build(raw, NOW));
+const model = (raw: Partial<Raw>, now = NOW): Page => hydrate(build(raw, now), "https://ghl.example/");
+function build(raw: Partial<Raw>, now: Date) {
   const calls = raw.calls ?? [], base: Raw = {
     calls, appts: calls.map((c) => appt(c)), contacts: [person("ann", "Ann Lee"), person("bob", "Bob Ray"), person("cat", "Cat Fox")], gone: [], regs: [], whop: [], ghlPayments: [], tickets: [], zoomCalls: [], attendees: [], sheet: [], spend: [],
     olderSpendDays: 0, team: [], roster: [{ key: "kim", name: "Kim" }, { key: "lou", name: "Lou" }] as Raw["roster"], ...raw,
   };
-  return hydrate(buildModel(base, { now, readAt: now.toISOString(), eventWindowDays: 45, start: "2026-08-01", left: ["lou"] }), "https://ghl.example/");
+  return buildModel(base, { now, readAt: now.toISOString(), eventWindowDays: 45, start: "2026-08-01", left: ["lou"] });
 }
 const v = (m: Page, key: string, o: Opts = {}, r = DEC) => numbers(m, r, o)[key]!.value;
 
@@ -37,6 +39,38 @@ test("a payment from a second email belongs to the contact it's linked to, and n
   assert.equal(new Set(m.payments.map((p) => p.personId)).size, 1);
   assert.equal(v(m, "cash"), 4000);
   assert.ok(!m.flags.some((f) => /nobody in GHL/.test(f.what)));
+});
+
+test("a refund comes off once, and only when what it refunds was counted", () => {
+  const won = call({ disposition: "closed_won" });
+  assert.equal(v(model({ calls: [won], ghlPayments: [pay({ transaction_id: "s1" }), pay({ transaction_id: "rs1", type: "refund", status: "refunded", amount: -2000, day: "2026-12-12" })] }), "cash"), 0);
+  assert.equal(v(model({ calls: [won], whop: [whop({ id: "w-r", refunded: 2000 })], ghlPayments: [pay({ transaction_id: "w-r", processor: "whop", type: "refund", status: "refunded", amount: 2000, day: "2026-12-12" })] }), "cash"), 0);
+  assert.equal(v(model({ calls: [won], ghlPayments: [pay({}), pay({ type: "refund", status: "failed", amount: -2000 })] }), "cash"), 2000);
+  const small = model({ ghlPayments: [pay({ transaction_id: "s2", amount: 500 }), pay({ transaction_id: "s2", type: "refund", status: "refunded", amount: -500 })] });
+  assert.equal(v(small, "cash"), 0);
+  assert.ok(small.leftOut.some((x) => /^Refund of a payment/.test(x.reason)));
+});
+
+test("a payment relayed under another name isn't a second payment", () => {
+  const m = model({ calls: [call({ disposition: "closed_won" })], whop: [whop({ total: 7000 })], ghlPayments: [pay({ processor: "zapier", amount: 7000 })] });
+  assert.equal(v(m, "cash"), 7000);
+  assert.ok(m.leftOut.some((x) => /^Filed under zapier/.test(x.reason)));
+});
+
+test("a closed buyer's small Whop payment is cash only when it's a deposit", () => {
+  const leap = whop({ total: 97, product_id: "leap", product_title: "LEAP" }), dep = whop({ total: 500, product_id: "dep", product_title: "Deposit" });
+  assert.equal(v(model({ calls: [call({ disposition: "closed_won" })], whop: [leap, dep] }), "cash"), 500);
+});
+
+test("no email or phone leaves in a name", () => {
+  const m = buildModelJson({ calls: [call({})], contacts: [person("ann", "ann@example.com", "ann@example.com")], regs: [reg({ contact_id: "bob", full_name: "+1 555 555 0123", email: "bob@example.com", phone: "5555550123" })], attendees: [{ session_at: at("2026-12-09"), person: "z1", contact_id: null, name: "15555550123", stayed: true }, { session_at: at("2026-12-09"), person: "z2", contact_id: null, name: "pat@example.com", stayed: false }] });
+  assert.ok(!/@|555/.test(m), m.match(/.{20}(@|555).{20}/)?.[0]);
+});
+
+test("a close filed early on a call still to come, with nothing before it, is listed", () => {
+  const m = model({ calls: [call({ day: "2026-12-28", outcome: "scheduled", disposition: "closed_won", updated_at: at("2026-12-19") })] });
+  assert.equal(v(m, "closes"), 0);
+  assert.ok(m.flags.some((f) => /^Marked as happened before its time came/.test(f.what)));
 });
 
 test("a payment matched by email alone is counted, and listed", () => {

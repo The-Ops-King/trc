@@ -80,7 +80,7 @@ function Report({ d, s, go }) {
 
       <section className="section">
         <h2>Who did the work?</h2>
-        <p className="muted">Every call and text made from GHL this week, to any lead. Calls count redials within {d.collapse} minutes once, and dials count each one.</p>
+        <p className="muted">Every call and text made from GHL this week, to any lead. The first table only counts the ones made inside a lead's window, so it can be lower. Calls count redials within {d.collapse} minutes once, and dials count each one.</p>
         <DataTable name="trc-setter-work" rows={d.team}
           cols={[{ key: 'name', label: 'Person', get: (r) => r.name }, ...[['calls', 'Calls'], ['dials', 'Dials'], ['connected', 'Connected'], ['texts', 'Texts'], ['leads', 'Leads touched']].map(([k, label]) => ({ key: k, label, num: true, get: (r) => r[k], cell: (r) => <N id={`work|${r.id}|${k}`} v={r[k]} /> }))]} />
         <h3 className="mt-3">People dialed each day</h3>

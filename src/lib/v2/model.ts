@@ -81,7 +81,11 @@ const words = (d: string) => new Date(`${d}T12:00:00Z`).toLocaleDateString("en-U
 const usd = (n: number) => `$${n.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
 const spanDays = (a: string, b: string) => Math.round((Date.parse(`${b}T12:00:00Z`) - Date.parse(`${a}T12:00:00Z`)) / DAY);
 const push = <K, V>(m: Map<K, V[]>, k: K, v: V) => { const l = m.get(k); if (l) l.push(v); else m.set(k, [v]); };
-const isRefund = (type: string | null) => /refund|chargeback/i.test(type ?? "");
+const isRefund = (p: RawGhlPayment) => /refund|chargeback/i.test(p.type ?? "") || p.amount < 0;
+/** GHL files a refund as "refunded", so only one that failed or hasn't landed is left out. */
+const refundLanded = (p: RawGhlPayment) => !/^(failed|pending)$/i.test(p.status ?? "");
+/** A name to show. Some contacts and Zoom guests are named by their email or phone, and neither leaves the server. */
+export const safeName = (n: string | null | undefined): string | null => { const s = n?.trim(); return s && !s.includes("@") && s.replace(/\D/g, "").length < 7 ? s : null; };
 const isOff = (status: string | null) => /cancel|invalid/i.test(status ?? "");
 
 /**
@@ -116,7 +120,7 @@ export function settle(rows: RawCall[]): { rows: RawCall[]; movedFrom: Map<strin
           });
           movedTo.set(real.id, r.id);
           movedFrom.set(r.id, real.id);
-        } else if (held(r)) unplaced.add(r.id);
+        } else if (held(r) || (r.disposition && !real)) unplaced.add(r.id);
         Object.assign(r, { outcome: held(r) ? null : r.outcome, disposition: null, cash_collected: null, contract_value: null });
       } else if (twin && !held(r) && r.disposition === twin.disposition) Object.assign(r, { disposition: null, cash_collected: null, contract_value: null });
       if (real) { real.recording_url ??= r.recording_url; real.duration_min ??= r.duration_min; }
@@ -145,7 +149,8 @@ export function buildModel(raw: Raw, o: { now: Date; readAt: string | null; even
     const g = group.get(r.key)!, e = normEmail(r.email);
     if (r.contactId) { groupOfContact.set(r.contactId, g); idsOf.set(g, (idsOf.get(g) ?? new Set()).add(r.contactId)); }
     if (e) groupsOfEmail.set(e, (groupsOfEmail.get(e) ?? new Set()).add(g));
-    if (r.name?.trim() && !nameOf.has(g)) nameOf.set(g, r.name.trim());
+    const name = safeName(r.name);
+    if (name && !nameOf.has(g)) nameOf.set(g, name);
   }
   // the contact a person's calls are on is the one to open; one GHL no longer has, only when there is no other
   const onCalls = new Set(raw.calls.map((c) => c.contact_id)), onPays = new Set(raw.ghlPayments.map((p) => p.contact_id));
@@ -183,7 +188,7 @@ export function buildModel(raw: Raw, o: { now: Date; readAt: string | null; even
 
   // ── Calls ──
   const flag = (r: { id: string; personId: string | null; day: string; closer: string | null }, what: string, fix: string) => { flags.push({ id: r.id, personId: r.personId, day: r.day, closer: r.closer, what, fix }); };
-  const nameFor = (contactId: string | null) => (contactId && contacts.get(contactId)?.full_name) || "No name";
+  const nameFor = (contactId: string | null) => safeName(contactId ? contacts.get(contactId)?.full_name : null) ?? "No name";
   const usable: RawCall[] = [];
   for (const r of raw.calls) {
     const skip = (reason: string) => { leftOut.push({ kind: "Sales Call", id: r.id, name: nameFor(r.contact_id), day: r.slot_at ? dayOf(r.slot_at) : null, reason }); };
@@ -267,11 +272,11 @@ export function buildModel(raw: Raw, o: { now: Date; readAt: string | null; even
   }
 
   // ── Payments ──
-  const whopRefunds = new Set(raw.ghlPayments.filter((p) => p.processor === "whop" && isRefund(p.type)).map((p) => p.transaction_id));
-  const linked = new Map(raw.ghlPayments.filter((p) => p.transaction_id && p.contact_id).map((p) => [p.transaction_id!, p]));
+  const whopRefunds = new Set(raw.ghlPayments.filter((p) => p.processor === "whop" && isRefund(p) && refundLanded(p) && !p.excluded && p.occurred_at).map((p) => p.transaction_id));
+  const linked = new Map(raw.ghlPayments.filter((p) => p.transaction_id && p.contact_id && !isRefund(p)).map((p) => [p.transaction_id!, p]));
   const productOf = (w: RawWhop) => w.product_id ?? w.product_title ?? w.id, productMax = new Map<string, number>();
   for (const w of raw.whop) if (w.status === "paid" && !w.excluded) productMax.set(productOf(w), Math.max(productMax.get(productOf(w)) ?? 0, w.total - w.refunded));
-  type Pay = Payment & { weak: boolean; matched: boolean; high: boolean };
+  type Pay = Payment & { weak: boolean; matched: boolean; high: boolean; txn: string | null; processor: string; refund: boolean };
   const buyers = new Map<string, string>(); // an email nobody in GHL has: its payments are one person, known by the first of them
   const whose = (contactId: string | null, email: string | null, id: string): { personId: string; weak: boolean; matched: boolean; team: boolean } => {
     const g = contactId ? groupOfContact.get(contactId) : undefined;
@@ -296,7 +301,7 @@ export function buildModel(raw: Raw, o: { now: Date; readAt: string | null; even
     const high = /\b4m\b|mastermind|ignite/i.test(w.product_title ?? "") || (productMax.get(productOf(w)) ?? 0) >= HIGH_TICKET;
     const p: Pay = {
       id: w.id, personId: who.personId, at, day: dayOf(at), amount, closer: null, type: "welcome", via: "Whop",
-      deposit: link?.type === "deposit" || /\bdeposit\b/i.test(w.product_title ?? ""), weak: who.weak, matched: who.matched, high,
+      deposit: link?.type === "deposit" || /\bdeposit\b/i.test(w.product_title ?? ""), weak: who.weak, matched: who.matched, high, txn: w.id, processor: "whop", refund: false,
     };
     if (w.status === "pending") { pending.push(p); continue; }
     if (amount <= 0) { skipPay(w.id, who.personId, at, "Fully refunded"); continue; }
@@ -306,28 +311,44 @@ export function buildModel(raw: Raw, o: { now: Date; readAt: string | null; even
   const attempts = raw.whop.filter((w) => w.status !== "paid" && w.status !== "pending").length;
   if (attempts) leftOut.push({ kind: "Payment", id: "attempts", name: `${attempts} Whop attempts`, day: null, reason: "Never went through" });
   for (const p of raw.ghlPayments) {
-    const refund = isRefund(p.type);
-    if (p.processor === "whop" && !refund) continue; // the same payment is read from Whop itself
+    const refund = isRefund(p), processor = (p.processor ?? "").toLowerCase();
+    if (processor === "whop" && !refund) continue; // the same payment is read from Whop itself
     const who = whose(p.contact_id, null, p.id), at = p.occurred_at ? +p.occurred_at : null;
     if (p.excluded) { skipPay(p.id, who.personId, at, "Marked excluded in GHL"); continue; }
+    if (processor !== "whop" && !VIA[processor]) { skipPay(p.id, who.personId, at, `Filed under ${p.processor || "no processor"}, so it can be a copy of a Whop payment`); continue; }
     if (!at) { skipPay(p.id, who.personId, null, "No payment date"); continue; }
     if (who.team) { skipPay(p.id, who.personId, at, "Test or team"); continue; }
     const row: Pay = {
       id: p.id, personId: who.personId, at, day: dayOf(at), amount: refund ? -Math.abs(p.amount) : p.amount, closer: null, type: "welcome",
-      via: VIA[p.processor ?? ""] ?? p.processor ?? "Not recorded", deposit: p.type === "deposit", weak: false, matched: who.matched, high: refund || p.amount >= HIGH_TICKET,
+      via: VIA[processor] ?? "Whop", deposit: p.type === "deposit", weak: false, matched: who.matched, high: p.amount >= HIGH_TICKET, txn: p.transaction_id, processor, refund,
     };
-    if (p.status === "pending") pending.push(row);
-    else if (p.status !== "succeeded") skipPay(p.id, who.personId, at, p.status ? `Payment status is ${p.status}` : "No payment status");
+    if (p.status === "pending") { if (!refund) pending.push(row); }
+    else if (refund ? !refundLanded(p) : p.status !== "succeeded") skipPay(p.id, who.personId, at, p.status ? `Payment status is ${p.status}` : "No payment status");
     else all.push(row);
   }
   all.sort((a, b) => a.at - b.at);
   const closedBy = new Set(calls.filter((c) => c.closed).map((c) => c.personId));
-  const payments = all.filter((p) => {
-    if (p.high || closedBy.has(p.personId)) return true;
+  const bought = all.filter((p) => !p.refund).filter((p) => {
+    // a small Whop payment is only high ticket when it's a deposit: a closed buyer can buy the $97 there too
+    if (p.high || (closedBy.has(p.personId) && (p.processor !== "whop" || p.deposit))) return true;
+    if (closedBy.has(p.personId)) {
+      skipPay(p.id, p.personId, p.at, "Under $1,000 on Whop, and not marked as a deposit");
+      flag(p, `${usd(p.amount)} payment not counted: it's under $1,000 on Whop and isn't marked as a deposit`, "If it's part of a high-ticket sale, set its type to deposit in GHL");
+      return false;
+    }
     skipPay(p.id, p.personId, p.at, "Under $1,000, and the buyer has no closed Sales Call");
     flag(p, `${usd(p.amount)} payment not counted: it's under $1,000 and the buyer has no closed Sales Call`, "If it's part of a high-ticket sale, file the Sales Call");
     return false;
   });
+  // a refund only comes off when what it refunds was counted: by its payment id (GHL can put an "r" in front), else that buyer's payments there
+  const counted = new Set(bought.map((p) => p.id)), byTxn = new Map(all.filter((p) => !p.refund && p.txn).map((p) => [`${p.processor}:${p.txn}`, p]));
+  const back = all.filter((p) => p.refund).filter((p) => {
+    const of = byTxn.get(`${p.processor}:${p.txn}`) ?? byTxn.get(`${p.processor}:${(p.txn ?? "").replace(/^r/, "")}`);
+    if (of ? counted.has(of.id) : bought.some((b) => b.personId === p.personId && b.processor === p.processor && b.at <= p.at)) return true;
+    skipPay(p.id, p.personId, p.at, "Refund of a payment that isn't counted");
+    return false;
+  });
+  const payments = [...bought, ...back].sort((a, b) => a.at - b.at);
   const paysBy = new Map<string, Pay[]>();
   for (const p of payments) push(paysBy, p.personId, p);
 
@@ -383,7 +404,7 @@ export function buildModel(raw: Raw, o: { now: Date; readAt: string | null; even
   const attendees: Attendee[] = raw.attendees.map((a, i) => {
     const day = dayOf(a.session_at), g = a.contact_id ? groupOfContact.get(a.contact_id) : undefined, w = web(day);
     w.by = "zoom"; w.attended = (w.attended ?? 0) + 1; w.at ??= +a.session_at;
-    return { id: `att:${i}`, personId: g ? know(g) : null, name: g ? null : a.name?.includes("@") ? "Joined by email address" : a.name, day, stayed: a.stayed };
+    return { id: `att:${i}`, personId: g ? know(g) : null, name: g ? null : safeName(a.name) ?? "Joined without a name", day, stayed: a.stayed };
   });
   for (const s of raw.sheet) {
     if (s.show_ups === null && s.sales === null) continue;
@@ -410,7 +431,7 @@ export function buildModel(raw: Raw, o: { now: Date; readAt: string | null; even
   const from: Model["from"] = { calls: callsFrom, payments: all[0]?.day ?? null, leads: leads[0]?.regs[0]!.day ?? null, spend: spend[0]?.day ?? null, webinars: webinars[0]?.day ?? null };
   const used = new Set<string | null>([...calls, ...payments, ...pending, ...leads, ...flags, ...attendees].map((r) => r.personId));
   for (const id of Object.keys(people)) if (!used.has(id)) delete people[id];
-  const plain = ({ weak: _w, matched: _m, high: _h, ...p }: Pay): Payment => p;
+  const plain = ({ weak: _w, matched: _m, high: _h, txn: _t, processor: _p, refund: _r, ...p }: Pay): Payment => p;
   return {
     now, today, readAt: o.readAt, trackedFrom: Object.values(from).filter((d): d is string => !!d).sort()[0] ?? o.start, from, full: { ...from, payments: paysFull },
     closers: raw.roster.map((c) => ({ key: c.key, name: c.name, left: left.includes(c.key) })), people,

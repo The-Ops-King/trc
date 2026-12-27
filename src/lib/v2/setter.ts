@@ -10,7 +10,7 @@ import type { SetterData } from "../setter-data.ts";
 import { desiredCards, windowVersions, STAGES, STAGE_LABEL } from "../setter-pipeline.ts";
 import { laWallTimeToUtc } from "../session.ts";
 import { addDays, isDay } from "./dates.mjs";
-import { dayOf } from "./model.ts";
+import { dayOf, safeName } from "./model.ts";
 
 /** Below this many leads a rate is shown but not judged. Above this share of leads still in their window, a miss isn't one yet. Both as on the Setter tab. */
 const MIN_SAMPLE = 10, OPEN_SHARE = 0.25, OUTCOME_COVERAGE = 0.8;
@@ -69,7 +69,7 @@ export function setterWeek(data: SetterData, asked: string | null, now: Date, sc
   const week = want < first ? first : want > last ? last : want, from = midnight(week), to = midnight(addDays(week, 7));
   const inWeek = (d: Date) => d >= from && d < to;
   // a contact with no name in GHL comes with their email instead, and emails don't leave the server
-  const nameOf = (id: string | null) => { const n = id ? data.names.get(id) : null; return n && !n.includes("@") ? n : "No name"; };
+  const nameOf = (id: string | null) => { return safeName(id ? data.names.get(id) : null) ?? "No name"; };
   const who = (id: string | null) => ({ name: nameOf(id), url: id ? `${link}${id}` : null });
   const user = (id: string) => (data.teamNames.get(id) ?? "No name").split("@")[0]!;
 
