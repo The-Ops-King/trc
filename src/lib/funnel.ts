@@ -3,7 +3,7 @@
 // so a popup always adds up to its card: one set of rows (funnel-sql.ts), counted here, listed on the page. Pure functions only,
 // so the tests can run them without a database.
 
-/** A Leap Welcome call (or reschedule) in the window, not cancelled, of the toggled host's (trc.onboarding_attribution). */
+/** A Leap Welcome call (or reschedule) in the window, not cancelled, of the toggled host's (trc.welcome_calls). */
 export type WelcomeCall = {
   id: string;
   email_key: string | null;      // null: no email on the booking or its contact; such a call is counted nowhere (count distinct skips it)
@@ -69,12 +69,21 @@ export type PeriodFunnel = {
 const distinct = (keys: Array<string | null>) => new Set(keys.filter((k): k is string => k !== null)).size;
 const cents = (n: number) => Math.round(n * 100) / 100;
 
+/**
+ * People none of whose calls has a result. The show rate leaves these out, so someone who showed and then rebooked (their new call has no
+ * result yet) must not be one of them: they would be left out of the people it divides by and still be counted as showed.
+ */
+function peopleWithNoResult(calls: WelcomeCall[]): number {
+  const known = new Set(calls.filter((c) => c.attended !== null).map((c) => c.email_key));
+  return distinct(calls.map((c) => c.email_key).filter((k) => !known.has(k)));
+}
+
 /** Every number of the section from its rows. */
 export function funnelFromRows({ calls, purchases, payments }: FunnelRows): PeriodFunnel {
   return {
     onb_booked: distinct(calls.map((c) => c.email_key)),
     onb_attended: attendedPeople(calls).length,
-    onb_unknown: distinct(calls.filter((c) => c.attended === null).map((c) => c.email_key)),
+    onb_unknown: peopleWithNoResult(calls),
     ht_buyers: distinct(purchases.map((p) => p.email_key)),
     ht_after_onb_attended: buyersFromCalls(purchases).length,
     ht_cash: cents(payments.reduce((a, p) => a + p.net_usd, 0)),

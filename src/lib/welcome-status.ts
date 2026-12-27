@@ -4,7 +4,7 @@
 // (the engine's Fathom review or the closer's end of day: showed, a disposition, or no_show for this slot), else Zoom (a prospect
 // stayed 5 minutes = showed; only the team and note-taker bots = no-show; call-attendance.ts), else no Zoom meeting opened at all =
 // no-show (2026-12-03, Tyler: "no-show means they scheduled a call, and didn't show up"). The rule is the show rate's: this reads
-// onboarding_attribution. A call with no evidence is left for a person.
+// welcome_calls. A call with no evidence is left for a person.
 //
 // Only ever confirmed → showed / noshow, never over a status someone set, and each booking at most once (trc.welcome_status_writes),
 // so a host's correction in GHL always stands. Writes only when WELCOME_STATUS=live; otherwise a dry run that lists what it would mark.
@@ -37,12 +37,12 @@ export async function reconcileWelcomeStatus(sql: postgres.Sql, creds: ghl.GhlCr
     select (select (cursor->>'backfilled')::boolean from trc.sync_state where source = 'ghl_appointments') as appts_done`;
   if (!state?.appts_done) return { mode, aborted: "the calendars have not been read in full yet", unmarked: 0, toMark: [], noEvidence: 0 };
 
-  // the show rate's own rule (onboarding_attribution.attended / attended_by, migrations 017-018), read from the view so the two can't
-  // differ; GHL's own mark is excluded by the "confirmed" filter, since that is what this fills in
+  // the show rate's own rule (welcome_calls.attended / attended_by, migration 028), read from the view so the two can't differ. Only the
+  // booking's current time: a call held before it was moved says nothing about the new one, and marking that showed is what 028 stopped; GHL's own mark is excluded by the "confirmed" filter, since that is what this fills in
   const rows = await sql<Array<{ id: string; start_at: Date; email: string | null; attended: boolean | null; attended_by: string | null }>>`
     select x.id, x.start_at, x.email_key as email, x.attended, x.attended_by
-    from trc.onboarding_attribution x
-    where x.appointment_status = 'confirmed'
+    from trc.welcome_calls x
+    where x.current_slot and x.appointment_status = 'confirmed'
       and x.start_at >= ${start.from} and x.start_at < now() - make_interval(hours => ${SETTLE_HOURS})
       and not exists (select 1 from trc.welcome_status_writes w where w.appointment_id = x.id)
     order by x.start_at`;

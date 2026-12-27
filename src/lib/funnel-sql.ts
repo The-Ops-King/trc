@@ -21,31 +21,24 @@ const named = (sql: Sql, inner: postgres.PendingQuery<postgres.Row[]>) => sql`
   from (${inner}) y`;
 
 /**
- * A buyer's GHL contact: the contact the engine linked their Whop payment to (its GHL Payment record; a buyer can pay Whop with an
- * email their GHL contact doesn't have, Chris Ailes 12/11), else their registration, else a contact with their email, else the
- * contact on their Shop Pay Payment record.
+ * Whether welcome call `o` (trc.welcome_calls) is the buyer's of `p` (trc.purchases or trc.paid_payments): the same GHL contact, or the
+ * same email. A buyer can pay with an email their booking doesn't have, so the email alone misses calls.
  */
-const contactOf = (sql: Sql) => sql`
-  coalesce(
-    (select gp.contact_id from trc.paid_payments p join trc.ghl_payments gp on gp.transaction_id = p.id
-      where p.email_key = x.email_key and p.source = 'whop' and gp.contact_id is not null order by p.paid_at desc limit 1),
-    (select r.contact_id from trc.registrations r where lower(r.email) = x.email_key and r.contact_id is not null order by r.created_at desc limit 1),
-    (select g.contact_id from trc.ghl_contacts g where lower(g.email) = x.email_key limit 1),
-    (select sc.contact_id from trc.paid_payments p join trc.ghl_payments sc on p.id = 'ghl_payment:' || sc.id
-      where p.email_key = x.email_key and p.source <> 'whop' and sc.contact_id is not null limit 1))`;
+export const sameBuyer = (sql: Sql, o: string, p: string) =>
+  sql`(${sql(o)}.contact_id = ${sql(p)}.contact_id or ${sql(o)}.email_key = ${sql(p)}.email_key)`;
 
-/** Welcome calls in [from, to), not cancelled, of `host` (a GHL user id; null = everyone's), each with what was bought after it. */
+/** Welcome calls held or booked in [from, to) (each on the day of its slot, trc.welcome_calls), not cancelled, of `host` (a GHL user id; null = everyone's), each with what was bought after it. */
 export function welcomeCalls(sql: Sql, from: Date, to: Date, host: string | null): Promise<WelcomeCall[]> {
   return named(sql, sql`
     select x.id, x.email_key, x.contact_id, x.start_at, x.attended, x.host_user_id,
            b.product_group as bought_group, b.first_paid_at as bought_at, b.cash_usd as bought_cash
-    from trc.onboarding_attribution x
+    from trc.welcome_calls x
     left join lateral (
       select p.product_group, p.first_paid_at, p.cash_usd from trc.purchases p
-      where p.email_key = x.email_key and trc.is_high_ticket(p.product_group) and p.first_paid_at >= x.start_at
+      where ${sameBuyer(sql, "x", "p")} and trc.is_high_ticket(p.product_group) and p.first_paid_at >= x.start_at
       order by p.first_paid_at limit 1
     ) b on true
-    where x.start_at >= ${from} and x.start_at < ${to} and coalesce(x.appointment_status, '') <> 'cancelled'
+    where x.start_at >= ${from} and x.start_at < ${to} and not x.cancelled
       and (${host}::text is null or x.host_user_id = ${host})`) as unknown as Promise<WelcomeCall[]>;
 }
 
@@ -55,14 +48,14 @@ export function welcomeCalls(sql: Sql, from: Date, to: Date, host: string | null
  */
 export function htPurchases(sql: Sql, from: Date, to: Date, host: string | null): Promise<HtPurchase[]> {
   return named(sql, sql`
-    select x.email_key, ${contactOf(sql)} as contact_id, x.product_group, x.first_paid_at, x.cash_usd, x.payment_type,
+    select x.email_key, x.contact_id, x.product_group, x.first_paid_at, x.cash_usd, x.payment_type,
            exists (select 1 from trc.paid_payments p where p.email_key = x.email_key and p.product_group = x.product_group and p.source = 'shop_pay') as shop_pay,
            exists (select 1 from trc.paid_payments p where p.email_key = x.email_key and p.product_group = x.product_group and p.source = 'stripe') as stripe,
            c.start_at as call_at, c.host_user_id as call_host_user_id
     from trc.purchases x
     left join lateral (
-      select o.start_at, o.host_user_id from trc.onboarding_attribution o
-      where o.email_key = x.email_key and o.start_at <= x.first_paid_at and o.attended
+      select o.start_at, o.host_user_id from trc.welcome_calls o
+      where ${sameBuyer(sql, "o", "x")} and o.start_at <= x.first_paid_at and o.attended and not o.cancelled
         and (${host}::text is null or o.host_user_id = ${host})
       order by o.start_at desc limit 1
     ) c on true
@@ -75,7 +68,7 @@ export function htPurchases(sql: Sql, from: Date, to: Date, host: string | null)
  */
 export function htPayments(sql: Sql, from: Date, to: Date): Promise<HtPayment[]> {
   return named(sql, sql`
-    select x.id, x.email_key, coalesce(sc.contact_id, ${contactOf(sql)}) as contact_id, x.product_group, x.paid_at, x.net_usd,
+    select x.id, x.email_key, coalesce(sc.contact_id, x.contact_id) as contact_id, x.product_group, x.paid_at, x.net_usd,
            x.source, x.method, pu.payment_type, coalesce(sc.closer, c.host_user_id) as closer, c.start_at as call_at
     from trc.paid_payments x
     -- a Shop Pay payment's buyer (GHL's Payment record) and the closer of their closed Sales Call at or before it (else the latest)
@@ -90,8 +83,8 @@ export function htPayments(sql: Sql, from: Date, to: Date): Promise<HtPayment[]>
     ) sc on true
     left join trc.purchases pu on pu.email_key = x.email_key and pu.product_group = x.product_group
     left join lateral (
-      select o.start_at, o.host_user_id from trc.onboarding_attribution o
-      where o.email_key = x.email_key and o.start_at <= x.paid_at and o.attended
+      select o.start_at, o.host_user_id from trc.welcome_calls o
+      where ${sameBuyer(sql, "o", "x")} and o.start_at <= x.paid_at and o.attended and not o.cancelled
       order by o.start_at desc limit 1
     ) c on true
     where trc.is_high_ticket(x.product_group) and x.paid_at >= ${from} and x.paid_at < ${to}`) as unknown as Promise<HtPayment[]>;

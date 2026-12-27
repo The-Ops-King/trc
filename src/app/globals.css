@@ -113,7 +113,7 @@ thead th { font-size: 11px; color: var(--muted); font-weight: 500; letter-spacin
 tbody tr:last-child td { border-bottom: none; }
 table.mini { font-size: 12px; }
 table.mini td { padding: 3px 0; border: none; position: static; background: none; }
-table.mini td:first-child { color: var(--muted); }
+table.mini td:first-child { color: var(--muted); white-space: normal; }
 table.mini td + td { padding-left: 10px; }
 
 /* Notices, details, definitions */
