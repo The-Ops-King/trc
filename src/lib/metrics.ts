@@ -100,7 +100,7 @@ export async function sessionMetrics(from: Date, to: Date, host: string | null =
     -- attendees matched to a contact (webinar-match.ts) who bought; the webinar room gives Zoom no emails, so this is by the match
     att_buy as (
       select pa.session_at, count(distinct pa.email_key)::int as n
-      from pa join trc.webinar_people wp on wp.session_at = pa.session_at and wp.email_key = pa.email_key
+      from pa join trc.webinar_people wp on wp.session_at = pa.session_at and (wp.email_key = pa.email_key or wp.contact_id = pa.contact_id)
       where trc.is_high_ticket(pa.product_group)   -- the same buyers as "Buyers from webinar"
       group by pa.session_at
     ),
@@ -210,7 +210,7 @@ export async function periodTotals(from: Date, to: Date): Promise<PeriodTotals> 
       (select coalesce(sum(net_usd), 0) from trc.paid_payments where paid_at >= ${from} and paid_at < ${to} and trc.is_high_ticket(product_group)) as cash_all,
       (select coalesce(sum(p.net_usd), 0) from trc.paid_payments p
         where p.paid_at >= ${from} and p.paid_at < ${to} and trc.is_high_ticket(p.product_group)
-          and exists (select 1 from trc.registrations r where lower(r.email) = p.email_key and r.session_at <= p.paid_at)) as cash_webinar`;
+          and exists (select 1 from trc.registrations r where (lower(r.email) in (p.email_key, lower(p.email)) or r.contact_id = p.contact_id) and r.session_at <= p.paid_at)) as cash_webinar`;
 
   const by_group = await sql<PeriodTotals["by_group"]>`
     select product_group, payment_type, count(*)::int as purchases, sum(cash_usd) as cash

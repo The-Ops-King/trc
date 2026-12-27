@@ -62,11 +62,21 @@ export async function resultsByAd(from: Date, to: Date): Promise<AdRow[]> {
       from trc.webinar_people where email_key is not null
       group by 1
     ),
-    paid as (
-      select email_key, min(paid_at) as first_paid,
+    payer as (
+      select email_key, array_agg(lower(email)) as emails, min(paid_at) as first_paid,
              min(paid_at) filter (where trc.is_high_ticket(product_group)) as first_ht,
              coalesce(sum(net_usd) filter (where trc.is_high_ticket(product_group)), 0) as ht_cash
       from trc.paid_payments group by email_key
+    ),
+    -- each buyer under one sign-up, whichever of their emails it has: one from before the sale if there is one
+    paid as (
+      select email_key, min(first_paid) as first_paid, min(first_ht) as first_ht, sum(ht_cash) as ht_cash
+      from (
+        select distinct on (y.email_key) reg.email_key, y.first_paid, y.first_ht, y.ht_cash
+        from payer y join reg on reg.email_key = y.email_key or reg.email_key = any(y.emails)
+        order by y.email_key, (reg.first_at <= coalesce(y.first_ht, y.first_paid)) desc, (reg.email_key = y.email_key) desc, reg.first_at
+      ) one
+      group by email_key
     ),
     people as (
       select reg.campaign, reg.adset, reg.ad,
