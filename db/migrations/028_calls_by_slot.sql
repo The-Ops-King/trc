@@ -9,8 +9,11 @@
 -- per slot (sales-tracker.ts classify).
 create view trc.welcome_calls as
 with booked as (
-  select appointment_id, slot_at from trc.sales_calls where slot_at is not null
-  union select id, start_at from trc.appointments where kind = 'onboarding'
+  select appointment_id, slot_at, bool_and(left_empty) as left_empty   -- moved away from with nothing filed: a meeting is that slot's last
+  from (
+    select appointment_id, slot_at, coalesce(outcome, '') = 'rescheduled' and disposition is null and recording_url is null as left_empty from trc.sales_calls where slot_at is not null
+    union all select id, start_at, false from trc.appointments where kind = 'onboarding'
+  ) b group by appointment_id, slot_at
 ),
 -- each Zoom meeting belongs to the nearest slot of its booking, within 3 hours (CALL_MATCH_MS). The rebuild stores only prospects as
 -- attendees (zoom-webhook.ts), so who is there is the prospect. True = held, false = nobody came, null = they came only briefly
@@ -19,7 +22,7 @@ zoom as (
          case when bool_or(coalesce(p.minutes, 0) >= 5) then true when not bool_or(p.minutes is not null) then false end as showed
   from trc.zoom_instances i
   cross join lateral (
-    select k.slot_at from booked k where k.appointment_id = i.appointment_id order by abs(extract(epoch from i.start_at - k.slot_at)) limit 1
+    select k.slot_at from booked k where k.appointment_id = i.appointment_id order by i.start_at not between k.slot_at - interval '3 hours' and k.slot_at + interval '3 hours', k.left_empty, abs(extract(epoch from i.start_at - k.slot_at)) limit 1
   ) n
   left join lateral (select max(za.minutes) as minutes from trc.zoom_attendees za where za.instance_uuid = i.uuid) p on true
   where i.kind = 'onboarding' and i.start_at between n.slot_at - interval '3 hours' and n.slot_at + interval '3 hours'
@@ -98,6 +101,8 @@ cross join lateral (
     -- 017's rule, for this slot: a past Zoom call nobody opened a meeting for, once Zoom has reported since. Not when its Sales Call says
     -- they showed, though that may be an earlier call's result: the two disagree, so a person decides
     when not z.met and not coalesce(s.says_showed, false)
+      and (x.zoom_attended is null or exists (select 1 from trc.zoom_instances i where i.appointment_id = x.id))   -- a verdict with no meeting on file: one was opened
+      and not exists (select 1 from trc.zoom_instances i where i.appointment_id = x.id and i.start_at between x.start_at - interval '3 hours' and x.start_at + interval '3 hours')
       and x.meeting_url ~* '^https?://([a-z0-9-]+\.)?zoom\.us/'
       and x.start_at >= timestamptz '2026-11-11 17:10:00+00'
       and x.start_at < now() - interval '3 hours'
