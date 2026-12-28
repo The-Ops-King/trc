@@ -357,7 +357,7 @@ test("sales tracker: a call after the person's sale is not a sales call, and clo
   const calls = read([call("ryan", 22), call("ryan", 23, { ...won, call_type: "follow_up" }), call("ryan", 28, { outcome: "rescheduled", call_type: "follow_up", duration_min: 15 }), call("ann", 10)]);
   const onboarding = calls.find((c) => c.slot_at!.getUTCDate() === 28)!;
   assert.equal(+onboarding.clientSince!, Date.UTC(2026, 11, 23, 18));
-  assert.ok(!onboarding.flags.includes("showed_no_disposition") && !onboarding.flags.includes("offer_unknown"));
+  for (const f of ["showed_no_disposition", "offer_unknown", "moved_after_call"] as const) assert.ok(!onboarding.flags.includes(f), f);
   const n = numbers(calls, span[0], span[1]);
   assert.deepEqual([n.onCalendar, n.showed, n.closes, n.clientCalls], [3, 3, 1, 1]);
   assert.equal(n.closeRate, 1 / 3);                               // per call (James's definition)

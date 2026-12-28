@@ -198,7 +198,7 @@ export function markSecondCloses(calls: Call[], paidAt: ReadonlyMap<string, Read
 }
 
 /** Checks that ask for a sales call's paperwork: nothing is owed on a call with someone who already bought. */
-const SALES_ONLY_FLAGS: ReadonlySet<Flag> = new Set(["not_filed", "outcome_not_filed", "showed_no_disposition", "offer_unknown", "follow_up_no_date"]);
+const SALES_ONLY_FLAGS: ReadonlySet<Flag> = new Set(["not_filed", "outcome_not_filed", "showed_no_disposition", "offer_unknown", "follow_up_no_date", "moved_after_call"]);
 
 /**
  * Tyler 12/28 (Daniel: "it was an onboarding call for someone I closed"; card "Drop onboarding, count people once"). A sale's booking gets
