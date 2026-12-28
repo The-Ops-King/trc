@@ -184,7 +184,7 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
         <Section title="Calls" intro="Every call that was on the calendar this period. Cancels count. A past call nobody filed is counted as a call but not as a show or a no-show.">
           <div className="grid g4">
             <Card title="Calls on calendar" value={String(n.onCalendar)} big sub={`${n.people} people · ${n.firstCalls} first calls · ${n.followUps} follow-ups`}
-              info={<>Showed + no-show + cancelled + not filed. Slots the engine marked rescheduled are not calls ({n.moved} this period), unless the call happened on them. Upcoming calls ({n.upcoming}) are not counted yet.</>} />
+              info={<>Showed + no-show + cancelled + not filed. Slots the engine marked rescheduled are not calls ({n.moved} this period), unless the call happened on them. Upcoming calls ({n.upcoming}) are not counted yet. Calls with someone who had already bought ({n.clientCalls} this period), such as onboarding, are left out.</>} />
             <Card title="Shows" value={String(n.showed)} sub={`${n.noShow} no-shows · ${n.cancelled} cancelled`} warn={notFiledWarn} />
             <Card title="Show rate" value={rate(n.showRate)} warn={notFiledWarn}
               info={<>Shows ÷ calls on calendar, cancels included. Calls not filed are left out of this rate until they are filed, so a blank never counts as a no-show.</>} />
@@ -203,8 +203,10 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
         <Section title="Results">
           <div className="grid g4">
             <Card title="Closes" value={String(n.closes)} big sub={`${n.deposits} deposits · ${n.pending} close pending`} info={<>Closed won only. Deposits and close pending are counted on their own.</>} />
-            <Card title="Close rate (calendar)" value={rate(n.closeRate)} info={<>Closes ÷ every call on the calendar, not just shows (James&apos;s definition).</>} />
-            <Card title="Close rate (shows)" value={rate(n.closeRateShows)} info={<>Closes ÷ shows.</>} />
+            <Card title="Close rate (calendar)" value={rate(n.closeRate)} sub={`${n.closes} of ${n.onCalendar} calls`}
+              info={<>Closes ÷ every call on the calendar, not just shows (James&apos;s definition). Calls after the person bought are not counted.</>} />
+            <Card title="Close rate (shows)" value={rate(n.closeRateShows)} sub={`${n.peopleClosed} of ${n.peopleShowed} people who showed`}
+              info={<>People who closed ÷ people who showed, each person once, however many calls it took. Calls after they bought are not counted.</>} />
             <Card title="Offers made" value={String(n.offers)} warn={n.offerUnknown ? `${n.offerUnknown} shows unknown` : undefined}
               info={<>Pitched = yes, or a disposition that means an offer was made (closed, deposit, pending, follow-up, lost, financing denied) when Pitched is blank.</>} />
           </div>
@@ -317,7 +319,7 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
                 <tr key={c.id}>
                   <td>{href ? <a href={href} target="_blank" rel="noopener noreferrer">{who(c)}</a> : who(c)}{c.followUp ? <span className="muted"> · follow-up</span> : null}{c.event ? <span className="muted"> · 3-day event</span> : null}</td>
                   <td>{slotText(c.slot_at!)}</td>
-                  <td>{STATUS_LABEL[c.status]}</td>
+                  <td>{c.clientSince ? `Client call, not counted (bought ${shortDay(laYmd(c.clientSince))})` : STATUS_LABEL[c.status]}</td>
                   <td className="muted">{c.outcome ?? "blank"}</td>
                   <td>{c.disposition ? DISPOSITION_LABEL[c.disposition] ?? c.disposition : "—"}</td>
                   <td>{c.objection ? OBJECTION_LABEL[c.objection] ?? c.objection : "—"}</td>
@@ -337,8 +339,9 @@ export default async function SalesTracker({ searchParams }: { searchParams: Pro
             <li><b>One call per slot</b>: when a booking moves, the engine opens a record for the new slot and marks the old one rescheduled. A rescheduled slot is not a call, unless a recording, call length, objection or disposition is on it (then it showed and was moved afterwards). <b>Filed only</b> turns that off and reads every outcome as GHL has it.</li>
             <li><b>Zoom</b> is read per call: the meeting on the booking's link that started within an hour of the call's time. A prospect in it for 5 minutes or more (not the team, not a note-taker bot) means the call happened; a shorter join (a quick rebook) says nothing either way, which counts as evidence like a recording; only the team or a bot in it means nobody came. No meeting seen says nothing. <b>Shows: Zoom</b> lets Zoom decide showed / no-show wherever it saw the call.</li>
             <li><b>Follow-up</b>: Call Type is follow-up, or the person already showed for an earlier call on the tracker, with any closer (a prospect Tiffany takes over from Daniel is not a new person in her view). The same goes for one sale, one close: a close repeating a sale another closer already closed is not counted again.</li>
+            <li><b>Client calls</b>: a call after the person&apos;s closed won call, with any closer (onboarding, a check-in), is not a sales call. It is left out of calls, shows, show rate and close rate, unless it closed a new sale. Cash filed on it still counts.</li>
             <li><b>Shop Pay</b>: a Sales Call whose person has a Shopify payment on their GHL Payment records (or, with no Payment record at all, whose Payment Terms say Shop Pay) was paid through Shop Pay, which the dashboard can&apos;t read yet. Its Cash Collected is the cash, it is never compared with Whop, and the webinar tab counts it as a payment on the day of the call.</li>
-            <li><b>Show rate</b> = shows ÷ (calls on calendar − not filed). <b>Cancels left out</b> = shows ÷ (shows + no-shows). <b>Each prospect once</b> = people who showed at least once ÷ people who showed or no-showed at least once. <b>Close rate</b> = closed won ÷ calls on calendar; on shows = closed won ÷ shows. <b>Cash per call</b> = Sales Call cash ÷ calls on calendar.</li>
+            <li><b>Show rate</b> = shows ÷ (calls on calendar − not filed). <b>Cancels left out</b> = shows ÷ (shows + no-shows). <b>Each prospect once</b> = people who showed at least once ÷ people who showed or no-showed at least once. <b>Close rate</b> = closed won ÷ calls on calendar; on shows = people who closed ÷ people who showed, each once. <b>Cash per call</b> = Sales Call cash ÷ calls on calendar.</li>
             <li><b>No Sales Call: count</b> adds {whose} bookings that never got a Sales Call (made before the engine wrote them, or missed): a cancelled one counts as a cancel, a past one as not filed. <b>Leave out</b> counts Sales Calls only.</li>
             <li><b>LEAP welcome / 3-day event</b>: a call is a 3-day event call when its person bought a 3-day event ticket (a paid order from a GHL funnel named like the event's) before the call was booked, and within 45 days of booking it. Every other call is a LEAP welcome call.</li>
             <li><b>Test and team</b> bookings (team emails, test domains) are left out, as everywhere on the dashboard.</li>

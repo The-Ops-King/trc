@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { SALES_TRACKER } from "./config.ts";
-import { bookingRows, bookingsWithoutRecord, cashMismatches, cashOf, classify, contractOf, markEventCalls, markSecondCloses, paidThroughStripe, moneyRows, isProspect, isShopPay, paidThroughShopPay, numbers, packageFromProducts, packageKey, salesCallRow, trackerPayments, zoomWithoutRecord, type Appt, type Person, type ZoomSeen } from "./sales-tracker.ts";
+import { bookingRows, bookingsWithoutRecord, cashMismatches, cashOf, classify, contractOf, markClientCalls, markEventCalls, markSecondCloses, paidThroughStripe, moneyRows, isProspect, isShopPay, paidThroughShopPay, numbers, packageFromProducts, packageKey, salesCallRow, trackerPayments, zoomWithoutRecord, type Appt, type Person, type ZoomSeen } from "./sales-tracker.ts";
 
 // The live TRC Sales Call records on 2026-11-20 (names, notes and links taken out), Nick's and one of Tiffany's.
 const raw = JSON.parse(readFileSync(new URL("./fixtures/sales-calls-2026-11-20.json", import.meta.url), "utf8"));
@@ -339,4 +339,51 @@ test("sales tracker: a result filed on a call that hasn't happened yet is not a 
   assert.deepEqual([late.status, late.flags.includes("recording_elsewhere")], ["not_filed", true]);
   assert.equal(only({}, null).status, "showed");
   assert.equal(only({}, { outcome: "cancelled" }).status, "showed");
+});
+
+test("sales tracker: a call after the person's sale is not a sales call, and close rate on shows counts each person once (Daniel 12/28, Ryan Samarel)", () => {
+  const base = rows.find((r: { closer: string | null; slot_at: Date | null }) => r.closer === "nick" && r.slot_at)!;
+  let i = 0;
+  const call = (who: string, day: number, o: object = {}) => ({ ...base, id: `c${++i}`, appointment_id: `c${i}`, contact_id: who, closer: "daniel", outcome: "showed", disposition: null, call_type: null,
+    pitched: null, cash_collected: null, contract_value: null, slot_at: new Date(Date.UTC(2026, 11, day, 18)), updated_at: null, recording_url: null, duration_min: null, objection: null, next_step_date: null, processors: undefined, payment_terms: null, ...o });
+  const won = { disposition: "closed_won", cash_collected: 9997, contract_value: 9997 };
+  const span = [new Date("2026-12-01T00:00:00Z"), new Date("2027-01-01T00:00:00Z")] as const;
+  const read = (list: ReturnType<typeof call>[], paid = new Map<string, Date[]>()) => {
+    const calls = classify(list, appts, none, { now: new Date("2026-12-28T20:00:00Z"), closers: ["daniel", "tiffany"], calendars: CAL, basis: "evidence", shows: "salescall" });
+    markSecondCloses(calls, paid); markClientCalls(calls);
+    return calls;
+  };
+  // Ryan: a call, the sale, then onboarding on the moved booking (GHL says rescheduled, the recording says it happened); Ann: showed, not sold
+  const calls = read([call("ryan", 22), call("ryan", 23, { ...won, call_type: "follow_up" }), call("ryan", 28, { outcome: "rescheduled", call_type: "follow_up", duration_min: 15 }), call("ann", 10)]);
+  const onboarding = calls.find((c) => c.slot_at!.getUTCDate() === 28)!;
+  assert.equal(+onboarding.clientSince!, Date.UTC(2026, 11, 23, 18));
+  assert.ok(!onboarding.flags.includes("showed_no_disposition") && !onboarding.flags.includes("offer_unknown"));
+  const n = numbers(calls, span[0], span[1]);
+  assert.deepEqual([n.onCalendar, n.showed, n.closes, n.clientCalls], [3, 3, 1, 1]);
+  assert.equal(n.closeRate, 1 / 3);                               // per call (James's definition)
+  assert.deepEqual([n.peopleClosed, n.peopleShowed, n.closeRateShows], [1, 2, 1 / 2]);
+  // a period holding only the onboarding has no sales calls: no rate, never 0%
+  const day = numbers(calls, new Date("2026-12-28T00:00:00Z"), span[1]);
+  assert.deepEqual([day.onCalendar, day.closeRate, day.closeRateShows, day.clientCalls], [0, null, null, 1]);
+
+  // sold by Daniel, checked in on by Tiffany: a client call in her view too; a no-show or a cancel after the sale is one as well
+  const across = read([call("stacy", 1, won), call("stacy", 11, { closer: "tiffany", disposition: "follow_up" }), call("stacy", 12, { outcome: "no_show" }), call("stacy", 13, { outcome: "cancelled" })]);
+  assert.equal(numbers(across.filter((c) => c.closer === "tiffany"), span[0], span[1]).onCalendar, 0);
+  const s = numbers(across, span[0], span[1]);
+  assert.deepEqual([s.onCalendar, s.noShow, s.cancelled, s.clientCalls], [1, 0, 0, 3]);
+
+  // a new sale to a client (a payment between) is a sales call; the same sale filed twice is not, and its extra cash still counts
+  const upsell = [call("lee", 1, won), call("lee", 15, { ...won, cash_collected: 12000 })];
+  const paidBetween = numbers(read(upsell, new Map([["lee", [new Date("2026-12-05T00:00:00Z")]]])), span[0], span[1]);
+  assert.deepEqual([paidBetween.closes, paidBetween.onCalendar, paidBetween.cashSalesCall], [2, 2, 21997]);
+  const twice = read(upsell);
+  const t = numbers(twice, span[0], span[1]);
+  assert.deepEqual([t.closes, t.onCalendar, t.cashSalesCall], [1, 1, 12000]);
+  assert.equal(moneyRows(twice, span[0], span[1]).reduce((a, c) => a + cashOf(c), 0), t.cashSalesCall);
+
+  // a deposit is not the sale: the call that closes it is a sales call. A slot moved away stays a moved slot
+  const dep = read([call("dee", 1, { disposition: "deposit", cash_collected: 500 }), call("dee", 3), call("dee", 5, won), call("dee", 6, { outcome: "rescheduled" })]);
+  const d = numbers(dep, span[0], span[1]);
+  assert.equal(d.moved, 1);
+  assert.ok(!dep.some((c) => c.clientSince && c.slot_at!.getUTCDate() <= 3));
 });

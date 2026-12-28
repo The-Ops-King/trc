@@ -6,7 +6,7 @@ import { EXTRA_TEAM_EMAILS, SALES_TRACKER } from "./config";
 import { rosterIn } from "./roster";
 import { closerOf } from "./roster-core";
 import { isTestOrTeam } from "./people";
-import { classify, markEventCalls, markSecondCloses, bookingRows, bookingsWithoutRecord, trackerPayments, packageFromProducts, isProspect, HELD_MINUTES, zoomWithoutRecord, type ZoomSeen, type Appt, type Basis, type Person, type SalesCallRow, type ShowSource, type WhopPayment } from "./sales-tracker";
+import { classify, markEventCalls, markSecondCloses, markClientCalls, bookingRows, bookingsWithoutRecord, trackerPayments, packageFromProducts, isProspect, HELD_MINUTES, zoomWithoutRecord, type ZoomSeen, type Appt, type Basis, type Person, type SalesCallRow, type ShowSource, type WhopPayment } from "./sales-tracker";
 
 const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 
@@ -93,6 +93,7 @@ async function loadSalesTrackerNow(o: { now: Date; closers: ReadonlyArray<string
   const paidAt = new Map<string, Date[]>();
   for (const p of paidRows) paidAt.set(p.contact_id, [...(paidAt.get(p.contact_id) ?? []), new Date(p.occurred_at)]);
   markSecondCloses(everyCall, paidAt);
+  markClientCalls(everyCall);
   const calls = everyCall.filter((c) => closers.includes(c.closer!));
   // 3-day event calls: the person bought an event ticket before booking (config.ts SALES_TRACKER.eventOrderSource)
   const ticketRows = await sql<Array<{ contact_id: string; paid_at: Date }>>`select contact_id, paid_at from trc.event_orders where contact_id is not null`;

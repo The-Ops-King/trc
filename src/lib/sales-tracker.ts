@@ -9,6 +9,8 @@
 //   (a recording, a call length, an objection, a disposition): then it is a call that showed and was moved afterwards.
 // - Calls on calendar = showed + no-show + cancelled + not filed (past slots nobody filed). Cancels count (James's definition).
 // - A blank is flagged, never counted as zero: a past call with no outcome is "not filed", not a no-show.
+// - A call after the person's sale (onboarding, a check-in) is not a sales call: it is in no count of calls, shows or rates (Tyler,
+//   2026-12-28, Daniel's onboarding call with Ryan Samarel). Close rate on shows counts each person once, however many calls the sale took.
 // - Close = closed_won only. Deposit and close pending are counted on their own.
 // - Cash: the Sales Call's Cash Collected and Whop's paid payments, side by side; they should match, and every person where
 //   they do not is listed. A Shop Pay sale (Payment Terms say Shop Pay: Tiffany's closes) is never on Whop, so it is counted on
@@ -154,6 +156,8 @@ export type Call = SalesCallRow & {
   event?: boolean;
   /** Tyler 12/17 ("only one call gets marked as closed won"): this close repeats the sale an earlier call already closed (markSecondCloses). */
   secondOf?: { id: string; at: Date; cash: number; contract: number };
+  /** The person had already bought when this call was held: when their first closed won call was (markClientCalls). Not a sales call. */
+  clientSince?: Date;
 };
 
 /**
@@ -190,6 +194,31 @@ export function markSecondCloses(calls: Call[], paidAt: ReadonlyMap<string, Read
         cash = Math.max(cash, c.cash_collected ?? 0); contract = Math.max(contract, c.contract_value ?? 0);
       } else { first = c; cash = c.cash_collected ?? 0; contract = c.contract_value ?? 0; }
     }
+  }
+}
+
+/** Checks that ask for a sales call's paperwork: nothing is owed on a call with someone who already bought. */
+const SALES_ONLY_FLAGS: ReadonlySet<Flag> = new Set(["not_filed", "outcome_not_filed", "showed_no_disposition", "offer_unknown", "follow_up_no_date"]);
+
+/**
+ * Tyler 12/28 (Daniel: "it was an onboarding call for someone I closed"; card "Drop onboarding, count people once"). A sale's booking gets
+ * moved to a new time for the onboarding, so the engine files one more Sales Call for it. GHL has no onboarding call type, so it is
+ * read from the sale itself: a call later than the person's first counted closed won call, with any closer, is a client call, unless it
+ * closed a sale of its own (closed won or deposit that markSecondCloses did not find to be the same sale). Call Type "follow-up" can't
+ * decide this: people buy on follow-ups. Run it after markSecondCloses, on every closer's calls. Money filed on a client call still counts.
+ */
+export function markClientCalls(calls: Call[]): void {
+  const sale = new Map<string, Date>();
+  for (const c of calls) {
+    if (!c.contact_id || !COUNTED.has(c.status) || c.disposition !== "closed_won") continue;
+    const was = sale.get(c.contact_id);
+    if (!was || c.slot_at! < was) sale.set(c.contact_id, c.slot_at!);
+  }
+  for (const c of calls) {
+    const at = c.contact_id ? sale.get(c.contact_id) : undefined;
+    if (!at || c.status === "moved" || c.slot_at! <= at || (CLOSE_DISPOSITIONS.has(c.disposition ?? "") && !c.secondOf)) continue;
+    c.clientSince = at;
+    c.flags = c.flags.filter((f) => !SALES_ONLY_FLAGS.has(f));
   }
 }
 
@@ -344,8 +373,10 @@ export type Numbers = {
   showRate: number | null;            // shows ÷ (calls on calendar − not filed): a rate only over calls whose result is known
   offers: number; offerUnknown: number;
   closes: number; deposits: number; pending: number; followUpDisp: number; lost: number; financingDenied: number; dq: number; noOffer: number;
-  closeRate: number | null;           // closes ÷ calls on calendar (James: every call on the calendar, not just shows)
-  closeRateShows: number | null;      // closes ÷ shows
+  closeRate: number | null;           // closes ÷ calls on calendar (James: every call on the calendar, not just shows), per call
+  peopleClosed: number;               // people who showed and closed, each once
+  closeRateShows: number | null;      // people who closed ÷ people who showed, each once (Tyler 2026-12-28)
+  clientCalls: number;                // calls held or booked after the person's sale, left out of every count above (markClientCalls)
   cashSalesCall: number; cashShopPay: number; cashStripe: number; contract: number; cashPerCall: number | null;   // cashShopPay / cashStripe: the parts of cashSalesCall paid through Shop Pay / Stripe
   showRateNoCancels: number | null;   // shows ÷ (shows + no-shows): cancels and calls not filed left out (James 12/18)
   peopleKnown: number; peopleShowed: number; prospectShowRate: number | null;   // each prospect once: showed at least once ÷ showed or no-showed at least once
@@ -366,7 +397,10 @@ export function moneyRows(calls: Call[], from: Date, to: Date): Call[] {
 }
 
 export function numbers(calls: Call[], from: Date, to: Date): Numbers {
-  const inRange = calls.filter((c) => c.slot_at! >= from && c.slot_at! < to);
+  const all = calls.filter((c) => c.slot_at! >= from && c.slot_at! < to);
+  // money counts wherever it is filed; every count of calls and people is of sales calls only
+  const paid = all.filter((c) => COUNTED.has(c.status));
+  const inRange = all.filter((c) => !c.clientSince);
   const counted = inRange.filter((c) => COUNTED.has(c.status));
   const n = (s: Status) => inRange.filter((c) => c.status === s).length;
   const showed = n("showed"), notFiled = n("not_filed"), onCalendar = counted.length;
@@ -383,9 +417,10 @@ export function numbers(calls: Call[], from: Date, to: Date): Numbers {
   for (const c of counted.filter((x) => !x.secondOf && (x.disposition === "closed_won" || x.disposition === "deposit" || x.disposition === "close_pending"))) {
     packages[c.package ?? ""] = (packages[c.package ?? ""] ?? 0) + 1;
   }
-  const cash = counted.reduce((a, c) => a + cashOf(c), 0);
+  const cash = paid.reduce((a, c) => a + cashOf(c), 0);
   const known = onCalendar - notFiled;
   const whoShowed = new Set(counted.filter((c) => c.status === "showed").map((c) => c.contact_id ?? c.id));
+  const whoClosed = new Set(counted.filter((c) => c.status === "showed" && c.disposition === "closed_won" && !c.secondOf).map((c) => c.contact_id ?? c.id));
   const whoKnown = new Set(counted.filter((c) => c.status === "showed" || c.status === "no_show").map((c) => c.contact_id ?? c.id));
   return {
     onCalendar, showed, noShow: n("no_show"), cancelled: n("cancelled"), notFiled, moved: n("moved"), upcoming: n("upcoming"),
@@ -397,9 +432,10 @@ export function numbers(calls: Call[], from: Date, to: Date): Numbers {
     offers: counted.filter((c) => c.offer === true).length, offerUnknown: counted.filter((c) => c.status === "showed" && c.offer === null).length,
     closes, deposits: d("deposit"), pending: d("close_pending"), followUpDisp: d("follow_up"), lost: d("lost"),
     financingDenied: d("financing_denied"), dq: d("dq"), noOffer: d("no_offer"),
-    closeRate: onCalendar ? closes / onCalendar : null, closeRateShows: showed ? closes / showed : null,
-    cashSalesCall: cash, cashShopPay: counted.filter((c) => paidThroughShopPay(c)).reduce((a, c) => a + cashOf(c), 0),
-    cashStripe: counted.filter((c) => paidThroughStripe(c)).reduce((a, c) => a + cashOf(c), 0), contract: counted.reduce((a, c) => a + contractOf(c), 0), cashPerCall: onCalendar ? cash / onCalendar : null,
+    closeRate: onCalendar ? closes / onCalendar : null, peopleClosed: whoClosed.size, closeRateShows: whoShowed.size ? whoClosed.size / whoShowed.size : null,
+    clientCalls: paid.length - counted.length,
+    cashSalesCall: cash, cashShopPay: paid.filter((c) => paidThroughShopPay(c)).reduce((a, c) => a + cashOf(c), 0),
+    cashStripe: paid.filter((c) => paidThroughStripe(c)).reduce((a, c) => a + cashOf(c), 0), contract: paid.reduce((a, c) => a + contractOf(c), 0), cashPerCall: onCalendar ? cash / onCalendar : null,
     objections, objectionBlank, packages,
   };
 }
