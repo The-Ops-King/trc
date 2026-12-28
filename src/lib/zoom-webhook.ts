@@ -4,7 +4,7 @@ import { EXTRA_TEAM_EMAILS, EXTRA_TEAM_NAMES, PITCH_MINUTE, WEBINAR_ZOOM_IDS } f
 import { isTestOrTeam } from "./people";
 import { CALL_MATCH_MS, callShowed, isBot } from "./call-attendance";
 import { nameKey } from "./webinar-match-core";
-import { audienceMiddle } from "./zoom-audience";
+import { audienceMiddle, isSessionAudience } from "./zoom-audience";
 export { eventRow, urlValidationAnswer, zoomSignatureOk } from "./zoom-webhook-core";
 
 // Turning stored Zoom joined/left events into attendance per instance (the webhook itself is in zoom-webhook-core.ts).
@@ -14,7 +14,8 @@ export { eventRow, urlValidationAnswer, zoomSignatureOk } from "./zoom-webhook-c
  * (rebuildDirty), so the numbers already stored follow the new rule. 1 = 2026-12-01: note-taker bots and EXTRA_TEAM_EMAILS are not
  * attendees, and a call showed only when a prospect stayed 5 minutes (call-attendance.ts).
  */
-export const ATTENDANCE_RULE = 2;   // 2 = 2026-12-07: the team is left out by full name too (EXTRA_TEAM_NAMES), not only by email
+export const ATTENDANCE_RULE = 3;   // 2 = 2026-12-07: the team is left out by full name too (EXTRA_TEAM_NAMES), not only by email
+                                    // 3 = 2026-12-28: a Zoom Webinar is a session's only when its audience registered for it (isSessionAudience)
 
 /** The team's emails, lower case: trc.team (the GHL users, synced) and the addresses GHL doesn't have (config.ts). */
 async function team(sql: postgres.Sql | postgres.TransactionSql): Promise<Set<string>> {
@@ -45,6 +46,17 @@ export async function setCallAttendance(sql: postgres.Sql | postgres.Transaction
   const showed = callShowed([...meetings.values()], (e, n) => isTestOrTeam(e, n, teamSet));
   await sql`update trc.appointments set zoom_attended = ${showed} where id = ${appointmentId}`;
   return showed;
+}
+
+/** Whether the people in a Zoom Webinar (its events, the team left out) are the ones registered for this session. */
+async function registeredFor(sql: postgres.Sql, sessionAt: Date, evs: ReadonlyArray<{ participant_key: string; email: string | null; name: string | null }>): Promise<boolean> {
+  const regs = await sql<Array<{ email: string | null; full_name: string | null }>>`select email, full_name from trc.registrations where session_at = ${sessionAt}`;
+  const full = (n: string | null) => { const k = nameKey(n); return k?.full ? k.key : null; };
+  const audience = [...new Map(evs.map((e) => [e.participant_key, { email: e.email, nameKey: full(e.name) }])).values()];
+  return isSessionAudience(audience, {
+    emails: new Set(regs.map((r) => r.email?.trim().toLowerCase()).filter((x): x is string => !!x)),
+    names: new Set(regs.map((r) => full(r.full_name)).filter((x): x is string => !!x)),
+  });
 }
 
 /** Webinar start can drift from the advertised time: a Zoom instance belongs to the session starting within this window. */
@@ -87,10 +99,14 @@ export async function rebuildInstance(sql: postgres.Sql, instanceUuid: string): 
   // The room can be open long before the webinar: on Nov 25 Tiffany opened it at 8:50 PT for the 11:00 webinar, and matching on when
   // the room opened found no session. A webinar is found from when its audience came in: the middle of their first joins.
   const matchAt = webinarRoom ? audienceMiddle(evs.filter((e) => !isStaff(e))) ?? start : start;
-  const [session] = !webinarRoom ? [] : await sql<Array<{ session_at: Date }>>`
+  const [atTime] = !webinarRoom ? [] : await sql<Array<{ session_at: Date }>>`
     select session_at from trc.registrations
     where session_at between ${new Date(matchAt.getTime() - MATCH_AFTER_MS)} and ${new Date(matchAt.getTime() + MATCH_BEFORE_MS)}
     group by session_at order by abs(extract(epoch from session_at - ${matchAt}::timestamptz)) limit 1`;
+  // A Zoom Webinar at a session's time can be another event (the 3-day workshop): it is the session's only when the people in it
+  // registered for the session. The Personal Meeting Room gives no emails and is only ever the webinar, so it goes by time alone.
+  const session = atTime && first.zoom_type === "webinar" && !(await registeredFor(sql, atTime.session_at, evs.filter((e) => !isStaff(e)))) ? undefined : atTime;
+  if (atTime && !session) console.warn(`[zoom] ${first.zoom_id} "${first.topic}" ran at the ${atTime.session_at.toISOString()} webinar's time, but its audience isn't registered for that webinar: not counted as it`);
   const [call] = webinarRoom ? [] : await sql<Array<{ id: string }>>`
     select id from trc.appointments
     where kind = 'onboarding' and meeting_url like ${"%" + first.zoom_id + "%"}
