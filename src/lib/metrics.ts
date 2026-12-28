@@ -6,6 +6,7 @@ import { daily, highTicketBuyers, loadFunnelPeople, loadTargets, ltvCac, results
 import { registrantsBySession, type FunnelPerson } from "./partials.ts";
 
 import { PITCH_MINUTE } from "./config";
+import { earlierWebinarsNeeded, lastWebinarDates } from "./webinar-compare.ts";
 import { funnelFromRows, type FunnelRows, type PeriodFunnel } from "./funnel.ts";
 import { funnelRows, sameBuyer } from "./funnel-sql.ts";
 export { PITCH_MINUTE };
@@ -321,10 +322,22 @@ async function loadDashboardNow(from: Date, to: Date, prevFrom: Date, sessionsTo
   const people = funnelPeople.people;
   withPeopleRegistrants(sessions, people, from, sessionsTo);
   withPeopleRegistrants(pSessions, people, prevFrom, from);
+  // The webinars the webinar cards compare with when the period before held none; null = the period before, as every other number.
+  const now = new Date();
+  const need = earlierWebinarsNeeded(sessions.filter((s) => s.session_at <= now && s.session_at < to), pSessions);
+  let earlier: SessionRow[] | null = null;
+  if (need) {
+    const dates = await step("earlier.dates", () => lastWebinarDates(db(), prevFrom, need));
+    if (dates.length) {
+      const keep = new Set(dates.map((d) => +d));
+      earlier = withPeopleRegistrants(await step("earlier.sessionMetrics", () => sessionMetrics(dates[0]!, prevFrom, host)), people, dates[0]!, prevFrom)
+        .filter((s) => keep.has(+s.session_at)).sort((a, b) => +a.session_at - +b.session_at);
+    }
+  }
   withPeopleRegistrants(weekSessions, people, weeks.lastMon, weeks.nextMon);
   const thisWeekPeople = registrantsBySession(people, weeks.thisMon, weeks.nextMon).total;
   const lastWeekPeople = registrantsBySession(people, weeks.lastMon, weeks.thisMon).total;
   const asOf = registrantsBySession(people, weeks.lastMon, weeks.thisMon, new Date(Date.now() - 7 * 86_400_000));
   const lastWeekAsOf = { bySession: [...asOf.bySession].map(([k, n]) => ({ session_at: new Date(k), registrants: n })), total: asOf.total };
-  return { totals, funnel, sessions, sync, lastOk, paymentsAt, pTotals, pFunnel, pSessions, weekSessions, thisWeekPeople, lastWeekPeople, lastWeekAsOf, targets, ads, days, buyers, ltv, pLtv, funnelPeople };
+  return { totals, funnel, sessions, sync, lastOk, paymentsAt, pTotals, pFunnel, pSessions, earlier, weekSessions, thisWeekPeople, lastWeekPeople, lastWeekAsOf, targets, ads, days, buyers, ltv, pLtv, funnelPeople };
 }
