@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { hasSession } from "@/lib/guard";
 import { env } from "@/lib/env";
+import { earlierLabel } from "@/lib/webinar-compare";
 import { loadDashboard, laDay, PITCH_MINUTE, type PeriodFunnel, type PeriodTotals, type SessionRow } from "@/lib/metrics";
 import type { AdRow, LtvCac } from "@/lib/dash";
 import { adKey, countPartials, partialsByAd, partialsBySession, registrantsOf, type FunnelPerson, type PartialCounts } from "@/lib/partials.ts";
@@ -208,7 +209,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   const checked = accuracy ? summary(accuracy.checks) : null;
   // Webinar attendees since Dec 1 who could not be matched to a registrant, so get no attended tag (webinar-tags.ts). Never fatal.
   const webinarUnmatched = await serial(() => webinarMatches(db())).then((w) => w.matches.filter((m) => !m.contact_id), () => null);
-  const { totals, funnel, sessions, sync, lastOk, paymentsAt, pTotals, pFunnel, pSessions, weekSessions, thisWeekPeople, lastWeekPeople, lastWeekAsOf, targets: t, ads, days: dayRows, buyers, ltv, pLtv, funnelPeople } = data;
+  const { totals, funnel, sessions, sync, lastOk, paymentsAt, pTotals, pFunnel, pSessions, earlier, weekSessions, thisWeekPeople, lastWeekPeople, lastWeekAsOf, targets: t, ads, days: dayRows, buyers, ltv, pLtv, funnelPeople } = data;
   const pc = countPartials(funnelPeople.people, from, to, funnelPeople.adDays, laDay);
   const ppc = countPartials(funnelPeople.people, prevFrom, from, funnelPeople.adDays, laDay);
 
@@ -232,6 +233,9 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   const held = sessions.filter((s) => s.session_at <= now && s.session_at < to);
   const cur = figures(totals, funnel, held, ltv, pc, funnelPeople.people);
   const prev = figures(pTotals, pFunnel, pSessions, pLtv, ppc, funnelPeople.people);
+  // The webinar cards only: when the period before held no webinar, the last earlier ones stand in (webinar-compare.ts).
+  const prevWeb = earlier ? figures(pTotals, pFunnel, earlier, pLtv, ppc, funnelPeople.people) : prev;
+  const webLabel = earlier ? earlierLabel(earlier.map((s) => s.session_at)) : vsLabel;
   const upcoming = custom ? [] : sessions.filter((s) => s.session_at > now).reverse();
   const inWeek = (start: Date, end: Date) => weekSessions.filter((x) => x.session_at >= start && x.session_at < end).slice().sort((a, b) => +a.session_at - +b.session_at);
   const thisWeek = inWeek(weeks.thisMon, weeks.nextMon), lastWeek = inWeek(weeks.lastMon, weeks.thisMon);
@@ -331,7 +335,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
             </form>
           </div>
           <p className="summary">
-            Showing <b>{periodLabel}</b> · compared with <b>{days === 1 ? shortDay(prevToYmd) : `${shortDay(shiftDays(fromYmd, -days))} – ${shortDay(prevToYmd)}`}</b> · calls: <b>{callsBy}</b> · times Pacific
+            Showing <b>{periodLabel}</b> · compared with <b>{days === 1 ? shortDay(prevToYmd) : `${shortDay(shiftDays(fromYmd, -days))} – ${shortDay(prevToYmd)}`}</b>{earlier && <> (no webinar held then; webinar cards: <b>{webLabel}</b>)</>} · calls: <b>{callsBy}</b> · times Pacific
           </p>
         </div>
       </div>
@@ -348,7 +352,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
           <Card big title="Webinar attendance" value={pctOf(cur.attendance)} target={tgt(t.attendanceRate, "%")} flag={f.attendance}
             sub={`${num(cur.attendees)} of ${num(cur.attRegs)} registered`}
             info={<p>People who showed up ÷ people registered for that webinar, for webinars held in this period. From Zoom (Tiffany&apos;s room) when it has the webinar, otherwise the show-ups the team types into the tracker.</p>}
-            delta={<Delta cur={cur.attendance} prev={prev.attendance} kind="rate" label={vsLabel} />} />
+            delta={<Delta cur={cur.attendance} prev={prevWeb.attendance} kind="rate" label={webLabel} />} />
           <Card big title={hostPick ? `${hostPick.name}'s welcome call show rate` : "Welcome call show rate"} value={pctOf(cur.showRate)} target={tgt(t.show, "%")} flag={f.show}
             sub={`${num(cur.onbShowed)} of ${num(cur.onbKnown)} people with a result`}
             warn={onbUnknown ? `${num(onbUnknown)} without a result` : undefined}
@@ -477,24 +481,24 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
               sub={`${num(cur.attendees)} of ${num(cur.attRegs)} registered${withZoom.length ? ` · ${num(cur.zoomMatched)} of ${num(cur.zoomAttendees)} on Zoom matched to a GHL contact` : ""}${fromTracker ? ` · ${fromTracker} from the tracker` : ""}`}
               info={<><p>Attendees ÷ registrants of the same webinars. Every person in the Zoom room counts (the team and note-takers don&apos;t), whether or not they could be matched to a GHL contact.</p><p>Matched = their email, or their exact Zoom name, belongs to exactly one registrant or GHL contact. Only matched attendees can count toward attendee → buyer, attended per ad, and the attended tags. Every registrant is a GHL contact: registrations are GHL form submissions.</p></>}
               needs={withAtt.length ? undefined : "Zoom or the tracker"}
-              delta={<Delta cur={cur.attendance} prev={prev.attendance} kind="rate" label={vsLabel} />} />
+              delta={<Delta cur={cur.attendance} prev={prevWeb.attendance} kind="rate" label={webLabel} />} />
             <Card n={4} title="Stayed to pitch" value={pctOf(cur.stayed)} target={tgt(t.stayedRate, "%")} flag={f.stayed}
               sub={`still on ${PITCH_MINUTE} min in · ${withZoom.length} Zoom webinar${withZoom.length === 1 ? "" : "s"}`}
               needs={withZoom.length ? undefined : "a Zoom webinar in these dates (from Nov 12)"}
               info={<p>Attendees still in Tiffany&apos;s Zoom room {PITCH_MINUTE} minutes after the webinar's advertised start (not when the room opened) ÷ attendees. Zoom only: the tracker has counts, not who stayed.</p>}
-              delta={<Delta cur={cur.stayed} prev={prev.stayed} kind="rate" label={vsLabel} />} />
+              delta={<Delta cur={cur.stayed} prev={prevWeb.stayed} kind="rate" label={webLabel} />} />
             <Card n={5} title="Buyers from webinar" value={num(cur.buyers)} sub={`of ${num(cur.registered)} registered · Whop + Shop Pay + Stripe`}
               info={<p>People who bought a high-ticket offer (Ignite or Mastermind, on Whop or through Shop Pay) after registering for one of these webinars, each counted once. The $97 sales are counted on their own.</p>}
-              delta={<Delta cur={cur.buyers} prev={prev.buyers} kind="count" label={vsLabel} />} />
+              delta={<Delta cur={cur.buyers} prev={prevWeb.buyers} kind="count" label={webLabel} />} />
             <Card n={6} title="$ from webinar" value={usd(cur.cash)} sub="high-ticket cash from those buyers (Whop + Shop Pay + Stripe), net of refunds"
-              delta={<Delta cur={cur.cash} prev={prev.cash} kind="count" label={vsLabel} money />} />
+              delta={<Delta cur={cur.cash} prev={prevWeb.cash} kind="count" label={webLabel} money />} />
             <Card n={7} title="Attendee → buyer" value={pctOf(cur.attBuyer)} target={tgt(t.webinarConversion, "%")} flag={f.attBuyer}
               sub={`attended in Zoom, then bought · ${num(cur.zoomMatched)} of ${num(cur.zoomAttendees)} attendees matched`} needs={withZoom.length ? undefined : "a Zoom webinar in these dates (from Nov 12)"}
               info={<p>Attendees matched to a GHL contact (by email or exact name) who bought (Whop or Shop Pay) ÷ all Zoom attendees. An attendee who couldn&apos;t be matched can&apos;t be seen buying, so this is a floor. Zoom only: the tracker&apos;s show-ups have no names.</p>}
-              delta={<Delta cur={cur.attBuyer} prev={prev.attBuyer} kind="rate" label={vsLabel} />} />
+              delta={<Delta cur={cur.attBuyer} prev={prevWeb.attBuyer} kind="rate" label={webLabel} />} />
             <Card title="$97 sales on the webinar" value={usd(cur.lmCash)} sub={`${num(cur.lmBuys)} sales · ${pctOf(rate(cur.lmBuys, cur.attendees))} of attendees · tracker`}
               info={<p>The $97 offer sold on the webinar, as the team records it in the tracker (it&apos;s processed in an account this dashboard can&apos;t reach). Not part of $ from webinar.</p>}
-              delta={<Delta cur={cur.lmCash} prev={prev.lmCash} kind="count" label={vsLabel} money />} />
+              delta={<Delta cur={cur.lmCash} prev={prevWeb.lmCash} kind="count" label={webLabel} money />} />
           </div>
           {upcoming.length > 0 && (
             <p className="small muted">Next: {upcoming.map((s) => `${sessionLabel(s.session_at)} (${num(s.registrants)} registered)`).join(" · ")}</p>
