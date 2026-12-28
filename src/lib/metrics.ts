@@ -266,7 +266,7 @@ export async function lastSuccessfulSync(): Promise<Date | null> {
 export async function lastSync() {
   const sql = db();
   const [row] = await sql<Array<{ started_at: Date; finished_at: Date | null; ok: boolean | null; detail: Record<string, { ok: boolean; skipped?: string; error?: string }> | null }>>`
-    select started_at, finished_at, ok, detail from trc.sync_runs where trigger <> 'payments' order by id desc limit 1`;
+    select started_at, finished_at, ok, detail from trc.sync_runs where trigger not in ('payments', 'recount') order by id desc limit 1`;
   return row ?? null;
 }
 

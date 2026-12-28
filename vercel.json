@@ -4,6 +4,7 @@
   "crons": [
     { "path": "/api/cron/sync", "schedule": "0 14 * * *" },
     { "path": "/api/cron/sync?source=hourly", "schedule": "7 * * * *" },
+    { "path": "/api/cron/sync?source=recount", "schedule": "26 10 * * *" },
     { "path": "/api/cron/sync?source=payments", "schedule": "3-58/5 * * * *" }
   ]
 }
