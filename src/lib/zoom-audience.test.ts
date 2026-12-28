@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { audienceMiddle, isSessionAudience } from "./zoom-audience.ts";
+import { openStore } from "./store.ts";
+import { instancesToRebuild, audienceMiddle, isSessionAudience } from "./zoom-audience.ts";
 
 const ev = (k: string, at: string, event = "meeting.participant_joined") => ({ event, participant_key: k, at: new Date(at) });
 
@@ -25,4 +26,21 @@ test("a Zoom Webinar is a session's only when its audience registered for it (De
   // the webinar: registrants by email or name, plus people who came from another session
   assert.equal(isSessionAudience([p("Ann@X.com"), p("other@x.com", "caralee"), p("late@x.com"), p("moved@x.com")], registered), true);
   assert.equal(isSessionAudience([], registered), true);
+});
+
+test("a webinar that matched nobody is looked at again once registrations at its time are read, and only then", async () => {
+  const store = await openStore(null);
+  const { sql } = store;
+  try {
+    const at = new Date("2026-12-23T17:05:00Z"), session = new Date("2026-12-23T17:00:00Z"), checked = new Date("2026-12-23T18:00:00Z");
+    const ev = (uuid: string, zoom_type: string) => ({ event: `${zoom_type}.participant_joined`, zoom_type, zoom_id: "1", instance_uuid: uuid, participant_key: "p", at });
+    await sql`insert into trc.zoom_events ${sql([ev("web", "webinar"), ev("call", "meeting")])}`;
+    await sql`insert into trc.zoom_unmatched (instance_uuid, rebuilt_through, checked_at) values ('web', 99, ${checked}), ('call', 99, ${checked})`;
+    const reg = (id: string, session_at: Date, synced_at: Date) => ({ submission_id: id, form_id: "f", email: `${id}@x.com`, created_at: at, session_at, synced_at });
+    const due = async () => (await instancesToRebuild(sql, 10, 3)).map((r) => r.instance_uuid);
+    await sql`insert into trc.registrations ${sql([reg("before", session, new Date(+checked - 1000)), reg("other-day", new Date("2026-12-28T17:00:00Z"), new Date(+checked + 1000))])}`;
+    assert.deepEqual(await due(), []);
+    await sql`insert into trc.registrations ${sql([reg("later", session, new Date(+checked + 1000))])}`;
+    assert.deepEqual(await due(), ["web"]);
+  } finally { await store.close(); }
 });

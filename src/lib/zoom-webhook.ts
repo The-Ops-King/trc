@@ -4,7 +4,7 @@ import { EXTRA_TEAM_EMAILS, EXTRA_TEAM_NAMES, PITCH_MINUTE, WEBINAR_ZOOM_IDS } f
 import { isTestOrTeam } from "./people";
 import { CALL_MATCH_MS, callShowed, isBot } from "./call-attendance";
 import { nameKey } from "./webinar-match-core";
-import { audienceMiddle, isSessionAudience } from "./zoom-audience";
+import { audienceMiddle, instancesToRebuild, isSessionAudience } from "./zoom-audience";
 export { eventRow, urlValidationAnswer, zoomSignatureOk } from "./zoom-webhook-core";
 
 // Turning stored Zoom joined/left events into attendance per instance (the webhook itself is in zoom-webhook-core.ts).
@@ -160,19 +160,13 @@ export async function rebuildInstance(sql: postgres.Sql, instanceUuid: string): 
 export const stayedToPitch = (start: Date, lastLeave: Date | null) => !!lastLeave && lastLeave.getTime() >= start.getTime() + PITCH_MINUTE * 60_000;
 
 /**
- * Rebuild every instance with events no rebuild has read yet (trc.zoom_dirty), one after another. Called after the webhook has
+ * Rebuild every instance that needs it (instancesToRebuild), one after another. Called after the webhook has
  * answered Zoom, before the dashboard reads attendance, and by the daily sync, so attendance is current whichever runs first.
  * Two servers rebuilding the same instance at once read the same events; if their writes clash one fails (logged) and the other's
  * result stands, so no lock is needed.
  */
 export async function rebuildDirty(sql: postgres.Sql, limit = 50): Promise<{ rebuilt: number; left: number }> {
-  // instances with events no rebuild has read, then instances last rebuilt under an older attendance rule (ATTENDANCE_RULE)
-  const dirty = await sql<Array<{ instance_uuid: string }>>`
-    (select instance_uuid from trc.zoom_dirty order by last_event_id limit ${limit + 1})
-    union
-    (select i.uuid from trc.zoom_instances i
-     where i.attendance_rule < ${ATTENDANCE_RULE} and exists (select 1 from trc.zoom_events e where e.instance_uuid = i.uuid)
-     order by i.start_at limit ${limit + 1})`;
+  const dirty = await instancesToRebuild(sql, limit + 1, ATTENDANCE_RULE);
   let rebuilt = 0;
   for (const d of dirty.slice(0, limit)) {
     try { await rebuildInstance(sql, d.instance_uuid); rebuilt++; }
