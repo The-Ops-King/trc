@@ -9,7 +9,8 @@ import { postDailyReport } from "@/lib/slack";
 export const maxDuration = 800;
 
 // Called by Vercel Cron (vercel.json), which sends "Authorization: Bearer $CRON_SECRET": every hour with ?source=hourly, and once a
-// day without it, which also posts the Slack report; every 5 minutes with ?source=payments (the payments only).
+// day without it, which also posts the Slack report; every 5 minutes with ?source=payments (the payments only);
+// and every night with ?source=recount (the accuracy check).
 export async function GET(request: Request) {
   const secret = env.cronSecret();
   const auth = request.headers.get("authorization") ?? "";
@@ -20,6 +21,11 @@ export async function GET(request: Request) {
   // every 5 minutes: only the payments (Whop, GHL's Payment and Sales Call records), so a sale shows within minutes, not the hour
   if (source === "payments") {
     const sync = await syncNow("payments", 120_000);
+    return NextResponse.json({ ok: sync.ok, ...(sync.skipped ? { skipped: sync.skipped } : {}), results: sync.results });
+  }
+  // every night: every source read whole again and the page's numbers counted a second way (recount.ts)
+  if (source === "recount") {
+    const sync = await syncNow("recount", 700_000);
     return NextResponse.json({ ok: sync.ok, ...(sync.skipped ? { skipped: sync.skipped } : {}), results: sync.results });
   }
   const hourly = source === "hourly";

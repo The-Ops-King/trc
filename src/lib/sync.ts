@@ -25,6 +25,8 @@ import { reconcileWebinarTags, summarizeWebinarTags } from "./webinar-tags";
 import { CALL_MATCH_MS } from "./call-attendance";
 import { checkSyncHealth } from "./sync-health";
 import { runSheetCheck } from "./sheet-check";
+import { runRecount, stamps } from "./recount";
+import { mayRemove } from "./recount-core";
 import { reconcileSetterPipeline, reconcileSetterTags, summarizeSetterPipeline, summarizeSetterTags, syncMessages, syncSetterFields } from "./setter";
 
 const DAY = 86_400_000;
@@ -69,15 +71,17 @@ async function syncTeam(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
 // ---------------------------------------------------------------------------
 // GHL: webinar registrations (form submissions)
 // ---------------------------------------------------------------------------
-async function syncRegistrations(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
+/** `full` (the nightly run): every submission since BACKFILL_START, so one edited in GHL after the hourly run read it is corrected. */
+async function syncRegistrations(c: Ctx, creds: ghl.GhlCreds, full = false): Promise<Result> {
   const team = await teamEmails(c.sql);
   const cursor = (await getCursor<Record<string, string>>(c.sql, "ghl_registrations")) ?? {};
   const endAt = ymd(new Date(Date.now() + DAY));
   const counts: Record<string, number> = {};
+  const seen: string[] = [];
   let complete = true;
 
   for (const form of REGISTRATION_FORMS) {
-    const startAt = cursor[form.id] ?? BACKFILL_START;
+    const startAt = full ? BACKFILL_START : cursor[form.id] ?? BACKFILL_START;
     let page = 1;
     let n = 0;
     while (true) {
@@ -113,7 +117,9 @@ async function syncRegistrations(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
             session_at = excluded.session_at, synced_at = now()`;
       }
       n += rows.length;
-      if (!r.meta.nextPage || !rows.length) break;
+      seen.push(...rows.map((x) => x.submission_id));
+      // the page GHL sent, not what is left of it: a page of only test entries is not the last page
+      if (!r.meta.nextPage || !r.submissions.length) break;
       page = r.meta.nextPage;
     }
     counts[form.name] = n;
@@ -127,13 +133,17 @@ async function syncRegistrations(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
   await setCursor(c.sql, "ghl_registrations", cursor);
   const [unparsed] = await c.sql<{ n: number }[]>`
     select count(*)::int as n from trc.registrations where session_at is null and session_label is not null`;
-  return { ok: true, detail: { upserted: counts, complete, unparsedSessionLabels: unparsed?.n ?? 0 } };
+  // registrations GHL's form no longer has are reported, not removed: the person did register, and a deleted contact may be why
+  const gone = full && complete && seen.length ? (await c.sql<{ submission_id: string }[]>`
+    select submission_id from trc.registrations where not (submission_id = any(${seen}::text[]))`).map((x) => x.submission_id) : [];
+  return { ok: true, detail: { upserted: counts, complete, unparsedSessionLabels: unparsed?.n ?? 0, ...(full ? { gone } : {}) } };
 }
 
 // ---------------------------------------------------------------------------
 // GHL: calendar appointments
 // ---------------------------------------------------------------------------
-async function syncAppointments(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
+/** `full` (the nightly run): back to BACKFILL_START, and a booking GHL no longer returns is removed, not only the ones it marks deleted. */
+async function syncAppointments(c: Ctx, creds: ghl.GhlCreds, full = false): Promise<Result> {
   // The first pass reads every calendar back to APPOINTMENTS_FROM ("never booked a call" means ever), one calendar at a time,
   // remembering each finished one, so a pass longer than one run carries on where it stopped. After that, 45 days back.
   const cursor = await getCursor<{ backfilled?: boolean; done?: string[] }>(c.sql, "ghl_appointments");
@@ -141,6 +151,10 @@ async function syncAppointments(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
   const to = Date.now() + 60 * DAY;
   let upserted = 0;
   let removed = 0;
+  const seen: string[] = [];
+  const readFrom = new Date(`${BACKFILL_START}T00:00:00Z`).getTime();
+  // a full read only makes sense once the first pass has read everything
+  const whole = full && !!cursor?.backfilled;
   // Every calendar in the location: a partial is someone who never booked a call on any of them (Tyler, 2026-11-13). What each one
   // is comes from its name in GHL (calendar-kind.ts: every "Leap Welcome Call" calendar is a welcome call, whoever's it is); the
   // rest are 'other'. A calendar whose kind changed moves its stored bookings with it, so a renamed or new calendar counts back to
@@ -157,7 +171,7 @@ async function syncAppointments(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
   if (rekinded) await c.sql`delete from trc.zoom_unmatched`;
 
   for (const cal of calendars) {
-    const from = cursor?.backfilled ? Date.now() - 45 * DAY : done.has(cal.id) ? null : new Date(`${APPOINTMENTS_FROM}T00:00:00Z`).getTime();
+    const from = whole ? readFrom : cursor?.backfilled ? Date.now() - 45 * DAY : done.has(cal.id) ? null : new Date(`${APPOINTMENTS_FROM}T00:00:00Z`).getTime();
     if (from === null) continue;
     for (let start = from; start < to; start += 30 * DAY) {
       if (outOfTime(c)) {
@@ -190,9 +204,17 @@ async function syncAppointments(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
             booked_at = coalesce(excluded.booked_at, trc.appointments.booked_at),
             synced_at = now()`;
         upserted += rows.length;
+        seen.push(...rows.map((x) => x.id));
       }
     }
     done.add(cal.id);
+  }
+  if (whole) {
+    const inRange = c.sql`calendar_id in ${c.sql(calendars.map((k) => k.id))} and start_at >= ${new Date(readFrom)} and start_at < ${new Date(to)}`;
+    const [stored] = await c.sql<{ n: number }[]>`select count(*)::int as n from trc.appointments where ${inRange}`;
+    const lost = (await c.sql<{ id: string }[]>`select id from trc.appointments where ${inRange} and not (id = any(${seen}::text[]))`).map((x) => x.id);
+    if (!mayRemove(lost.length, stored?.n ?? 0)) throw new Error(`GHL left out ${lost.length} of the ${stored?.n} stored bookings; kept them`);
+    if (lost.length) removed += (await c.sql`delete from trc.appointments where id in ${c.sql(lost)}`).count;
   }
 
   // The contact behind each appointment (name, email, phone), read once, for matching bookers to registrants. Capped per run;
@@ -209,6 +231,17 @@ async function syncAppointments(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
       on conflict (contact_id) do update set full_name = excluded.full_name, email = excluded.email, phone = excluded.phone, fetched_at = now()`;
     if (k?.email) await c.sql`update trc.appointments set email = ${k.email} where contact_id = ${contact_id} and email is null`;
     if (k) read++; else gone++;
+  }
+  // a contact's name, email or phone can change after it was first read: the nightly run reads the longest-unread ones again
+  if (whole) {
+    const old = await c.sql<{ contact_id: string }[]>`select contact_id from trc.ghl_contacts order by fetched_at limit 300`;
+    for (const { contact_id } of old) {
+      if (outOfTime(c)) break;
+      const k = await ghl.getContact(creds, contact_id);
+      // deleted in GHL: what was read while it existed stays
+      if (k) await c.sql`update trc.ghl_contacts set full_name = ${k.name}, email = ${k.email}, phone = ${k.phone}, fetched_at = now() where contact_id = ${contact_id}`;
+      else await c.sql`update trc.ghl_contacts set fetched_at = now() where contact_id = ${contact_id}`;
+    }
   }
   const [left] = await c.sql<{ n: number }[]>`
     select count(distinct a.contact_id)::int as n from trc.appointments a
@@ -315,7 +348,8 @@ async function writeMetaRange(c: Ctx, since: string, until: string, ads: meta.Me
 /** Days per Meta request while backfilling: the whole history in one request is refused ("Service temporarily unavailable"). */
 const META_CHUNK_DAYS = 28;
 
-async function syncMeta(c: Ctx, creds: meta.MetaCreds): Promise<Result> {
+/** `full` (the nightly run): every day since BACKFILL_START, as Meta has it now. */
+async function syncMeta(c: Ctx, creds: meta.MetaCreds, full = false): Promise<Result> {
   const cursor = await getCursor<{ backfilled?: boolean; through?: string; rule?: string }>(c.sql, "meta_daily");
   const until = ymd(new Date());
   // Which campaigns count (META_CAMPAIGN_FILTER / META_CAMPAIGN_EXCLUDE). A changed rule reads the whole history again, so every
@@ -323,7 +357,7 @@ async function syncMeta(c: Ctx, creds: meta.MetaCreds): Promise<Result> {
   const rule = ruleKey(creds);
   const sameRule = (cursor?.rule ?? ruleKey({ campaignFilter: null, campaignExclude: null })) === rule;
   let adRows = 0, complete = true;
-  if (cursor?.backfilled && sameRule) {
+  if (cursor?.backfilled && sameRule && !full) {
     // Meta keeps revising recent days (attribution, late spend): re-read the last 7.
     const since = ymd(new Date(Date.now() - 7 * DAY));
     const ads = await meta.adDaily(creds, since, until);
@@ -331,7 +365,7 @@ async function syncMeta(c: Ctx, creds: meta.MetaCreds): Promise<Result> {
     adRows = ads.length;
   } else {
     // first read (a new store): the history month by month, carrying on next run from where it got to
-    let from = sameRule && cursor?.through ? ymd(new Date(Date.parse(`${cursor.through}T00:00:00Z`) + DAY)) : BACKFILL_START;
+    let from = !full && sameRule && cursor?.through ? ymd(new Date(Date.parse(`${cursor.through}T00:00:00Z`) + DAY)) : BACKFILL_START;
     while (from <= until) {
       if (outOfTime(c)) { complete = false; break; }
       const to = [ymd(new Date(Date.parse(`${from}T00:00:00Z`) + (META_CHUNK_DAYS - 1) * DAY)), until].sort()[0]!;
@@ -548,9 +582,10 @@ async function syncTargets(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
 
 const ZOOM_GHL_MARGIN_MS = 60 * 60_000;
 
-async function syncZoomFromGhl(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
+/** `full` (the nightly run): every event, so one GHL listed later than the margin allows for is not lost. */
+async function syncZoomFromGhl(c: Ctx, creds: ghl.GhlCreds, full = false): Promise<Result> {
   const cursor = await getCursor<{ newestMs?: number }>(c.sql, "zoom_ghl");
-  const sinceMs = cursor?.newestMs ? cursor.newestMs - ZOOM_GHL_MARGIN_MS : undefined;
+  const sinceMs = !full && cursor?.newestMs ? cursor.newestMs - ZOOM_GHL_MARGIN_MS : undefined;
   const got = await readZoomEvents(creds, { sinceMs });
   let inserted = 0;
   for (let i = 0; i < got.rows.length; i += 500) {
@@ -560,8 +595,9 @@ async function syncZoomFromGhl(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
   return { ok: true, detail: { full: sinceMs === undefined, pages: got.pages, records: got.records, notEvents: got.skipped, inserted } };
 }
 
+/** recount (every night, 2026-12-28): every source read whole again and the page's numbers counted a second way (recount.ts). */
 /** payments (every 5 minutes, 2026-12-11): only what the high-ticket numbers read, Whop and GHL's Payment and Sales Call records. */
-export type SyncTrigger = "cron" | "hourly" | "manual" | "payments";
+export type SyncTrigger = "cron" | "hourly" | "manual" | "payments" | "recount";
 
 /** A payments run's log is kept this long: they come every 5 minutes and must not crowd the full runs out of the copy's log. */
 const PAYMENTS_RUNS_KEPT = 12;
@@ -571,7 +607,8 @@ const PAYMENTS_RUNS_KEPT = 12;
  */
 export async function runSync(trigger: SyncTrigger, budgetMs = 270_000): Promise<{ ok: boolean; results: Record<string, Result>; skipped?: string }> {
   const sql = db();
-  const c: Ctx = { sql, deadline: Date.now() + budgetMs };
+  const runStart = Date.now();
+  const c: Ctx = { sql, deadline: runStart + budgetMs };
   // One sync at a time: the hourly job, the daily cron and Sync now can land together. A run still open after 10 minutes died
   // (the route stops at 5), so it no longer holds the next one back.
   const [running] = await sql<{ started_at: Date }[]>`
@@ -601,6 +638,26 @@ export async function runSync(trigger: SyncTrigger, budgetMs = 270_000): Promise
     await sql`update trc.sync_runs set finished_at = now(), ok = ${ok}, detail = ${sql.json(results as postgres.JSONValue)} where id = ${run!.id}`;
     await sql`delete from trc.sync_runs where trigger = 'payments' and id not in (select id from trc.sync_runs where trigger = 'payments' order by id desc limit ${PAYMENTS_RUNS_KEPT})`;
     for (const [name, r] of Object.entries(results)) if (!r.ok) console.error(`[sync] payments run ${run!.id}: ${name} failed: ${r.error ?? "no error message"}`);
+    return { ok, results };
+  }
+  if (trigger === "recount") {
+    const before = await stamps(sql);
+    await step("ghl_team", g, () => syncTeam(c, g!));
+    await step("meta_ads", m, () => syncMeta(c, m!, true));
+    await step("whop_payments", w, () => syncWhop(c, w!.key, Infinity));
+    await step("ghl_sales_calls", g, () => syncSalesCalls(c, g!));
+    await step("ghl_payments", g, () => syncGhlPayments(c, g!));
+    await step("ghl_event_orders", g, () => syncEventOrders(c, g!));
+    await step("ghl_registrations", g, () => syncRegistrations(c, g!, true));
+    await step("zoom_ghl", g, () => syncZoomFromGhl(c, g!, true));
+    await step("ghl_appointments", g, () => syncAppointments(c, g!, true));
+    await step("purge_test_and_team", g, () => purgeTestAndTeam(c));
+    await step("zoom_webhook_rebuild", true, async () => ({ ok: true, detail: await rebuildDirty(sql, 200) }));
+    await step("webinar_matches", true, async () => ({ ok: true, detail: await refreshWebinarMatches(sql, g ?? null, c.deadline) }));
+    await step("accuracy", true, async () => ({ ok: true, detail: await runRecount(sql, { before, steps: { ...results }, meta: m ?? null, startedAt: runStart }) }));
+    const ok = Object.values(results).every((r) => r.ok);
+    await sql`update trc.sync_runs set finished_at = now(), ok = ${ok}, detail = ${sql.json(results as postgres.JSONValue)} where id = ${run!.id}`;
+    for (const [name, r] of Object.entries(results)) if (!r.ok) console.error(`[sync] recount run ${run!.id}: ${name} failed: ${r.error ?? "no error message"}`);
     return { ok, results };
   }
   await step("ghl_team", g, () => syncTeam(c, g!));

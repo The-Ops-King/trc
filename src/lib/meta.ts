@@ -41,6 +41,7 @@ async function pages<T>(url: string, token: string): Promise<T[]> {
     out.push(...page.data);
     next = page.paging?.next ?? null;
   }
+  if (next) throw new Error(`Meta had more than ${out.length} rows; stopped`);   // half a list would pass for the whole spend
   return out;
 }
 
@@ -73,6 +74,19 @@ export async function adDaily(c: MetaCreds, since: string, until: string): Promi
       outboundClicks: Number(r.outbound_clicks?.find((a) => a.action_type === "outbound_click")?.value ?? 0),
       landingPageViews: Number(r.actions?.find((a) => a.action_type === "landing_page_view")?.value ?? 0),
     }));
+}
+
+/** Spend per day at campaign level, by the same campaign rule: a second count of what adDaily adds up ad by ad (recount.ts). */
+export async function campaignSpend(c: MetaCreds, since: string, until: string): Promise<Map<string, number>> {
+  const kept = campaignKept(c);
+  const rows = await pages<{ date_start: string; campaign_name?: string; spend?: string }>(
+    `https://graph.facebook.com/${c.apiVersion}/${c.adAccountId}/insights?` +
+      qs({ level: "campaign", time_increment: 1, time_range: JSON.stringify({ since, until }), fields: "campaign_name,spend", limit: 500 }),
+    c.token,
+  );
+  const out = new Map<string, number>();
+  for (const r of rows) if (kept(r.campaign_name ?? null)) out.set(r.date_start, (out.get(r.date_start) ?? 0) + Number(r.spend ?? 0));
+  return out;
 }
 
 export type MetaAdInfo = { adId: string; status: string | null; thumbnail: string | null; frequency7d: number | null };
