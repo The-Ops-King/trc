@@ -272,6 +272,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
   const failedSources = Object.entries(sync?.detail ?? {}).filter(([, v]) => !v.ok).map(([k]) => k);
   const warnings: string[] = [];
   if (stale) warnings.push("The data is more than 3 hours old (it normally updates every hour). Press Sync now; if that fails, see Sync status at the bottom.");
+  if (!accuracy) warnings.push("The nightly accuracy check has no result yet, so these numbers haven't been counted a second way.");
   if (accuracy && +now - +accuracy.at > 30 * 3_600_000) warnings.push(`The nightly accuracy check last ran ${dateTime(accuracy.at)}, so these numbers haven't been checked against their sources since.`);
   if (checked?.off || checked?.cant) warnings.push(`The accuracy check of ${dateTime(accuracy!.at)} found ${checked.text}: ${accuracy!.checks.filter((c) => c.status !== "match").map((c) => c.label).join("; ")}. The records are on the Accuracy check page.`);
   if (failedSources.length) warnings.push(`The last sync failed for: ${failedSources.join(", ")}. Details under Sync status at the bottom.`);
@@ -307,7 +308,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
             <div className="meta">
               <span>{lastOk ? `Updated ${dateTime(lastOk)}` : "Not synced yet"}</span>
               {paymentsAt && (!lastOk || paymentsAt > lastOk) ? <span title="Whop and GHL's Payment records are read every 5 minutes">Payments {dateTime(paymentsAt)}</span> : null}
-              <a href="/accuracy" title="The main numbers, counted a second way against GHL, Whop, Meta and Zoom every night">
+              <a href="/accuracy" title="The main numbers, counted a second way against GHL, Whop, Meta and Zoom's joins every night">
                 Accuracy check{checked ? <> <span className={`pill${checked.off || checked.cant ? " warn" : ""}`}>{checked.text}</span></> : null}
               </a>
               <a href="/sheet-check" title="Days where Jay's KPI sheet and this dashboard disagree">

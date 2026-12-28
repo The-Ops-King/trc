@@ -41,7 +41,7 @@ test("attendance: team, bots and second names are not counted twice, and a works
   const good = run([session(8, 6, 2), session(10, 12, null, null)]);
   assert.equal(good.status, "match");
   assert.deepEqual(good.notes.map((n) => n.split(":")[0]!.slice(0, 20)), ["Dec 10, 11 AM webina", "\"Room\" on Dec 9, 11 "]);
-  assert.deepEqual(run([session(8, 6, 3)]).items, ["Dec 8, 11 AM webinar: the page says 3 attended, Zoom's own list says 2"]);
+  assert.deepEqual(run([session(8, 6, 3)]).items, ["Dec 8, 11 AM webinar: the page says 3 attended, Zoom's joins say 2"]);
   const rates = [session(10, 100, 34, "tracker"), session(11, 100, 30, "tracker"), session(12, 100, 36, "tracker"), session(15, 47, 45, "tracker")];
   assert.match(run(rates).items.join(), /^Dec 15.*96% attended, when 34% is typical/);
 });
@@ -84,4 +84,18 @@ test("what a full read corrected: late rows, removed rows, old rows that changed
   assert.deepEqual(d, { added: ["C"], gone: ["B"], changed: ["A: $10 is now $20"] });
   assert.equal(driftLines("rows", d).length, 3);
   assert.deepEqual([mayRemove(10, 20), mayRemove(11, 50), mayRemove(30, 400)], [true, false, true]);
+});
+
+test("a form entry deleted in GHL, a high but possible attendance, and money relayed under another name are not reported as wrong", () => {
+  const r = registrantsCheck({ regs: [reg("1", "Ann Lee", "ann@x.com")], bookings: [], from, to, fixed: [], gone: ["Ann Lee"], page: { period: 1, sessions: [] } });
+  assert.equal(r.status, "match");
+  assert.match(r.notes[0]!, /deleted in GHL: Ann Lee/);
+  const s = (d: number, attendees: number) => ({ session_at: D(`2026-12-${d}T19:00:00Z`), registrants: 100, attendees, attendance_source: "tracker" });
+  const a = attendanceCheck({ sessions: [s(10, 45), s(11, 20), s(12, 20)], events: [], now: to, team: new Set(), teamNames: new Set(), webinarRooms: new Set(), sessionOf: new Map(), contactOf: new Map() });
+  assert.deepEqual([a.status, a.notes.length], ["match", 1]);
+  const day = D("2026-12-10T20:00:00Z");
+  const c = cashCheck({ from, to, now: to, fixed: [], closes: [], paidContacts: new Set(), page: { total: 9000, payments: [{ id: "w1", net_usd: 9000, paid_at: day }] },
+    whop: [{ id: "w1", status: "paid", email: "a@x.com", product_title: "Ignite", paid_at: day, created_at: day, net: 9000, excluded: false }],
+    ghl: [{ id: "g1", transaction_id: "w1", processor: "whop", type: null, status: "succeeded", amount: 9000, occurred_at: day, contact_id: "k", excluded: false }, { id: "g2", transaction_id: "z", processor: "commas", type: null, status: "succeeded", amount: 9000, occurred_at: day, contact_id: "k", excluded: false }] });
+  assert.equal(c.status, "match");
 });

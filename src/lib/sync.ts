@@ -59,13 +59,19 @@ async function teamEmails(sql: postgres.Sql): Promise<Set<string>> {
 async function syncTeam(c: Ctx, creds: ghl.GhlCreds): Promise<Result> {
   const users = await ghl.listUsers(creds);
   if (!users.length) throw new Error("GHL returned no users; the team list was left as it was");
+  const list = async (sql: postgres.Sql | postgres.TransactionSql) => (await sql<{ k: string }[]>`select email || '|' || coalesce(name, '') as k from trc.team order by 1`).map((r) => r.k).join("\n");
+  let changed = false;
   await c.sql.begin(async (tx) => {
+    const was = await list(tx);
     await tx`delete from trc.team`;
     await tx`insert into trc.team ${tx(users.map((u) => ({ email: u.email, name: u.name, user_id: u.id })))} on conflict (email) do nothing`;
     // team addresses GHL doesn't have (config.ts)
     await tx`insert into trc.team ${tx(EXTRA_TEAM_EMAILS.map((email) => ({ email, name: null })))} on conflict (email) do nothing`;
+    // attendance leaves the team out, so a change in the team means every meeting is worked out again (rebuildDirty)
+    changed = !!was && was !== (await list(tx));
+    if (changed) await tx`update trc.zoom_instances set attendance_rule = 0`;
   });
-  return { ok: true, detail: { users: users.length, extra: EXTRA_TEAM_EMAILS.length } };
+  return { ok: true, detail: { users: users.length, extra: EXTRA_TEAM_EMAILS.length, changed } };
 }
 
 // ---------------------------------------------------------------------------
@@ -214,7 +220,8 @@ async function syncAppointments(c: Ctx, creds: ghl.GhlCreds, full = false): Prom
     const [stored] = await c.sql<{ n: number }[]>`select count(*)::int as n from trc.appointments where ${inRange}`;
     const lost = (await c.sql<{ id: string }[]>`select id from trc.appointments where ${inRange} and not (id = any(${seen}::text[]))`).map((x) => x.id);
     if (!mayRemove(lost.length, stored?.n ?? 0)) throw new Error(`GHL left out ${lost.length} of the ${stored?.n} stored bookings; kept them`);
-    if (lost.length) removed += (await c.sql`delete from trc.appointments where id in ${c.sql(lost)}`).count;
+    // each one is asked for by its id: only a booking GHL says it doesn't have is removed
+    for (const id of lost) if (!(await ghl.hasAppointment(creds, id))) removed += (await c.sql`delete from trc.appointments where id = ${id}`).count;
   }
 
   // The contact behind each appointment (name, email, phone), read once, for matching bookers to registrants. Capped per run;
@@ -652,7 +659,7 @@ export async function runSync(trigger: SyncTrigger, budgetMs = 270_000): Promise
     await step("zoom_ghl", g, () => syncZoomFromGhl(c, g!, true));
     await step("ghl_appointments", g, () => syncAppointments(c, g!, true));
     await step("purge_test_and_team", g, () => purgeTestAndTeam(c));
-    await step("zoom_webhook_rebuild", true, async () => ({ ok: true, detail: await rebuildDirty(sql, 200) }));
+    await step("zoom_webhook_rebuild", true, async () => { const r = await rebuildDirty(sql, 1000); return { ok: true, detail: { ...r, complete: r.left === 0 } }; });
     await step("webinar_matches", true, async () => ({ ok: true, detail: await refreshWebinarMatches(sql, g ?? null, c.deadline) }));
     await step("accuracy", true, async () => ({ ok: true, detail: await runRecount(sql, { before, steps: { ...results }, meta: m ?? null, startedAt: runStart }) }));
     const ok = Object.values(results).every((r) => r.ok);

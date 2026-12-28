@@ -46,7 +46,23 @@ export async function listCalendarEvents(c: GhlCreds, calendarId: string, startM
     `${BASE}/calendars/events?${qs({ locationId: c.locationId, calendarId, startTime: startMs, endTime: endMs })}`,
     { headers: headers(c) },
   );
-  return r.events ?? [];
+  // an answer without the list is a failed read, never "no bookings"
+  if (!Array.isArray(r.events)) throw new Error("GHL answered without a list of bookings");
+  return r.events;
+}
+
+/** Does GHL still have this booking? Asked for by its id, so a list that came back short can't make a booking look deleted. */
+export async function hasAppointment(c: GhlCreds, id: string): Promise<boolean> {
+  type A = { id?: string; deleted?: boolean };
+  try {
+    const r = await fetchJson<{ appointment?: A; event?: A }>(`${BASE}/calendars/events/appointments/${encodeURIComponent(id)}`, { headers: headers(c) });
+    const a = r.appointment ?? r.event;
+    if (!a?.id) throw new Error(`GHL answered without the booking ${id}`);
+    return !a.deleted;
+  } catch (err) {
+    if (err instanceof HttpError && (err.status === 404 || (err.status === 400 && /not found|does ?n.t exist|deleted/i.test(err.body)))) return false;
+    throw err;
+  }
 }
 
 export type GhlContact = { id: string; name: string | null; email: string | null; phone: string | null; tags: string[] };

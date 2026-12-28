@@ -71,12 +71,12 @@ export async function runRecount(sql: postgres.Sql, o: { before: Stamps; steps: 
     const gone = new Set((o.steps.ghl_registrations?.detail?.gone as string[] | undefined) ?? []);
     return registrantsCheck({
       regs, bookings, from, to, fixed: fixed("registrations", "registrations", 2),
-      gone: regs.filter((r) => gone.has(r.id)).map((r) => `${r.name ?? r.email ?? r.id} (${laDay(r.created_at)})`),
+      gone: regs.filter((r) => gone.has(r.id) && r.created_at >= from).map((r) => `${r.name ?? r.email ?? r.id} (${laDay(r.created_at)})`),
       page: { period: countPartials(page.funnelPeople.people, from, to, page.funnelPeople.adDays, laDay).registrants, sessions: page.sessions },
     });
   });
 
-  await run("attendance", "Webinar attendance against Zoom's own list", ["zoom_ghl", "zoom_webhook_rebuild", "webinar_matches", "ghl_registrations"], async () => {
+  await run("attendance", "Webinar attendance against Zoom's joins", ["zoom_ghl", "zoom_webhook_rebuild", "webinar_matches", "ghl_registrations"], async () => {
     const events = await sql<Array<ZoomEvent & { zoom_id: string }>>`
       select instance_uuid as uuid, zoom_type, zoom_id, topic, participant_key as key, email, name, event, at from trc.zoom_events
       where at >= ${from} and (zoom_type = 'webinar' or zoom_id in ${sql(WEBINAR_ZOOM_IDS)})`;

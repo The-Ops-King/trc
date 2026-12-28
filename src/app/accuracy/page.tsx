@@ -26,8 +26,10 @@ export default async function AccuracyPage() {
       <p className="small"><a href="/">← Dashboard</a></p>
       <h1>Accuracy check</h1>
       <p className="muted small">
-        Every night the dashboard reads GHL, Whop, Meta and Zoom again from the start, replaces what it had stored, and counts its
-        last-30-day numbers a second way. This page says where the two counts agree and names the records where they don&apos;t.
+        Every night the dashboard reads GHL, Whop and Meta again from the start, corrects what it had stored, and counts its last-30-day
+        numbers a second way. Attendance comes from the joins Zoom sends as people enter, which are kept in GHL: Zoom itself can&apos;t be
+        asked again, so a webinar it reported nothing for is listed below. This page says where the two counts agree and names the
+        records where they don&apos;t.
       </p>
       {!run ? <p>The first check hasn&apos;t run yet. It runs every night at about 2:30 AM Pacific.</p> : (
         <>

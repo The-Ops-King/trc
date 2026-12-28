@@ -92,7 +92,7 @@ export function registrantsCheck(o: {
   const who = peopleOf(o.regs, o.bookings);
   const real = o.regs.filter((r) => plain(r.name) && (low(r.email) || ten(r.phone)));
   const period = new Set(real.filter((r) => r.created_at >= o.from && r.created_at < o.to).map((r) => who.get(r.id)!));
-  const items: string[] = [...(o.gone?.length ? [`${o.gone.length} registrations are counted, but GHL's form no longer has them: ${list(o.gone)}`] : [])];
+  const items: string[] = [];
   if (period.size !== o.page.period) items.push(`Registered in these dates: the page says ${o.page.period}, the recount says ${period.size}`);
   for (const s of o.page.sessions) {
     const n = new Set(real.filter((r) => r.session_at && +r.session_at === +s.session_at).map((r) => who.get(r.id)!)).size;
@@ -102,14 +102,17 @@ export function registrantsCheck(o: {
   const elsewhere = new Set(real.filter((r) => r.session_at).map((r) => who.get(r.id)!));
   const lost = new Set(dateless.map((r) => who.get(r.id)!).filter((p) => !elsewhere.has(p))).size;
   return check("registrants", "Registrants against the GHL form", `${period.size} people from ${real.filter((r) => r.created_at >= o.from && r.created_at < o.to).length} form entries, and ${o.page.sessions.length} webinars one by one.`,
-    { items, fixed: o.fixed, notes: lost ? [`${lost} of them sent the form without picking a webinar date, so they are in no webinar's count`] : [] });
+    { items, fixed: o.fixed, notes: [
+      ...(lost ? [`${lost} of them sent the form without picking a webinar date, so they are in no webinar's count`] : []),
+      ...(o.gone?.length ? [`${o.gone.length} registered and are counted, but their form entry has since been deleted in GHL: ${list(o.gone)}`] : []),
+    ] });
 }
 
 // ── Webinar attendance ──
 
 export type ZoomEvent = { uuid: string; zoom_type: string; topic: string | null; key: string; email: string | null; name: string | null; event: string; at: Date };
 /** An attendance rate this far above the others is a sign that another event was counted as the webinar (Dec 15, 2026: 95.7%). */
-const UNUSUAL = { times: 2, registrants: 20 };
+const UNUSUAL = { times: 2, registrants: 20, certain: 0.75 };   // over `certain` it is reported as wrong, under it only mentioned
 
 export function attendanceCheck(o: {
   sessions: Array<{ session_at: Date; registrants: number; attendees: number | null; attendance_source: string | null }>;
@@ -135,10 +138,10 @@ export function attendanceCheck(o: {
       zoomed++;
       const people = new Set<string>();
       for (const [uuid, at] of o.sessionOf) if (at === +s.session_at) for (const [k, real] of inRoom.get(uuid) ?? []) if (real) people.add(o.contactOf.get(`${uuid}|${k}`) ?? `zoom ${k}`);
-      if (people.size !== s.attendees) items.push(`${name}: the page says ${s.attendees} attended, Zoom's own list says ${people.size}`);
+      if (people.size !== s.attendees) items.push(`${name}: the page says ${s.attendees} attended, Zoom's joins say ${people.size}`);
     } else if (s.attendees === null && s.registrants >= 5) notes.push(`${name}: ${s.registrants} registered and there is no attendance, so it is left out of the rate. Moved or cancelled, or Zoom didn't report it`);
     if (typical !== null && s.attendees !== null && s.registrants >= UNUSUAL.registrants && s.attendees / s.registrants > UNUSUAL.times * typical) {
-      items.push(`${name}: ${Math.round((100 * s.attendees) / s.registrants)}% attended, when ${Math.round(100 * typical)}% is typical. Check that this meeting was the webinar`);
+      (s.attendees / s.registrants >= UNUSUAL.certain ? items : notes).push(`${name}: ${Math.round((100 * s.attendees) / s.registrants)}% attended, when ${Math.round(100 * typical)}% is typical. Check that this meeting was the webinar`);
     }
   }
   const first = Math.min(...held.map((s) => +s.session_at));
@@ -146,7 +149,7 @@ export function attendanceCheck(o: {
     const n = [...m.values()].filter(Boolean).length, e = o.events.find((x) => x.uuid === uuid)!;
     if (n >= 10 && !o.sessionOf.has(uuid) && o.webinarRooms.has(uuid) && +e.at >= first) notes.push(`"${e.topic ?? "Zoom meeting"}" on ${when(e.at)} had ${n} people and is counted as no webinar`);
   }
-  return check("attendance", "Webinar attendance against Zoom's own list", `${zoomed} webinars${typical === null ? "" : `, ${Math.round(100 * typical)}% is typical`}.`, { items, notes });
+  return check("attendance", "Webinar attendance against Zoom's joins", `${zoomed} webinars${typical === null ? "" : `, ${Math.round(100 * typical)}% is typical`}.`, { items, notes });
 }
 
 // ── Ad spend ──
@@ -205,6 +208,8 @@ export function cashCheck(o: {
       const w = g.transaction_id ? whop.get(g.transaction_id) : undefined;
       if (!w) items.push(`${say} says Whop, but Whop doesn't have it`);
       else if (w.status === "paid" && w.net !== g.amount && !refunds.some((r) => r.contact_id === g.contact_id)) items.push(`${w.email ?? g.id}: Whop took ${usd(w.net)}, GHL's Payment record says ${usd(g.amount!)}`);
+    } else if (o.whop.some((w) => page.has(w.id) && cents(w.net) === cents(g.amount!) && w.paid_at && Math.abs(+w.paid_at - +g.occurred_at!) < 3 * 86_400_000)) {
+      continue;   // the same money relayed into GHL under another processor's name: Whop's own record of it is on the page
     } else if (!page.has(`ghl_payment:${g.id}`) && !refunds.some((r) => r.contact_id === g.contact_id && r.processor === g.processor)) items.push(`${say} isn't on the page`);
   }
   // money that landed on Whop and never reached GHL has no closer and no Slack post
