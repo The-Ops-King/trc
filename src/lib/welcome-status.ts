@@ -23,7 +23,7 @@ export type StatusPlan = {
   toMark: StatusMark[];
   noEvidence: number;          // of those, nothing says either way: left for a person
   written?: number;
-  skipped?: Array<{ appointment_id: string; ghl: string | null }>;   // GHL already held another status: theirs stands
+  skipped?: Array<{ appointment_id: string; ghl: string | null }>;   // GHL already held another status, or another time: left alone
   failed?: Array<{ appointment_id: string; error: string }>;
   left?: number;
 };
@@ -54,7 +54,7 @@ export async function reconcileWelcomeStatus(sql: postgres.Sql, creds: ghl.GhlCr
     if (done >= cap || (opts.deadline && Date.now() > opts.deadline)) break;
     done++;
     try {
-      const r = await ghl.setAppointmentStatus(creds, m.appointment_id, m.status);
+      const r = await ghl.setAppointmentStatus(creds, m.appointment_id, m.status, m.start_at);
       if (!r.written) {
         skipped.push({ appointment_id: m.appointment_id, ghl: r.before });
         await sql`update trc.appointments set appointment_status = ${r.before} where id = ${m.appointment_id}`;

@@ -1,5 +1,6 @@
 import "server-only";
 import { fetchJson, HttpError, qs } from "./http";
+import { stillAt } from "./welcome-status-core";
 
 const BASE = "https://services.leadconnectorhq.com";
 
@@ -154,15 +155,19 @@ export async function listObjectRecords(c: GhlCreds, schemaKey: string, max = 20
  * Sets one appointment's status (showed / noshow). Read then write: a PUT that leaves a field out resets it (GHL resets
  * appointmentStatus to "confirmed" when it is omitted, and the engine re-sends every field for the same reason), so the current
  * record is read and every field it has is sent back with only the status changed. Returns the status GHL held before the write;
- * the caller refuses to overwrite anything but "confirmed".
+ * the caller refuses to overwrite anything but "confirmed". `startAt` is the call the status is about: a booking moved to another
+ * time since the dashboard read it is left alone (`moved`), or the old call's no-show would land on the new one.
  */
-export async function setAppointmentStatus(c: GhlCreds, id: string, status: "showed" | "noshow", expect = "confirmed"): Promise<{ before: string | null; written: boolean }> {
+export async function setAppointmentStatus(c: GhlCreds, id: string, status: "showed" | "noshow", startAt: Date, expect = "confirmed"): Promise<{ before: string | null; written: boolean; moved?: boolean }> {
   const h = { ...headers(c), Version: "2021-04-15" };
   const cur = await fetchJson<{ appointment?: Record<string, unknown>; event?: Record<string, unknown> }>(`${BASE}/calendars/events/appointments/${id}`, { headers: h });
   const a = (cur.appointment ?? cur.event ?? {}) as Record<string, unknown>;
   const before = typeof a.appointmentStatus === "string" ? a.appointmentStatus : null;
   // someone set it since the dashboard last read it: theirs stands
   if (before !== expect) return { before, written: false };
+  // read from the calendar, the way the dashboard got the time: GHL's other reads give a start time with no zone
+  const t = startAt.getTime();
+  if (!stillAt(await listCalendarEvents(c, String(a.calendarId), t - 3_600_000, t + 3_600_000), id, startAt)) return { before, written: false, moved: true };
   const body = {
     calendarId: a.calendarId, startTime: a.startTime, endTime: a.endTime, title: a.title, assignedUserId: a.assignedUserId,
     ...(a.address ? { address: a.address } : {}),

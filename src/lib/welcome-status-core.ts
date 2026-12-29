@@ -49,3 +49,7 @@ export const callsToMark = (sql: postgres.Sql, from: Date, settleHours: number) 
 export const recordMark = (sql: postgres.Sql | postgres.TransactionSql, m: { appointment_id: string; status: "showed" | "noshow"; evidence: Evidence }) => sql`
   insert into trc.welcome_status_writes (appointment_id, status, evidence) values (${m.appointment_id}, ${m.status}, ${m.evidence})
   on conflict (appointment_id) do update set status = excluded.status, evidence = excluded.evidence, written_at = now()`;
+
+/** Whether the booking is still on GHL's calendar at the time the dashboard read. Pure, for the tests. */
+export const stillAt = (events: Array<{ id: string; startTime: string; deleted?: boolean }>, id: string, startAt: Date): boolean =>
+  events.some((e) => e.id === id && !e.deleted && new Date(e.startTime).getTime() === startAt.getTime());
