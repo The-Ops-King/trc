@@ -1,4 +1,5 @@
-// The pure part of welcome-status.ts, so the tests can run it without GHL.
+// The part of welcome-status.ts that doesn't touch GHL, so the tests can run it.
+import type postgres from "postgres";
 
 /** What decided a call (welcome_calls.attended_by): the Sales Call, Zoom, or no Zoom meeting opened at all. */
 export type Evidence = "sales_call" | "zoom" | "no_meeting";
@@ -27,3 +28,28 @@ export function markFrom(raw: string | null | undefined, live: boolean): { from:
   if (Number.isNaN(d.getTime())) return { error: `WELCOME_STATUS_FROM is not a date: ${v}` };
   return { from: d };
 }
+
+export type CallToMark = { id: string; start_at: Date; email: string | null; attended: boolean | null; attended_by: string | null };
+
+/**
+ * Past welcome calls still "confirmed" in GHL that this dashboard hasn't marked, by the show rate's own rule (welcome_calls, migration
+ * 028). Each call once, not each booking once: GHL keeps the same booking when it moves, and sets it back to confirmed, so a mark made
+ * before the booking's current time was for an earlier call. A mark made after it was for this call, and a person who set that back to
+ * confirmed is never overruled.
+ */
+export const callsToMark = (sql: postgres.Sql, from: Date, settleHours: number) => sql<CallToMark[]>`
+  select x.id, x.start_at, x.email_key as email, x.attended, x.attended_by
+  from trc.welcome_calls x
+  where x.current_slot and x.appointment_status = 'confirmed'
+    and x.start_at >= ${from} and x.start_at < now() - make_interval(hours => ${settleHours})
+    and not exists (select 1 from trc.welcome_status_writes w where w.appointment_id = x.id and w.written_at >= x.start_at)
+  order by x.start_at`;
+
+/** What was written to GHL. One row per booking, the newest mark: an older one was for a time the booking no longer has. */
+export const recordMark = (sql: postgres.Sql | postgres.TransactionSql, m: { appointment_id: string; status: "showed" | "noshow"; evidence: Evidence }) => sql`
+  insert into trc.welcome_status_writes (appointment_id, status, evidence) values (${m.appointment_id}, ${m.status}, ${m.evidence})
+  on conflict (appointment_id) do update set status = excluded.status, evidence = excluded.evidence, written_at = now()`;
+
+/** Whether the booking is still on GHL's calendar at the time the dashboard read. Pure, for the tests. */
+export const stillAt = (events: Array<{ id: string; startTime: string; deleted?: boolean }>, id: string, startAt: Date): boolean =>
+  events.some((e) => e.id === id && !e.deleted && new Date(e.startTime).getTime() === startAt.getTime());

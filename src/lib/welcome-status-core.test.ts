@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { markFor, markFrom, DRY_RUN_FROM } from "./welcome-status-core.ts";
+import { markFor, markFrom, stillAt, DRY_RUN_FROM } from "./welcome-status-core.ts";
 
 test("welcome status: GHL gets the show rate's own verdict, with the evidence behind it", () => {
   assert.deepEqual(markFor({ attended: true, attended_by: "sales_call" }), { status: "showed", evidence: "sales_call" });
@@ -26,4 +26,13 @@ test("welcome status: live marking starts at WELCOME_STATUS_FROM and never reach
   assert.ok("error" in markFrom("next tuesday", true));
   assert.ok("error" in markFrom("next tuesday", false));
   assert.deepEqual(markFrom(undefined, false), { from: DRY_RUN_FROM });
+});
+
+test("welcome status: a booking moved since it was read is not the call the mark is about", () => {
+  const read = new Date("2026-12-28T18:00:00Z");
+  const on = (startTime: string, more = {}) => stillAt([{ id: "other", startTime: "2026-12-28T10:00:00-08:00" }, { id: "a", startTime, ...more }], "a", read);
+  assert.equal(on("2026-12-28T10:00:00-08:00"), true);
+  assert.equal(on("2026-12-28T10:30:00-08:00"), false);                    // moved, still inside the window that was read
+  assert.equal(on("2026-12-28T10:00:00-08:00", { deleted: true }), false);
+  assert.equal(stillAt([], "a", read), false);                             // moved to another day
 });

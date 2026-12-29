@@ -6,11 +6,11 @@
 // no-show (2026-12-03, Tyler: "no-show means they scheduled a call, and didn't show up"). The rule is the show rate's: this reads
 // welcome_calls. A call with no evidence is left for a person.
 //
-// Only ever confirmed → showed / noshow, never over a status someone set, and each booking at most once (trc.welcome_status_writes),
-// so a host's correction in GHL always stands. Writes only when WELCOME_STATUS=live; otherwise a dry run that lists what it would mark.
+// Only ever confirmed → showed / noshow, never over a status someone set, and each call at most once (trc.welcome_status_writes; a
+// booking moved to a new time is a new call), so a host's correction in GHL always stands. Writes only when WELCOME_STATUS=live; otherwise a dry run that lists what it would mark.
 import type postgres from "postgres";
 import * as ghl from "./ghl";
-import { markFor, markFrom, type Evidence } from "./welcome-status-core";
+import { callsToMark, markFor, markFrom, recordMark, type Evidence } from "./welcome-status-core";
 export { markFor, markFrom };
 /** A call is marked this long after its start: the meeting has ended and Zoom's events have been rebuilt. */
 export const SETTLE_HOURS = 3;
@@ -23,7 +23,7 @@ export type StatusPlan = {
   toMark: StatusMark[];
   noEvidence: number;          // of those, nothing says either way: left for a person
   written?: number;
-  skipped?: Array<{ appointment_id: string; ghl: string | null }>;   // GHL already held another status: theirs stands
+  skipped?: Array<{ appointment_id: string; ghl: string | null }>;   // GHL already held another status, or another time: left alone
   failed?: Array<{ appointment_id: string; error: string }>;
   left?: number;
 };
@@ -39,13 +39,7 @@ export async function reconcileWelcomeStatus(sql: postgres.Sql, creds: ghl.GhlCr
 
   // the show rate's own rule (welcome_calls.attended / attended_by, migration 028), read from the view so the two can't differ. Only the
   // booking's current time: a call held before it was moved says nothing about the new one, and marking that showed is what 028 stopped; GHL's own mark is excluded by the "confirmed" filter, since that is what this fills in
-  const rows = await sql<Array<{ id: string; start_at: Date; email: string | null; attended: boolean | null; attended_by: string | null }>>`
-    select x.id, x.start_at, x.email_key as email, x.attended, x.attended_by
-    from trc.welcome_calls x
-    where x.current_slot and x.appointment_status = 'confirmed'
-      and x.start_at >= ${start.from} and x.start_at < now() - make_interval(hours => ${SETTLE_HOURS})
-      and not exists (select 1 from trc.welcome_status_writes w where w.appointment_id = x.id)
-    order by x.start_at`;
+  const rows = await callsToMark(sql, start.from, SETTLE_HOURS);
   const toMark: StatusMark[] = rows.flatMap((r) => {
     const m = markFor(r);
     return m ? [{ appointment_id: r.id, start_at: r.start_at, email: r.email, ...m }] : [];
@@ -60,14 +54,14 @@ export async function reconcileWelcomeStatus(sql: postgres.Sql, creds: ghl.GhlCr
     if (done >= cap || (opts.deadline && Date.now() > opts.deadline)) break;
     done++;
     try {
-      const r = await ghl.setAppointmentStatus(creds, m.appointment_id, m.status);
+      const r = await ghl.setAppointmentStatus(creds, m.appointment_id, m.status, m.start_at);
       if (!r.written) {
         skipped.push({ appointment_id: m.appointment_id, ghl: r.before });
         await sql`update trc.appointments set appointment_status = ${r.before} where id = ${m.appointment_id}`;
         continue;
       }
       await sql.begin(async (tx) => {
-        await tx`insert into trc.welcome_status_writes (appointment_id, status, evidence) values (${m.appointment_id}, ${m.status}, ${m.evidence})`;
+        await recordMark(tx, m);
         await tx`update trc.appointments set appointment_status = ${m.status} where id = ${m.appointment_id}`;
       });
       written++;
