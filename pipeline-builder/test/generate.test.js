@@ -76,7 +76,7 @@ test('parseOutput rejects markdown, a missing section, a bad gap, and sections o
 });
 
 test('parseOutput accepts header variants and logs header lines (only) when headers are missing', () => {
-  const v = GOOD.replace('SECTION 1 — Your Pipeline Diagnosis', '**Section 1 - Your pipeline diagnosis**').replace('SECTION 4 — What Tomorrow Looks Like', 'SECTION 4: What Tomorrow Looks Like');
+  const v = GOOD.replace('SECTION 1 — Your Pipeline Diagnosis', '**Section 1 - Your pipeline diagnosis**').replace('SECTION 4 — What Tomorrow Looks Like', 'SECTION 4: What Tomorrow Looks Like').replace('SECTION 2 — Your 3 People for the Next 24 Hours', 'YOUR 3 PEOPLE FOR THE NEXT 24 HOURS').replace('SECTION 3 — Your First Video Text', '3. Your First Video Text');
   const p = parseOutput(v);
   assert.equal(p.ok, true, p.problems.join('; '));
   assert.ok(p.output.startsWith('SECTION 1 — Your Pipeline Diagnosis\n\n'));

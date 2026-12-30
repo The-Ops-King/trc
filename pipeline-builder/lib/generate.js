@@ -84,16 +84,20 @@ function parseOutput(text) {
 
   // Header lines are put in their canonical form whatever dash, colon, case or markdown the model
   // used ("Section 1 - Your pipeline diagnosis" counts), as long as the number and title match.
+  // ("Section 1 - Your pipeline diagnosis", "1. Your Pipeline Diagnosis" or the bare title all count).
+  const titles = REQUIRED_HEADERS.map((h) => h.replace(/^SECTION \d — /, '').toLowerCase());
   clean = clean.split('\n').map((line) => {
-    const m = line.replace(/[*#_]/g, '').trim().match(/^SECTION\s*(\d)\s*[—–\-:.]*\s*(.+)$/i);
+    const bare = line.replace(/[*#_]/g, '').trim();
+    const m = bare.match(/^(?:SECTION\s*)?(\d)?\s*[—–\-:.)]*\s*(.+?)\s*:?$/i);
     if (!m) return line;
-    const h = REQUIRED_HEADERS[Number(m[1]) - 1];
-    return h && h.toLowerCase().endsWith(m[2].trim().toLowerCase()) ? h : line;
+    const i = titles.indexOf(m[2].toLowerCase());
+    if (i < 0 || (m[1] && Number(m[1]) !== i + 1)) return line;
+    return REQUIRED_HEADERS[i];
   }).join('\n');
   for (const h of REQUIRED_HEADERS) if (!clean.includes(h)) problems.push('missing header: ' + h);
   if (problems.length) {
     // Only header-like lines are logged (never the plan text), so a format miss can be diagnosed.
-    const seen = clean.split('\n').filter((l) => /section/i.test(l) && l.length < 90).map((l) => l.trim().slice(0, 70));
+    const seen = clean.split('\n').filter((l) => /section|diagnosis|people|video text|tomorrow|the gap/i.test(l) && countWords(l) <= 8).map((l) => l.trim().slice(0, 60));
     problems.push('header lines seen: ' + (JSON.stringify(seen.slice(0, 8)) || '[]'));
   }
   const at = REQUIRED_HEADERS.map((h) => clean.indexOf(h));
@@ -224,7 +228,7 @@ async function callClaude(userMessage, { timeoutMs = 120 * 1000, system = SYSTEM
 const BUDGET_MS = 240 * 1000;
 const PER_CALL_MS = 120 * 1000;
 const MIN_RETRY_MS = 60 * 1000;
-async function withRetry(userMessage, parse, { label, system, format, version, call = callClaude, now = Date.now, deadline, retryDelayMs = 2000 }) {
+async function withRetry(userMessage, parse, { label, system, format, version, call = callClaude, now = Date.now, deadline, retryDelayMs = 2000, debug = false }) {
   const end = deadline || now() + BUDGET_MS;
   let best;
   let lastError = 'no attempt ran';
@@ -252,6 +256,8 @@ async function withRetry(userMessage, parse, { label, system, format, version, c
     } else {
       lastError = 'attempt ' + attempt + ' failed checks: ' + parsed.problems.join('; ');
       console.error(label + ': ' + lastError);
+      // Test contacts only (PB_DEBUG_CONTACTS): the raw reply, to see why a check failed.
+      if (debug) console.error(label + ': raw reply (test contact): ' + JSON.stringify(String(text).slice(0, 4000)));
     }
   }
   if (best) return best;

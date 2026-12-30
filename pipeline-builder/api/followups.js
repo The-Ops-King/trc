@@ -34,6 +34,12 @@ async function readAnswers(contact, locationId) {
   return answers;
 }
 
+// PB_DEBUG_CONTACTS: comma-separated test contact ids whose raw Claude replies are logged when a
+// check fails. Never a real lead.
+function isDebugContact(contactId) {
+  return String(process.env.PB_DEBUG_CONTACTS || '').split(',').map((s) => s.trim()).filter(Boolean).includes(contactId);
+}
+
 async function markFailed(contactId) {
   try {
     await ghl.addTags(contactId, [FAILED_TAG]);
@@ -48,7 +54,7 @@ async function runJob(contact, { locationId, generateFollowups = gen.generateFol
     const plan = await ghl.readCustomField(contact, 'pb_ai_output', locationId);
     if (!String(plan || '').trim()) throw new Error('no plan saved on the contact');
     const answers = await readAnswers(contact, locationId);
-    const r = await generateFollowups(answers, plan, { firstName: contact.firstName, deadline: requestStart + JOB_CLAUDE_DEADLINE_MS });
+    const r = await generateFollowups(answers, plan, { firstName: contact.firstName, deadline: requestStart + JOB_CLAUDE_DEADLINE_MS, debug: isDebugContact(contactId) });
     const fields = { pb_setter_brief: r.setterBrief, pb_objection: r.objection };
     r.emails.forEach((e, i) => {
       fields[`pb_email_${i + 1}_subject`] = e.subject;
@@ -111,5 +117,6 @@ module.exports.handler = handler;
 module.exports.runJob = runJob;
 module.exports.readAnswers = readAnswers;
 module.exports.markFailed = markFailed;
+module.exports.isDebugContact = isDebugContact;
 module.exports.OUTPUT_FIELDS = OUTPUT_FIELDS;
 module.exports.FAILED_TAG = FAILED_TAG;

@@ -56,7 +56,7 @@ async function runJob(contact, { locationId, linkSecret, baseUrl, generate = gen
   const started = requestStart;
   try {
     const answers = await followups.readAnswers(contact, locationId);
-    const result = await generate(answers, { firstName: contact.firstName, deadline: requestStart + JOB_CLAUDE_DEADLINE_MS });
+    const result = await generate(answers, { firstName: contact.firstName, deadline: requestStart + JOB_CLAUDE_DEADLINE_MS, debug: followups.isDebugContact(contactId) });
     const token = signToken(contactId, linkSecret);
     const viewUrl = baseUrl + '/r/' + token;
     // pb_seat_link keeps its key from the no-show version; it now holds the /go/ link, which goes
