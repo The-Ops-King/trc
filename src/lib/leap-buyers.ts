@@ -10,7 +10,7 @@ import { leapAlertKey, leapAlertText, planLeapWrite, type KajabiPurchase, type L
 
 export type LeapResult = { mode: "live" | "dry-run"; email: string; write: LeapWrite; duplicates: number };
 
-export async function recordLeapPurchase(g: ghl.GhlCreds, p: KajabiPurchase, opts: { live: boolean; now?: Date }): Promise<LeapResult> {
+export async function recordLeapPurchase(g: ghl.GhlCreds, p: KajabiPurchase & { email: string }, opts: { live: boolean; now?: Date }): Promise<LeapResult> {
   const when = p.purchasedAt ?? opts.now ?? new Date();
   // GHL can hold the same email twice; the oldest contact is the person's own (the one their history is on), as GHL's own
   // duplicate rule keeps.
@@ -37,7 +37,7 @@ export async function recordLeapPurchase(g: ghl.GhlCreds, p: KajabiPurchase, opt
 export async function alertLeapFailure(p: KajabiPurchase, error: string) {
   const url = env.slackAlertWebhookUrl();
   if (!url) return;
-  const text = `:warning: TRC dashboard: a Kajabi LEAP purchase could not be written to GHL (${p.email}, offer "${p.offerTitle ?? p.offerId ?? "?"}"). `
+  const text = `:warning: TRC dashboard: a Kajabi LEAP purchase could not be written to GHL (${p.email ?? "no email"}, offer "${p.offerTitle ?? p.offerId ?? "?"}"). `
     + `They need the ${LEAP_BUYERS.tag} tag and LEAP Buyer Date by hand. Error: ${error.slice(0, 300)}`;
   await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) }).catch(() => {});
 }
@@ -56,13 +56,13 @@ export type LeapAlertResult = { mode: "live" | "dry-run" | "repeat" | "no-webhoo
 export async function postLeapBuyerAlert(p: KajabiPurchase, opts: { live: boolean; webhookUrl: string | null }): Promise<LeapAlertResult> {
   const text = leapAlertText(p);
   const key = leapAlertKey(p);
-  if (posted.has(key)) return { mode: "repeat", text };
+  if (key !== null && posted.has(key)) return { mode: "repeat", text };
   if (!opts.live) return { mode: "dry-run", text };
   if (!opts.webhookUrl) return { mode: "no-webhook", text };
   // Bounded, so a hung Slack can't eat the route's 30 s and cost the GHL write after it.
   const res = await fetch(opts.webhookUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }), signal: AbortSignal.timeout(5000) });
   if (!res.ok) throw new Error(`Slack webhook returned ${res.status}: ${(await res.text()).slice(0, 200)}`);
-  posted.add(key);
+  if (key !== null) posted.add(key);
   if (posted.size > 5000) posted.delete(posted.values().next().value as string);
   return { mode: "live", text };
 }

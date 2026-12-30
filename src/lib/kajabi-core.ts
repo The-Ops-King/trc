@@ -11,7 +11,8 @@ export type KajabiPurchase = {
   purchaseId: string | null;
   offerId: string | null;
   offerTitle: string | null;
-  email: string;
+  /** Null when Kajabi sent none: the buyer is still posted, but GHL has nothing to find them by. */
+  email: string | null;
   firstName: string | null;
   lastName: string | null;
   name: string | null;
@@ -30,7 +31,7 @@ const date = (v: unknown): Date | null => {
 };
 
 /**
- * One purchase from a webhook body, or null when it is not a purchase with a buyer email.
+ * One purchase from a webhook body, or null when it is not a purchase. A purchase with no buyer email still comes back (email null).
  *
  * Kajabi sends two shapes:
  * - an offer's (or the site's checkout) Purchase webhook: `{ id, offer: { id, title }, member: { email, name, first_name, last_name } }`
@@ -40,8 +41,7 @@ const date = (v: unknown): Date | null => {
 export function parseKajabiPurchase(body: unknown): KajabiPurchase | null {
   if (isObj(body) && isObj(body.member)) {
     const m = body.member, o = isObj(body.offer) ? body.offer : {};
-    const email = str(m.email)?.toLowerCase();
-    if (!email) return null;
+    const email = str(m.email)?.toLowerCase() ?? null;
     const tx = isObj(body.payment_transaction) ? body.payment_transaction : {};
     return {
       purchaseId: str(body.id), offerId: str(o.id), offerTitle: str(o.title) ?? str(o.internal_title),
@@ -61,8 +61,7 @@ export function parseKajabiPurchase(body: unknown): KajabiPurchase | null {
   const oa = offer && isObj(offer.attributes) ? offer.attributes : {};
   const ca = customer && isObj(customer.attributes) ? customer.attributes : {};
   const pa = isObj(purchase.attributes) ? purchase.attributes : {};
-  const email = str(ca.email)?.toLowerCase();
-  if (!email) return null;
+  const email = str(ca.email)?.toLowerCase() ?? null;
   const name = str(ca.name);
   const [first, ...rest] = (name ?? "").split(/\s+/).filter(Boolean);
   return {
@@ -121,15 +120,16 @@ export function planLeapWrite(contact: { id: string; tags: string[]; date: strin
 
 /**
  * The #trc-sales-leap-purchase post for a LEAP buyer (Tyler 2026-12-14: ":MONEY: New leap buyer: F_name L_name, email", no
- * mentions, every buyer). Slack's control characters in the name are escaped so a buyer's name can never ping or format.
+ * mentions, every buyer). A purchase with no email says so instead of going unposted. Slack's control characters in the name are escaped so a buyer's name can never ping or format.
  */
 export function leapAlertText(p: Pick<KajabiPurchase, "firstName" | "lastName" | "name" | "email">): string {
   const full = [p.firstName, p.lastName].map((s) => (s ?? "").trim()).filter(Boolean).join(" ") || (p.name ?? "").trim() || "(no name)";
   const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  return `:moneybag: New leap buyer: ${esc(full)}, ${esc(p.email)}`;
+  return `:moneybag: New leap buyer: ${esc(full)}, ${p.email ? esc(p.email) : "(no email from Kajabi)"}`;
 }
 
-/** The key one purchase is posted under, so Kajabi sending the same purchase again does not post twice. */
-export function leapAlertKey(p: Pick<KajabiPurchase, "purchaseId" | "email" | "offerId">): string {
-  return p.purchaseId ? `purchase:${p.purchaseId}` : `buyer:${p.email}:${p.offerId ?? "?"}`;
+/** The key one purchase is posted under, so Kajabi sending the same purchase again does not post twice. Null when
+ *  nothing tells it apart (no purchase id, no email): it is then always posted, since two such buyers would share a key. */
+export function leapAlertKey(p: Pick<KajabiPurchase, "purchaseId" | "email" | "offerId">): string | null {
+  return p.purchaseId ? `purchase:${p.purchaseId}` : p.email === null ? null : `buyer:${p.email}:${p.offerId ?? "?"}`;
 }

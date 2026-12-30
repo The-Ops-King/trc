@@ -31,8 +31,20 @@ test("Public API purchase event shape (Kajabi's sample), bare or under data", ()
   }
 });
 
-test("not a purchase, or no email: null", () => {
-  assert.equal(parseKajabiPurchase({ id: 1, offer: { title: "LEAP" }, member: { name: "x" } }), null);
+test("a purchase with no email is still a purchase, in both shapes", () => {
+  const a = parseKajabiPurchase({ id: 1, offer: { id: 9, title: "LEAP" }, member: { name: "Ann Buyer", email: " " } })!;
+  assert.equal(a.email, null);
+  assert.equal(a.offerId, "9");
+  assert.equal(a.name, "Ann Buyer");
+  const b = parseKajabiPurchase([
+    { id: "7", type: "purchases", relationships: { customer: { data: { id: "3" } }, offer: { data: { id: "9" } } } },
+    { id: "3", type: "customers", attributes: { name: "Jo Van Dyke" } },
+  ])!;
+  assert.equal(b.email, null);
+  assert.equal(b.offerId, "9");
+});
+
+test("not a purchase: null", () => {
   assert.equal(parseKajabiPurchase([{ type: "contacts", attributes: { email: "a@b.c" } }]), null);
   assert.equal(parseKajabiPurchase("nope"), null);
   assert.equal(parseKajabiPurchase(null), null);
@@ -79,6 +91,9 @@ test("buyer alert text: Tyler's format, names escaped, fallbacks", async () => {
   assert.equal(leapAlertText({ firstName: null, lastName: null, name: "Jo Van Dyke", email: "jo@x.com" }), ":moneybag: New leap buyer: Jo Van Dyke, jo@x.com");
   assert.equal(leapAlertText({ firstName: " ", lastName: null, name: null, email: "a@x.com" }), ":moneybag: New leap buyer: (no name), a@x.com");
   assert.equal(leapAlertText({ firstName: "<!channel>", lastName: "&", name: null, email: "a@x.com" }), ":moneybag: New leap buyer: &lt;!channel&gt; &amp;, a@x.com");
+  assert.equal(leapAlertText({ firstName: "Ann", lastName: "Buyer", name: null, email: null }), ":moneybag: New leap buyer: Ann Buyer, (no email from Kajabi)");
+  assert.equal(leapAlertKey({ purchaseId: "991", email: null, offerId: "9" }), "purchase:991");
+  assert.equal(leapAlertKey({ purchaseId: null, email: null, offerId: "9" }), null);
   assert.equal(leapAlertKey({ purchaseId: "991", email: "a@x.com", offerId: "9" }), "purchase:991");
   assert.equal(leapAlertKey({ purchaseId: null, email: "a@x.com", offerId: "9" }), "buyer:a@x.com:9");
 });
