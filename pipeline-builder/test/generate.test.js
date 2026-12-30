@@ -75,6 +75,16 @@ test('parseOutput rejects markdown, a missing section, a bad gap, and sections o
   assert.ok(has(swapped, 'sections out of order'));
 });
 
+test('parseOutput accepts header variants and logs header lines (only) when headers are missing', () => {
+  const v = GOOD.replace('SECTION 1 — Your Pipeline Diagnosis', '**Section 1 - Your pipeline diagnosis**').replace('SECTION 4 — What Tomorrow Looks Like', 'SECTION 4: What Tomorrow Looks Like');
+  const p = parseOutput(v);
+  assert.equal(p.ok, true, p.problems.join('; '));
+  assert.ok(p.output.startsWith('SECTION 1 — Your Pipeline Diagnosis\n\n'));
+  const bad = parseOutput(GOOD.replace('SECTION 2 — Your 3 People for the Next 24 Hours', 'SECTION 2 — Three people'));
+  assert.ok(bad.problems.includes('header lines seen: ' + JSON.stringify(['SECTION 1 — Your Pipeline Diagnosis', 'SECTION 2 — Three people', 'SECTION 3 — Your First Video Text', 'SECTION 4 — What Tomorrow Looks Like', 'SECTION 5 — The Gap'])));
+  assert.ok(!bad.problems.join(' ').includes('You closed'));
+});
+
 test('Section 2 must be 2-3 numbered lines from the WHO and WHAT lists', () => {
   const has = (t, msg) => parseOutput(t).problems.some((p) => p.startsWith(msg));
   assert.ok(has(GOOD.replace(/2\. Neighbors.*\n/, ''), 'Section 2 is not 2-3 numbered lines'));

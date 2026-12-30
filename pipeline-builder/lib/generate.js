@@ -82,7 +82,20 @@ function parseOutput(text) {
   const preamble = firstHeader > 0 ? clean.slice(0, firstHeader) : '';
   if (preamble && !/SECTION|\*|#/.test(preamble)) clean = clean.slice(firstHeader);
 
+  // Header lines are put in their canonical form whatever dash, colon, case or markdown the model
+  // used ("Section 1 - Your pipeline diagnosis" counts), as long as the number and title match.
+  clean = clean.split('\n').map((line) => {
+    const m = line.replace(/[*#_]/g, '').trim().match(/^SECTION\s*(\d)\s*[—–\-:.]*\s*(.+)$/i);
+    if (!m) return line;
+    const h = REQUIRED_HEADERS[Number(m[1]) - 1];
+    return h && h.toLowerCase().endsWith(m[2].trim().toLowerCase()) ? h : line;
+  }).join('\n');
   for (const h of REQUIRED_HEADERS) if (!clean.includes(h)) problems.push('missing header: ' + h);
+  if (problems.length) {
+    // Only header-like lines are logged (never the plan text), so a format miss can be diagnosed.
+    const seen = clean.split('\n').filter((l) => /section/i.test(l) && l.length < 90).map((l) => l.trim().slice(0, 70));
+    problems.push('header lines seen: ' + (JSON.stringify(seen.slice(0, 8)) || '[]'));
+  }
   const at = REQUIRED_HEADERS.map((h) => clean.indexOf(h));
   if (at.every((i) => i >= 0) && !at.every((i, k) => k === 0 || i > at[k - 1])) problems.push('sections out of order');
   if (/\*\*|^#{1,6}\s|^\s*[-•*]\s/m.test(clean)) problems.push('contains markdown');
