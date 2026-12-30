@@ -29,7 +29,7 @@ Day 3: you follow up with the people who replied.
 Day 5: a few real conversations are open.
 
 SECTION 5 — The Gap
-You know who to talk to now. What's missing is the exact words, and someone keeping you moving.
+You know who to talk to now. What's missing is the exact words (Say It), clarity on who you serve (Show It), the full 11-5 system (Send It), and someone keeping you moving.
 This is exactly what we build together inside LEAP. All the trainings are unlocked the moment you join.
 
 PRIMARY GAP: follow-up`;
@@ -57,12 +57,16 @@ test('parseOutput accepts a well-formed plan, splits off PRIMARY GAP and adds th
   assert.ok(p.output.endsWith('\n\n' + SECTION_5_CLOSE));
 });
 
-test('parseOutput puts back the canonical Section 5 line even if reworded or missing', () => {
+test('parseOutput puts back the canonical Section 5 line once, whether the model reworded, split or left it out', () => {
+  const once = (o) => o.split(SECTION_5_CLOSE).length === 2 && o.endsWith(SECTION_5_CLOSE);
   const p = parseOutput(GOOD.replace(SECTION_5_CLOSE, 'Join LEAP today.'));
   assert.equal(p.ok, true);
-  assert.ok(p.output.includes('Join LEAP today.\n\n' + SECTION_5_CLOSE));
-  const q = parseOutput(GOOD.replace('\n' + SECTION_5_CLOSE, ''));
-  assert.ok(q.output.endsWith(SECTION_5_CLOSE));
+  assert.ok(!p.output.includes('Join LEAP today.'));
+  assert.ok(once(p.output));
+  assert.ok(once(parseOutput(GOOD.replace('\n' + SECTION_5_CLOSE, '')).output));
+  assert.ok(once(parseOutput(GOOD.replace(SECTION_5_CLOSE, 'This is exactly what we build together inside LEAP.\nAll the trainings are unlocked the moment you join.')).output));
+  const s = parseOutput(GOOD.replace(' (Say It)', ''));
+  assert.ok(s.soft.includes('Section 5 does not name Say It, Show It and Send It'));
 });
 
 test('parseOutput rejects markdown, a missing section, a bad gap, and sections out of order', () => {
@@ -298,7 +302,13 @@ function setEnv() {
 }
 
 // GHL is mocked; a POST to the app's own /api/followups answers followupsStatus.
-function mockGhl(contact, { followupsStatus = 202 } = {}) {
+const ALL_KEYS = QUESTIONS.map(([, k]) => k).concat([
+  'pb_ai_output', 'pb_primary_gap', 'pb_seat_link', 'pb_view_link', 'pb_first_viewed_at',
+  'pb_setter_brief', 'pb_objection', 'pb_email_1_subject', 'pb_email_1_body', 'pb_email_2_subject', 'pb_email_2_body', 'pb_email_3_subject', 'pb_email_3_body',
+]);
+// Answers for the contact: 3 filled, so the "8 or more blank" guard isn't tripped.
+const SOME_ANSWERS = [{ id: 'F_Q1', value: '2' }, { id: 'F_Q9', value: 'Facebook ads' }, { id: 'F_pb_deal_sources', value: 'realtors' }];
+function mockGhl(contact, { followupsStatus = 202, omit = [] } = {}) {
   const calls = [];
   global.fetch = async (url, opts) => {
     calls.push({ url, method: opts.method, headers: opts.headers, body: opts.body ? JSON.parse(opts.body) : undefined });
@@ -306,11 +316,8 @@ function mockGhl(contact, { followupsStatus = 202 } = {}) {
     if (url.endsWith('/api/followups')) return ok({}, followupsStatus);
     if (opts.method === 'GET' && /\/contacts\/[^/]+$/.test(url)) return ok({ contact });
     if (opts.method === 'GET' && /\/customFields/.test(url)) {
-      return ok({ customFields: [
-        { id: 'F_Q1', fieldKey: 'contact.pb_loans_last_month' },
-        { id: 'F_Q9', fieldKey: 'contact.pb_what_they_tried' },
-        { id: 'F_OUT', fieldKey: 'contact.pb_ai_output' },
-      ] });
+      const known = { pb_loans_last_month: 'F_Q1', pb_what_they_tried: 'F_Q9', pb_ai_output: 'F_OUT' };
+      return ok({ customFields: ALL_KEYS.filter((k) => !omit.includes(k)).map((k) => ({ id: known[k] || 'F_' + k, fieldKey: 'contact.' + k })) });
     }
     return ok({});
   };
@@ -335,7 +342,7 @@ test('generate handler: auth, location check, clears every output, writes the pl
   await handler(req({ contactId: 'abc' }), res);
   assert.equal(res.statusCode, 404);
 
-  const contact = { id: 'abc', locationId: 'LOC1', firstName: 'Jo', customFields: [{ id: 'F_Q1', value: '2' }, { id: 'F_Q9', value: 'Facebook ads' }] };
+  const contact = { id: 'abc', locationId: 'LOC1', firstName: 'Jo', customFields: SOME_ANSWERS };
   const calls = mockGhl(contact);
   let seen; let seenOpts; let job;
   res = fakeRes();
@@ -393,7 +400,7 @@ test('generate handler: if followups cannot be started, the contact is tagged pb
   setEnv();
   require('../lib/ghl')._resetCache();
   const { handler } = require('../api/generate');
-  const calls = mockGhl({ id: 'abc', locationId: 'LOC1', customFields: [] }, { followupsStatus: 500 });
+  const calls = mockGhl({ id: 'abc', locationId: 'LOC1', customFields: SOME_ANSWERS }, { followupsStatus: 500 });
   const origErr = console.error; console.error = () => {};
   let job;
   await handler(req({ contactId: 'abc' }), fakeRes(), {
@@ -414,7 +421,7 @@ test('followups handler: auth, writes brief + objection + 3 emails in one PUT, c
   await handler(req({ contactId: 'abc' }, 'wrong'), res);
   assert.equal(res.statusCode, 401);
 
-  const contact = { id: 'abc', locationId: 'LOC1', firstName: 'Jo', tags: ['pb-followups-failed'], customFields: [{ id: 'F_OUT', value: 'THE PLAN' }, { id: 'F_Q1', value: '2' }] };
+  const contact = { id: 'abc', locationId: 'LOC1', firstName: 'Jo', tags: ['pb-followups-failed'], customFields: [{ id: 'F_OUT', value: 'THE PLAN' }, ...SOME_ANSWERS] };
   const calls = mockGhl(contact);
   let seen; let job;
   res = fakeRes();
@@ -443,7 +450,7 @@ test('followups handler: no plan saved or a failed call writes nothing and tags 
   const origErr = console.error; console.error = () => {};
   for (const [customFields, gen] of [
     [[], async () => { throw new Error('should not be called'); }],
-    [[{ id: 'F_OUT', value: 'THE PLAN' }], async () => { throw new Error('boom'); }],
+    [[{ id: 'F_OUT', value: 'THE PLAN' }, ...SOME_ANSWERS], async () => { throw new Error('boom'); }],
   ]) {
     require('../lib/ghl')._resetCache();
     const calls = mockGhl({ id: 'abc', locationId: 'LOC1', tags: [], customFields });
@@ -503,3 +510,38 @@ test('GHL requests retry a timeout or 5xx, but not a 4xx', async (t) => {
   }
 });
 
+
+test('a missing GHL field or an unmapped form fails the run before Claude is called', async () => {
+  setEnv();
+  const { handler } = require('../api/generate');
+  const origErr = console.error; const errs = []; console.error = (m) => errs.push(String(m));
+  try {
+    for (const [opts, contactFields, msg] of [
+      [{ omit: ['pb_email_2_body'] }, SOME_ANSWERS, 'GHL has no custom field for: pb_email_2_body'],
+      [{ omit: ['pb_primary_gap'] }, SOME_ANSWERS, 'GHL has no custom field for: pb_primary_gap'],
+      [{}, [{ id: 'F_Q1', value: '2' }], '9 of 10 answers are blank'],
+    ]) {
+      require('../lib/ghl')._resetCache();
+      const calls = mockGhl({ id: 'abc', locationId: 'LOC1', customFields: contactFields }, opts);
+      let called = false; let job;
+      await handler(req({ contactId: 'abc' }), fakeRes(), { generate: async () => { called = true; }, waitUntil: (p) => { job = p; } });
+      await job;
+      if (!opts.omit || !opts.omit.includes('pb_email_2_body')) assert.equal(called, false, msg);
+      if (opts.omit && opts.omit.includes('pb_email_2_body')) {
+        // The plan side doesn't write email fields, so it goes ahead; the followups run catches it.
+        continue;
+      }
+      assert.ok(errs.some((e) => e.includes(msg)), msg);
+      assert.equal(calls.filter((c) => c.method === 'PUT').length, 1);
+    }
+    require('../lib/ghl')._resetCache();
+    const fcalls = mockGhl({ id: 'abc', locationId: 'LOC1', tags: [], customFields: [{ id: 'F_OUT', value: 'PLAN' }, ...SOME_ANSWERS] }, { omit: ['pb_email_2_body'] });
+    let job;
+    await require('../api/followups').handler(req({ contactId: 'abc' }), fakeRes(), { generateFollowups: async () => { throw new Error('should not run'); }, waitUntil: (p) => { job = p; } });
+    await job;
+    assert.ok(errs.some((e) => e.includes('GHL has no custom field for: pb_email_2_body')));
+    assert.deepEqual(fcalls.find((c) => c.url.endsWith('/tags')).body, { tags: ['pb-followups-failed'] });
+  } finally {
+    console.error = origErr;
+  }
+});

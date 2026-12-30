@@ -2,7 +2,8 @@
 
 // GET /r/<token>  (rewritten to /api/view?token=<token> in vercel.json)
 // Verifies the signed token, loads the contact from GHL, renders the 24-Hour Plan and the LEAP
-// checkout button, and tags the contact (magnet-viewed + magnet-consumed / magnet-returned).
+// checkout button, and tags the contact (magnet-viewed / magnet-returned; magnet-consumed comes from
+// the page's own beacon, api/seen.js).
 
 const { verifyToken } = require('../lib/token');
 const { sendHtml, isLikelyBot, tokenFrom } = require('../lib/http');
@@ -13,9 +14,9 @@ const ghl = require('../lib/ghl');
 async function trackView(contact, locationId) {
   const contactId = contact.id;
   const tags = Array.isArray(contact.tags) ? contact.tags.map((t) => String(t).toLowerCase()) : [];
-  // magnet-consumed is the build guide's "opened the plan" tag: it starts the 3 follow-up emails and
-  // tells the setter who to call first. The 48-hour "not consumed" check is a wait in GHL.
-  const toAdd = ['magnet-viewed', 'magnet-consumed'];
+  // magnet-consumed is not added here: the page sends it from the browser (api/seen.js) once the
+  // plan has been on screen a few seconds, so a link scanner can't trigger it.
+  const toAdd = ['magnet-viewed'];
   if (tags.includes('magnet-viewed')) toAdd.push('magnet-returned');
 
   const jobs = [ghl.addTags(contactId, toAdd)];
@@ -76,5 +77,10 @@ module.exports = async function view(req, res) {
     background.run(trackView(contact, locationId).catch((err) => console.error('view: tracking error:', err && err.message)));
   }
 
-  return sendHtml(res, 200, renderOutputPage({ firstName: contact.firstName, output, token }));
+  let refreshes = 0;
+  try {
+    refreshes = Number(new URL(req.url || '/', 'http://x').searchParams.get('n')) || 0;
+  } catch (_) {}
+  if (req.query && req.query.n) refreshes = Number(req.query.n) || 0;
+  return sendHtml(res, 200, renderOutputPage({ firstName: contact.firstName, output, token, refreshes }));
 };

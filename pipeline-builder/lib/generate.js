@@ -83,8 +83,7 @@ function parseOutput(text) {
   if (preamble && !/SECTION|\*|#/.test(preamble)) clean = clean.slice(firstHeader);
 
   // Header lines are put in their canonical form whatever dash, colon, case or markdown the model
-  // used ("Section 1 - Your pipeline diagnosis" counts), as long as the number and title match.
-  // ("Section 1 - Your pipeline diagnosis", "1. Your Pipeline Diagnosis" or the bare title all count).
+  // used ("Section 1 - Your pipeline diagnosis", "1. Your Pipeline Diagnosis" or the bare title all count).
   const titles = REQUIRED_HEADERS.map((h) => h.replace(/^SECTION \d — /, '').toLowerCase());
   clean = clean.split('\n').map((line) => {
     const bare = line.replace(/[*#_]/g, '').trim();
@@ -163,7 +162,9 @@ function parseOutput(text) {
   });
 
   // Section 5: the soft sentences, then the fixed line (put back by us).
-  const s5body = section(5).split(SECTION_5_CLOSE).join('').trim();
+  // Any closing-style line the model wrote (exact, reworded or split) is dropped; ours goes back on.
+  const s5body = linesOf(section(5)).filter((l) => !/inside LEAP|trainings are unlocked|moment you join|join LEAP/i.test(l)).join('\n').trim();
+  if (!/Say It/.test(s5body) || !/Show It/.test(s5body) || !/Send It/.test(s5body)) soft.push('Section 5 does not name Say It, Show It and Send It');
   if (!s5body) problems.push('Section 5 has no text before the closing line');
   if (countWords(s5body) > 60) soft.push('Section 5 over 60 words: ' + countWords(s5body));
 

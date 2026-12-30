@@ -28,9 +28,16 @@ const OUTPUT_FIELDS = [
 const FAILED_TAG = 'pb-followups-failed';
 const JOB_CLAUDE_DEADLINE_MS = 260 * 1000;
 
-async function readAnswers(contact, locationId) {
+// Reads the 10 answers. Throws (so the run fails loudly instead of writing a generic plan) if any
+// answer field or any field the caller will write doesn't exist in GHL, or if 8 or more answers
+// are blank, which means the form isn't mapped to these fields.
+async function readAnswers(contact, locationId, writeKeys = []) {
+  const missing = await ghl.missingFields(locationId, gen.QUESTIONS.map(([, k]) => k).concat(writeKeys));
+  if (missing.length) throw new Error('GHL has no custom field for: ' + missing.join(', '));
   const answers = {};
   for (const [, key] of gen.QUESTIONS) answers[key] = await ghl.readCustomField(contact, key, locationId);
+  const blank = Object.values(answers).filter((v) => !String(v || '').trim()).length;
+  if (blank >= 8) throw new Error(blank + ' of 10 answers are blank; check the form maps to the pb_ answer fields');
   return answers;
 }
 
@@ -53,7 +60,7 @@ async function runJob(contact, { locationId, generateFollowups = gen.generateFol
   try {
     const plan = await ghl.readCustomField(contact, 'pb_ai_output', locationId);
     if (!String(plan || '').trim()) throw new Error('no plan saved on the contact');
-    const answers = await readAnswers(contact, locationId);
+    const answers = await readAnswers(contact, locationId, OUTPUT_FIELDS);
     const r = await generateFollowups(answers, plan, { firstName: contact.firstName, deadline: requestStart + JOB_CLAUDE_DEADLINE_MS, debug: isDebugContact(contactId) });
     const fields = { pb_setter_brief: r.setterBrief, pb_objection: r.objection };
     r.emails.forEach((e, i) => {

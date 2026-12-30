@@ -114,4 +114,11 @@ function valueOf(f) {
   return Array.isArray(v) ? v.join('\n') : String(v);
 }
 
-module.exports = { FAST_RETRY, request, getContact, addTags, setCustomFields, readCustomField, _resetCache: () => { fieldCache = { at: 0, locationId: null, byKey: null }; } };
+// Keys (without "contact.") that the location has no custom field for. GHL silently ignores a
+// write to an unknown key and an unknown key reads as blank, so callers check this first.
+async function missingFields(locationId, keys, opts) {
+  const byKey = await getFieldIdMap(locationId, opts);
+  return keys.map(normalizeKey).filter((k) => !byKey[k]);
+}
+
+module.exports = { FAST_RETRY, request, getContact, addTags, setCustomFields, readCustomField, missingFields, _resetCache: () => { fieldCache = { at: 0, locationId: null, byKey: null }; } };

@@ -55,7 +55,7 @@ function clarityTag() {
   return `<script>(function(c,l,a,r,i,t,y){c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);})(window,document,"clarity","script",${JSON.stringify(id)});</script>`;
 }
 
-function layout(title, inner, { withClarity = false, refreshSeconds = 0 } = {}) {
+function layout(title, inner, { withClarity = false, refreshSeconds = 0, refreshUrl = '' } = {}) {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -63,13 +63,13 @@ function layout(title, inner, { withClarity = false, refreshSeconds = 0 } = {}) 
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow, noarchive">
 <meta name="referrer" content="no-referrer">
-${refreshSeconds ? `<meta http-equiv="refresh" content="${Number(refreshSeconds)}">` : ''}
+${refreshSeconds ? `<meta http-equiv="refresh" content="${Number(refreshSeconds)}${refreshUrl ? ';url=' + escapeHtml(refreshUrl) : ''}">` : ''}
 <title>${escapeHtml(title)}</title>
 <style>${STYLES}</style>
 ${withClarity ? clarityTag() : ''}
 </head>
 <body>
-<main>
+<main data-clarity-mask="true">
 ${inner}
 </main>
 </body>
@@ -116,7 +116,17 @@ function renderSection(s, goHref) {
   return `<section class="card">${title}${s.lines.map((l) => `<p>${esc(l)}</p>`).join('')}</section>`;
 }
 
-function renderOutputPage({ firstName, output, token }) {
+// While a plan is being written the page refreshes itself every 15 s, up to 20 times (5 minutes);
+// generation normally takes under 2. After that it stops and says the plan is coming by email.
+const MAX_REFRESHES = 20;
+
+// Sent once the plan has been visible for 4 seconds: tags magnet-consumed (api/seen.js).
+function seenBeacon(token) {
+  const url = '/api/seen?token=' + encodeURIComponent(token);
+  return `<script>(function(){var sent=false,t=null;function go(){if(sent)return;sent=true;try{navigator.sendBeacon(${JSON.stringify(url)})}catch(e){}}function arm(){if(document.visibilityState==='visible'&&!t){t=setTimeout(go,4000)}else if(document.visibilityState!=='visible'&&t){clearTimeout(t);t=null}}document.addEventListener('visibilitychange',arm);arm();})();</script>`;
+}
+
+function renderOutputPage({ firstName, output, token, refreshes = 0 }) {
   const goHref = '/go/' + token;
   const name = String(firstName || '').trim();
   const heading = name ? `${escapeHtml(name)}, here's your plan` : "Here's your plan";
@@ -124,9 +134,11 @@ function renderOutputPage({ firstName, output, token }) {
   const sections = text ? splitPlan(text) : null;
   let body;
   let refresh = false;
-  if (!text) {
+  if (!text && refreshes < MAX_REFRESHES) {
     refresh = true;
     body = `<section class="card"><p class="muted">Your plan is still being built. This page will refresh by itself in a few seconds.</p></section>`;
+  } else if (!text) {
+    body = `<section class="card"><p class="muted">Your plan is taking longer than usual. We'll email it to you as soon as it's ready.</p></section>`;
   } else if (sections) {
     body = sections.map((s) => renderSection(s, goHref)).join('\n');
   } else {
@@ -136,8 +148,9 @@ function renderOutputPage({ firstName, output, token }) {
   const inner = `
 <p class="eyebrow">Your 24-Hour Borrower Conversation Plan</p>
 <h1>${heading}</h1>
-${body}`;
-  return layout('Your 24-Hour Borrower Conversation Plan', inner, { withClarity: true, refreshSeconds: refresh ? 15 : 0 });
+${body}
+${text ? seenBeacon(token) : ''}`;
+  return layout('Your 24-Hour Borrower Conversation Plan', inner, { withClarity: true, refreshSeconds: refresh ? 15 : 0, refreshUrl: '?n=' + (Number(refreshes) + 1) });
 }
 
 function renderNotFound() {

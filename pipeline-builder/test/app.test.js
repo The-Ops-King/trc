@@ -104,7 +104,7 @@ Day 3: follow up with who replied.
 Day 5: a few conversations are open.
 
 SECTION 5 — The Gap
-What's missing is the exact words.
+What's missing is the exact words (Say It), clarity (Show It) and the system (Send It).
 
 PRIMARY GAP: follow-up`).output;
   assert.equal(splitPlan(plan).length, 5);
@@ -120,8 +120,14 @@ PRIMARY GAP: follow-up`).output;
   assert.ok(!html.includes('http-equiv="refresh"'));
   assert.equal(splitPlan('just text'), null);
   const empty = renderOutputPage({ firstName: '', output: '', token: 'T.k' });
-  assert.ok(empty.includes('http-equiv="refresh" content="15"'));
+  assert.ok(empty.includes('http-equiv="refresh" content="15;url=?n=1"'));
   assert.ok(empty.includes('still being built'));
+  assert.ok(!empty.includes('/api/seen'), 'no read beacon while there is no plan');
+  assert.ok(html.includes('navigator.sendBeacon("/api/seen?token=T.k")'));
+  assert.ok(html.includes('<main data-clarity-mask="true">'));
+  const late = renderOutputPage({ firstName: '', output: '', token: 'T.k', refreshes: 20 });
+  assert.ok(!late.includes('http-equiv="refresh"'));
+  assert.ok(late.includes('taking longer than usual'));
 });
 
 test('formatOutput strips SPHERE SEGMENT lines, escapes HTML, links [webinar link]', () => {
@@ -244,7 +250,7 @@ test('view: renders output, tags first view, sets pb_first_viewed_at', async () 
   assert.ok(res.body.includes('name="robots" content="noindex'));
   assert.ok(!res.body.includes('clarity.ms'));
   const tagCall = calls.find((c) => c.url.endsWith('/tags'));
-  assert.deepEqual(tagCall.body, { tags: ['magnet-viewed', 'magnet-consumed'] });
+  assert.deepEqual(tagCall.body, { tags: ['magnet-viewed'] });
   const put = calls.find((c) => c.method === 'PUT');
   assert.equal(put.body.customFields[0].key, 'pb_first_viewed_at');
 });
@@ -265,7 +271,7 @@ test('view: returning visitor gets magnet-returned, Clarity when set, wrong loca
   await settleBackground();
   assert.equal(res.statusCode, 200);
   assert.ok(res.body.includes('clarity.ms/tag/'));
-  assert.deepEqual(calls.find((c) => c.url.endsWith('/tags')).body, { tags: ['magnet-viewed', 'magnet-consumed', 'magnet-returned'] });
+  assert.deepEqual(calls.find((c) => c.url.endsWith('/tags')).body, { tags: ['magnet-viewed', 'magnet-returned'] });
   assert.equal(calls.find((c) => c.method === 'PUT'), undefined);
 
   mockFetch({ ...contact, locationId: 'OTHER' });
@@ -307,4 +313,24 @@ test('go: bad token 404; good token tags and 302s', async () => {
   assert.equal(res.headers.location, 'https://checkout.example.test/leap');
   await settleBackground();
   assert.deepEqual(calls[0].body, { tags: ['magnet-cta-clicked'] });
+});
+
+test('seen beacon: POST only, valid token, ignores bots, tags magnet-consumed', async () => {
+  setEnv();
+  const seen = require('../api/seen');
+  const calls = mockFetch({});
+  let res = fakeRes();
+  await seen(fakeReq({ method: 'GET', query: { token: signToken('abc', SECRET) } }), res);
+  assert.equal(res.statusCode, 405);
+  res = fakeRes();
+  await seen(fakeReq({ method: 'POST', query: { token: 'bad' } }), res);
+  assert.equal(res.statusCode, 404);
+  res = fakeRes();
+  await seen(fakeReq({ method: 'POST', query: { token: signToken('abc', SECRET) }, headers: { 'user-agent': 'curl/8' } }), res);
+  assert.equal(calls.length, 0);
+  res = fakeRes();
+  await seen(fakeReq({ method: 'POST', query: { token: signToken('abc', SECRET) } }), res);
+  assert.equal(res.statusCode, 202);
+  assert.deepEqual(calls[0].body, { tags: ['magnet-consumed'] });
+  assert.match(calls[0].url, /\/contacts\/abc\/tags$/);
 });

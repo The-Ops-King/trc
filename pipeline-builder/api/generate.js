@@ -55,7 +55,7 @@ async function runJob(contact, { locationId, linkSecret, baseUrl, generate = gen
   const contactId = contact.id;
   const started = requestStart;
   try {
-    const answers = await followups.readAnswers(contact, locationId);
+    const answers = await followups.readAnswers(contact, locationId, ['pb_ai_output', 'pb_primary_gap', 'pb_seat_link', 'pb_view_link']);
     const result = await generate(answers, { firstName: contact.firstName, deadline: requestStart + JOB_CLAUDE_DEADLINE_MS, debug: followups.isDebugContact(contactId) });
     const token = signToken(contactId, linkSecret);
     const viewUrl = baseUrl + '/r/' + token;

@@ -8,7 +8,7 @@
   },
   "scripts": {
     "test": "node --test test/*.test.js",
-    "check": "node -e \"for (const f of ['api/mint.js','api/view.js','api/go.js','api/generate.js','api/followups.js']) require('./'+f); console.log('modules load ok')\""
+    "check": "node -e \"for (const f of ['api/mint.js','api/view.js','api/go.js','api/generate.js','api/followups.js','api/seen.js']) require('./'+f); console.log('modules load ok')\""
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.18.0",
