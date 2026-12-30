@@ -1,8 +1,8 @@
 'use strict';
 
 // GET /r/<token>  (rewritten to /api/view?token=<token> in vercel.json)
-// Verifies the signed token, loads the contact from GHL, renders the scripts
-// and the webinar CTA, and tags the contact (magnet-viewed / magnet-returned).
+// Verifies the signed token, loads the contact from GHL, renders the 24-Hour Plan and the LEAP
+// checkout button, and tags the contact (magnet-viewed + magnet-consumed / magnet-returned).
 
 const { verifyToken } = require('../lib/token');
 const { sendHtml, isLikelyBot, tokenFrom } = require('../lib/http');
@@ -13,7 +13,9 @@ const ghl = require('../lib/ghl');
 async function trackView(contact, locationId) {
   const contactId = contact.id;
   const tags = Array.isArray(contact.tags) ? contact.tags.map((t) => String(t).toLowerCase()) : [];
-  const toAdd = ['magnet-viewed'];
+  // magnet-consumed is the build guide's "opened the plan" tag: it starts the 3 follow-up emails and
+  // tells the setter who to call first. The 48-hour "not consumed" check is a wait in GHL.
+  const toAdd = ['magnet-viewed', 'magnet-consumed'];
   if (tags.includes('magnet-viewed')) toAdd.push('magnet-returned');
 
   const jobs = [ghl.addTags(contactId, toAdd)];

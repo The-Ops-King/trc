@@ -1,27 +1,25 @@
-# The 11-5 Pipeline Builder: AI generation + output page (TEST)
+# Your 24-Hour Borrower Conversation Plan: AI generation + output page (TEST)
 
-A small Vercel app (plain Node serverless functions, no database; dependencies: `@anthropic-ai/sdk`, `@vercel/functions`) that writes each contact's 11-5 Pipeline Builder output with Claude, shows it on a private page with a webinar CTA, and tags the contact in GoHighLevel when they view the page and click the CTA.
+A small Vercel app (plain Node serverless functions, no database; dependencies: `@anthropic-ai/sdk`, `@vercel/functions`) for TRC's AI lead magnet. Since 2026-12-30 it follows the Dec 30 build guide ("AI Lead Magnet Complete Build Guide - TRC.md", Drive 1yuZCk3g148VSaGLPeFGHnZKpUHdGa_oH): webinar attendees who didn't buy LEAP answer 10 questions, Claude writes a deliberately incomplete 24-hour plan, a private page shows it with a LEAP checkout button, and a second Claude call writes a setter brief and 3 follow-up emails. It replaced the earlier no-show "11-5 Pipeline Builder" version (git history up to 30ad0eb).
+
+The prompts in `lib/prompt.js` were written from the build guide, because its companion prompt file wasn't available. If that file arrives, it replaces them.
 
 Handoff, prompt testing and field keys: `docs/`.
 
 ## How it works
 
-1. The Step 2 form fills the 7 answer fields (`pb_loans_closed_last_3_months`, `pb_business_source`, `pb_database_size`, `pb_marketing_frustration`, `pb_what_they_tried`, `pb_market`, `pb_90_day_goal`).
-2. The "PB 1 - Delivery" workflow calls `POST /api/generate` (custom webhook action). The app checks the contact is in `GHL_LOCATION_ID`, clears `pb_ai_output`, `pb_sphere_segment`, `pb_view_link` and `pb_seat_link`, and answers `202` at once.
-3. In the background (Vercel `waitUntil`, up to 300 s) it sends the answers, labeled Q1-Q7, to Claude with the system prompt in `lib/prompt.js` (version in `SYSTEM_PROMPT_VERSION`; v2.1 is `docs/prompt-testing.md` section 5, later changes are in section 7). It checks the shape (4 section headers in order, exactly 5 scripts, each exactly `Script N` / `WHO:` / `WHY:` / one quoted line, nothing else in Section 2, Section 3 exactly 5 numbered lines, no markdown, a `SPHERE SEGMENT:` line, under 650 words) and the prompt's length limits (575 words total, Section 1 65, WHO 10, WHY 15, script 55, Section 3 lines 15). Section 4 is always replaced with the fixed call-to-action text. A wrong shape, a missed limit or a failed call (timeout, overload) gets one retry. Claude calls must finish within 260 s of the request arriving (each call capped at 120 s, no SDK retries), and the retry only starts if 60 s or more is left; that leaves room for the final GHL write inside Vercel's 300 s limit. GHL calls retry timeouts, 429s and 5xx (twice in the background job, once where someone is waiting: the webhook's answer and the page load); tagging on `/r/` and `/go/` runs after the response, so it never slows a page or a click. The first attempt that passes everything is sent; otherwise the attempt with a good shape and the fewest missed limits is sent; if no attempt has a good shape, nothing is written and the GHL wait times out to the alert branch. Then, in one write, it saves:
-   - `pb_ai_output`: the output with the SPHERE SEGMENT line removed. It holds no URL: Section 4 ends "Save your seat with the link below." and the email and page show the seat link as linked words or a button;
-   - `pb_seat_link`: `<PUBLIC_BASE_URL>/go/<token>`, the tracked masterclass link (fires `magnet-cta-clicked`) for the email's "Save my seat" link;
-   - `pb_sphere_segment`: the SPHERE SEGMENT value (for M3);
-   - `pb_view_link`: `<PUBLIC_BASE_URL>/r/<token>`.
+1. The magnet form fills the 10 answer fields: `pb_loans_last_month`, `pb_deal_sources`, `pb_not_right_now_response`, `pb_follow_up_process`, `pb_outreach_last_30_days`, `pb_visibility`, `pb_realtor_gut_check`, `pb_biggest_slowdown`, `pb_what_they_tried`, `pb_last_check_in`.
+2. The "PB 1 - Delivery" workflow calls `POST /api/generate` (custom webhook action, header `x-webhook-secret`, body `{ "contactId": "..." }`). The app checks the contact is in `GHL_LOCATION_ID`, clears every output field (plan, links, brief, emails), and answers `202` at once.
+3. In the background it sends today's date, the first name and the answers (Q1-Q10) to Claude with `SYSTEM_PROMPT` (version `SYSTEM_PROMPT_VERSION`). `parseOutput` in `lib/generate.js` checks the plan: the 5 headers in order; Section 2 is 2-3 numbered lines, each with a category from Tiffany's WHO list and a trigger from her WHAT list; Section 3 is one lead-in line and one quoted opening line and nothing else; Section 4 is exactly `Tomorrow:` / `Day 3:` / `Day 5:`; Section 5 has text; a `PRIMARY GAP:` line names one of follow-up, visibility, realtor-dependency, lead-gen; no markdown, URL, money or income talk, guarantee, discount, deadline or time-of-day. Length limits (Section 1 70 words, Section 2 lines 30, opening line 25, Section 4 lines 15, Section 5 60, 420 in total) are soft. The fixed line after the opening line and the closing LEAP line of Section 5 are always put back by the code. A failed check, a missed limit or a failed call gets one retry; Claude must finish within 240 s of the request. If no attempt passes the checks, nothing is written and the GHL wait times out to its alert branch. Otherwise, in one write:
+   - `pb_ai_output`: the plan (no URL in it);
+   - `pb_primary_gap`: the gap Section 1 names;
+   - `pb_seat_link`: `<PUBLIC_BASE_URL>/go/<token>`, the tracked LEAP checkout link (the key is left over from the no-show version);
+   - `pb_view_link`: `<PUBLIC_BASE_URL>/r/<token>`, which is what the workflow waits on.
+4. It then starts `POST /api/followups` for the same contact as its own request (its own 300 s). That reads the answers and the saved plan, asks Claude (`FOLLOWUP_PROMPT`, JSON schema output) for a 5-line setter brief (Who / Volume / Gap / Likely objection / Opening angle), an objection category (price, timing, diy, implementation, unclear) and 3 emails (subject + plain-text body, sent days 2, 4 and 7 after the plan is opened), checks them, and writes `pb_setter_brief`, `pb_objection`, `pb_email_{1,2,3}_subject`, `pb_email_{1,2,3}_body` in one write. If it can't be started or fails twice, nothing is written and the contact gets the tag `pb-followups-failed` (a later success removes it). GHL can also call `/api/followups` directly to redo one contact.
+5. `GET /r/<token>` checks the signature and renders the plan as five sections with a "Join LEAP →" button to `/go/<token>`. While the plan is still being written the page says so and refreshes itself every 15 s. Tags: `magnet-viewed` and `magnet-consumed`; `magnet-returned` on a later visit; sets `pb_first_viewed_at` once. An older no-show output still shows as plain text with the same button.
+6. `GET /go/<token>` checks the signature, adds `magnet-cta-clicked`, and 302-redirects to `CHECKOUT_URL`.
 
-   Tokens (since 2026-12-15) are `<contactId>.<16-char HMAC>`, about 37 characters, so a link fits cleanly in a text. Older long tokens (`base64(JSON).<HMAC>`) still verify, so links already sent keep working. Both depend on `LINK_SECRET`.
-   If Claude fails or the output fails the checks twice, nothing is written. `pb_view_link` stays empty and the workflow's wait step times out to its alert branch, so a broken output never reaches a prospect.
-4. The workflow waits until `pb_view_link` is not empty, then sends the delivery email and SMS with `{{contact.pb_ai_output}}`, `{{contact.pb_view_link}}` and `{{contact.pb_seat_link}}` (the email links both as words, never as bare URLs).
-5. `GET /r/<token>` checks the signature, loads the contact from GHL (and checks it belongs to `GHL_LOCATION_ID`), and renders:
-   - the first name and the `pb_ai_output` text (HTML-escaped, line breaks kept, any line starting with `SPHERE SEGMENT:` removed, `[webinar link]` or the stored `/go/` URL turned into a "Save my seat" link);
-   - the completion block: "These 5 scripts are step one." with the "Save My Seat for the Next Live Training →" button to `/go/<token>`.
-   - Tags: adds `magnet-viewed`; if the contact already had `magnet-viewed`, also adds `magnet-returned`. If `pb_first_viewed_at` is empty it is set to the current ISO time. Tagging errors are logged and never break the page.
-6. `GET /go/<token>` checks the signature, adds `magnet-cta-clicked`, and 302-redirects to `REGISTER_URL`.
+Tokens are `<contactId>.<16-char HMAC>` (older long tokens still verify). Both depend on `LINK_SECRET`.
 
 `POST /api/mint` (same auth, body `{ "contactId": "..." }`) still mints a link on its own, for re-sending a link without regenerating.
 
@@ -35,17 +33,18 @@ Set these in Vercel > Project > Settings > Environment Variables (Production). N
 | `GHL_LOCATION_ID` | yes | The sub-account (location) id. Contacts from any other location get the 404 page. |
 | `LINK_SECRET` | yes | Long random string used to sign links (e.g. `openssl rand -base64 48`). Changing it breaks all existing links. |
 | `WEBHOOK_SECRET` | yes | Long random string the GHL webhook sends in the `x-webhook-secret` header. |
-| `REGISTER_URL` | yes | Webinar registration page (must start with `https://`). |
-| `PUBLIC_BASE_URL` | yes | Base URL of this app as leads see it: `https://go.tiffanyrosecoaching.com` (CNAME `go` → `cname.vercel-dns.com` in GoDaddy). |
+| `CHECKOUT_URL` | yes | LEAP checkout page, the plan's only CTA (must start with `https://`). |
+| `REGISTER_URL` | no | No longer used (the no-show version's masterclass page). |
+| `PUBLIC_BASE_URL` | yes | Base URL of this app as leads see it: `https://my.tiffanyrosecoaching.com` (CNAME `my` → `cname.vercel-dns.com` in GoDaddy). `/api/generate` also uses it to start `/api/followups`. |
 | `CLARITY_ID` | no | Microsoft Clarity project id. The Clarity script is only added to the output page when this is set. |
 | `WRITE_BACK` | no | Set to `true` to have `/api/mint` write the link into `pb_view_link` itself. |
-| `ANTHROPIC_API_KEY` | yes | Claude API key used by `/api/generate`. Tyler's key during testing; swap this one variable when the company takes over billing. Mark it Sensitive. |
+| `ANTHROPIC_API_KEY` | yes | Claude API key used by `/api/generate` and `/api/followups`. Tyler's key during testing; swap this one variable when the company takes over billing. Mark it Sensitive. |
 | `PB_MODEL` | no | Claude model id. Default `claude-opus-5-5`. |
 | `PB_EFFORT` | no | `low`, `medium`, `high`, `xhigh` or `max`. Default `medium`. |
 
 After changing env vars, redeploy (Deployments > ... > Redeploy) so the functions pick them up.
 
-GHL custom fields used (contact model): the 7 answer fields (`pb_loans_closed_last_3_months`, `pb_business_source`, `pb_database_size`, `pb_marketing_frustration`, `pb_what_they_tried`, `pb_market`, `pb_90_day_goal`), plus `pb_ai_output`, `pb_sphere_segment`, `pb_view_link`, `pb_seat_link` and `pb_first_viewed_at`. The app reads field values by key; because GHL's "get contact" response lists custom fields by id only, it looks up the key-to-id map from the location's custom field list (cached for 10 minutes).
+GHL custom fields used (contact model): the 10 answer fields above, plus `pb_ai_output`, `pb_primary_gap`, `pb_view_link`, `pb_seat_link`, `pb_setter_brief`, `pb_objection`, `pb_email_{1,2,3}_subject`, `pb_email_{1,2,3}_body` and `pb_first_viewed_at`. The app reads field values by key; because GHL's "get contact" response lists custom fields by id only, it looks up the key-to-id map from the location's custom field list (cached for 10 minutes).
 
 ## Calling /api/generate from GHL (PB 1 - Delivery)
 

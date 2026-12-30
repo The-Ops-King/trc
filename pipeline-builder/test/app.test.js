@@ -84,6 +84,46 @@ test('safeEqual', () => {
 
 // ---------- rendering ----------
 
+test('a 24-Hour Plan renders as five sections with the LEAP button; an empty plan refreshes itself', () => {
+  const { renderOutputPage, splitPlan } = require('../lib/render');
+  const { parseOutput } = require('../lib/generate');
+  const plan = parseOutput(`SECTION 1 — Your Pipeline Diagnosis
+You closed <2> loans. That's your follow-up gap.
+
+SECTION 2 — Your 3 People for the Next 24 Hours
+1. Past clients — anniversaries: you haven't checked in.
+2. Neighbors — new beginnings: new move-ins.
+
+SECTION 3 — Your First Video Text
+Your first video text to a past client starts like this:
+"Hey [name], it's been a year..."
+
+SECTION 4 — What Tomorrow Looks Like
+Tomorrow: a video text to a neighbor.
+Day 3: follow up with who replied.
+Day 5: a few conversations are open.
+
+SECTION 5 — The Gap
+What's missing is the exact words.
+
+PRIMARY GAP: follow-up`).output;
+  assert.equal(splitPlan(plan).length, 5);
+  const html = renderOutputPage({ firstName: 'Jo', output: plan, token: 'T.k' });
+  assert.ok(html.includes("Jo, here's your plan"));
+  assert.ok(html.includes('<h2>Your Pipeline Diagnosis</h2>'));
+  assert.ok(html.includes('You closed &lt;2&gt; loans.'));
+  assert.ok(html.includes('<ol><li>Past clients — anniversaries'));
+  assert.ok(html.includes('<blockquote>&quot;Hey [name], it&#39;s been a year...&quot;</blockquote>'));
+  assert.ok(html.includes('<li><strong>Day 3:</strong> follow up with who replied.</li>'));
+  assert.ok(html.includes('All the trainings are unlocked the moment you join.'));
+  assert.ok(html.includes('<a class="btn" href="/go/T.k">Join LEAP →</a>'));
+  assert.ok(!html.includes('http-equiv="refresh"'));
+  assert.equal(splitPlan('just text'), null);
+  const empty = renderOutputPage({ firstName: '', output: '', token: 'T.k' });
+  assert.ok(empty.includes('http-equiv="refresh" content="15"'));
+  assert.ok(empty.includes('still being built'));
+});
+
 test('formatOutput strips SPHERE SEGMENT lines, escapes HTML, links [webinar link]', () => {
   const html = formatOutput('SPHERE SEGMENT: past clients\nHi <b>Jo</b> & co\n\nJoin here: [webinar link]', '/go/TOKEN');
   assert.ok(!html.includes('SPHERE SEGMENT'));
@@ -116,7 +156,7 @@ function setEnv() {
     PUBLIC_BASE_URL: 'https://example.test/',
     GHL_TOKEN: 'test-ghl-token',
     GHL_LOCATION_ID: 'LOC1',
-    REGISTER_URL: 'https://register.example.test/live',
+    CHECKOUT_URL: 'https://checkout.example.test/leap',
   });
   delete process.env.WRITE_BACK;
   delete process.env.CLARITY_ID;
@@ -197,13 +237,14 @@ test('view: renders output, tags first view, sets pb_first_viewed_at', async () 
   assert.equal(res.statusCode, 200);
   assert.ok(res.body.includes('Jo&lt;script&gt;'));
   assert.ok(!res.body.includes('SPHERE SEGMENT'));
-  assert.ok(res.body.includes('These 5 scripts are step one.'));
-  assert.ok(res.body.includes('The full 11-5 Method — all 11 texts, the 5 follow-ups, and the daily system — gets taught live at my next masterclass.'));
-  assert.ok(res.body.includes(`href="/go/${token}">Save My Seat for the Next Live Training →</a>`));
+  // An older (no-show) output still shows, with the LEAP button instead of the masterclass.
+  assert.ok(res.body.includes(`href="/go/${token}">Join LEAP</a>`));
+  assert.ok(res.body.includes(`href="/go/${token}">Join LEAP →</a>`));
+  assert.ok(!/masterclass|Save My Seat/i.test(res.body));
   assert.ok(res.body.includes('name="robots" content="noindex'));
   assert.ok(!res.body.includes('clarity.ms'));
   const tagCall = calls.find((c) => c.url.endsWith('/tags'));
-  assert.deepEqual(tagCall.body, { tags: ['magnet-viewed'] });
+  assert.deepEqual(tagCall.body, { tags: ['magnet-viewed', 'magnet-consumed'] });
   const put = calls.find((c) => c.method === 'PUT');
   assert.equal(put.body.customFields[0].key, 'pb_first_viewed_at');
 });
@@ -224,7 +265,7 @@ test('view: returning visitor gets magnet-returned, Clarity when set, wrong loca
   await settleBackground();
   assert.equal(res.statusCode, 200);
   assert.ok(res.body.includes('clarity.ms/tag/'));
-  assert.deepEqual(calls.find((c) => c.url.endsWith('/tags')).body, { tags: ['magnet-viewed', 'magnet-returned'] });
+  assert.deepEqual(calls.find((c) => c.url.endsWith('/tags')).body, { tags: ['magnet-viewed', 'magnet-consumed', 'magnet-returned'] });
   assert.equal(calls.find((c) => c.method === 'PUT'), undefined);
 
   mockFetch({ ...contact, locationId: 'OTHER' });
@@ -263,7 +304,7 @@ test('go: bad token 404; good token tags and 302s', async () => {
   res = fakeRes();
   await go(fakeReq({ query: { token: signToken('abc', SECRET) } }), res);
   assert.equal(res.statusCode, 302);
-  assert.equal(res.headers.location, 'https://register.example.test/live');
+  assert.equal(res.headers.location, 'https://checkout.example.test/leap');
   await settleBackground();
   assert.deepEqual(calls[0].body, { tags: ['magnet-cta-clicked'] });
 });

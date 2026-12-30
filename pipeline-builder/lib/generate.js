@@ -1,109 +1,101 @@
 'use strict';
 
-// Writes a contact's 11-5 Pipeline Builder output with Claude (prompt version in lib/prompt.js).
+// Writes a contact's 24-Hour Borrower Conversation Plan, and then their setter brief and 3 follow-up
+// emails, with Claude (prompt versions in lib/prompt.js).
 // Config comes from process.env only:
 //   ANTHROPIC_API_KEY  required. One key, easy to swap when the company takes over billing.
 //   PB_MODEL           optional, default claude-opus-5-5.
 //   PB_EFFORT          optional, low | medium | high | xhigh | max, default medium.
 
 const { Anthropic } = require('@anthropic-ai/sdk');
-const { SYSTEM_PROMPT, SYSTEM_PROMPT_VERSION } = require('./prompt');
+const { SYSTEM_PROMPT, SYSTEM_PROMPT_VERSION, FOLLOWUP_PROMPT, FOLLOWUP_PROMPT_VERSION } = require('./prompt');
 
 const DEFAULT_MODEL = 'claude-opus-5-5';
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 
-// The 7 form answers, in the order and with the labels the prompt expects.
+// The 10 form answers, in the order and with the labels the prompt expects.
+// Q9 reuses the field the no-show version already had ("what they've tried").
 const QUESTIONS = [
-  ['Q1 Loans closed in the last 3 months', 'pb_loans_closed_last_3_months'],
-  ['Q2 Where most of their business comes from', 'pb_business_source'],
-  ['Q3 Database size', 'pb_database_size'],
-  ['Q4 Biggest marketing frustration', 'pb_marketing_frustration'],
-  ["Q5 What they've tried, what worked, what didn't", 'pb_what_they_tried'],
-  ['Q6 Market: area, price range, who\'s buying', 'pb_market'],
-  ['Q7 What would be different if the next 90 days went exactly right', 'pb_90_day_goal'],
+  ['Q1 Loans closed last month', 'pb_loans_last_month'],
+  ['Q2 Where most of those deals came from', 'pb_deal_sources'],
+  ['Q3 What happens when a buyer says "after the holidays" or "not right now"', 'pb_not_right_now_response'],
+  ['Q4 Their follow-up process for those buyers, or what they do instead', 'pb_follow_up_process'],
+  ['Q5 Past clients or sphere contacts reached out to in the last 30 days', 'pb_outreach_last_30_days'],
+  ['Q6 What they post or send to stay visible to borrowers', 'pb_visibility'],
+  ['Q7 Where their next 3 loans would come from if 3 realtor partners stopped referring', 'pb_realtor_gut_check'],
+  ['Q8 The biggest thing slowing their pipeline down right now', 'pb_biggest_slowdown'],
+  ["Q9 What they've already tried to fix it", 'pb_what_they_tried'],
+  ['Q10 When they last reached out to a past client just to check in', 'pb_last_check_in'],
 ];
 
 const MAX_ANSWER_CHARS = 2000;
 
-// Today's date goes first so the model can do time math ("licensed in August")
-// instead of guessing; the prompt tells it to bracket anything it can't work out.
-// US Eastern, so an evening submission on the West Coast doesn't read as tomorrow
-// for most of the country (UTC rolls over at 4-5pm Pacific).
-function buildUserMessage(answers, now = new Date()) {
+function cleanAnswer(v) {
+  return String(v || '').replace(/\r\n?/g, '\n').trim().slice(0, MAX_ANSWER_CHARS);
+}
+
+// Today's date goes first so the model can do time math ("last checked in in August").
+// US Eastern, so an evening submission on the West Coast doesn't read as tomorrow.
+function buildUserMessage(answers, now = new Date(), firstName = '') {
   const today = now.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'America/New_York' });
-  const body = QUESTIONS.map(([label, key]) => {
-    const raw = String(answers[key] || '').replace(/\r\n?/g, '\n').trim().slice(0, MAX_ANSWER_CHARS);
-    return `${label}:\n${raw || '(no answer)'}`;
-  }).join('\n\n');
-  return `Today's date: ${today}\n\n${body}`;
+  const body = QUESTIONS.map(([label, key]) => `${label}:\n${cleanAnswer(answers[key]) || '(no answer)'}`).join('\n\n');
+  const name = cleanAnswer(firstName).slice(0, 60);
+  return `Today's date: ${today}\n\nFirst name: ${name || '(not given)'}\n\n${body}`;
 }
 
-// The segment is dropped into sentences in later emails, so it is lowercase,
-// but mortgage acronyms must keep their capitals ("usda buyers" reads wrong).
-const ACRONYMS = ['USDA', 'VA', 'FHA', 'DSCR', 'HELOC', 'HOA', 'CPA'];
-function fixAcronyms(text) {
-  return ACRONYMS.reduce((t, a) => t.replace(new RegExp(`\\b${a}(s?)\\b`, 'gi'), (m, s) => a + s.toLowerCase()), text);
-}
-
-// Section 4 is fixed copy (the call to action). The model is told to output it exactly;
-// the parser puts the canonical text back regardless, so a reworded CTA can never ship.
-const SECTION_4_TEXT = "These 5 scripts are the first move in the 11-5 Method. The full system — all 11 texts, the 5 follow-ups, and how to run it daily — gets taught live at Tiffany's next masterclass. Save your seat with the link below.";
+// The closing line of Section 5 is fixed copy from the build guide. The model is told to write it
+// exactly; the parser puts the canonical text back regardless, so a reworded CTA can never ship.
+const SECTION_5_CLOSE = 'This is exactly what we build together inside LEAP. All the trainings are unlocked the moment you join.';
+// Section 3 stops after the opening line; this fixed line (build guide wording) is what follows it.
+const SECTION_3_CLOSE = "What you say in the next 15 seconds decides whether they reply. That's the part we hand you word-for-word inside LEAP.";
 
 const REQUIRED_HEADERS = [
-  'SECTION 1 — Your Pipeline Read',
-  'SECTION 2 — Your First 5 Video-Text Scripts',
-  'SECTION 3 — Your Who-to-Text-First List',
-  'SECTION 4 — Your Next Step',
+  'SECTION 1 — Your Pipeline Diagnosis',
+  'SECTION 2 — Your 3 People for the Next 24 Hours',
+  'SECTION 3 — Your First Video Text',
+  'SECTION 4 — What Tomorrow Looks Like',
+  'SECTION 5 — The Gap',
+];
+
+const GAPS = ['follow-up', 'visibility', 'realtor-dependency', 'lead-gen'];
+const WHO = ['past client', 'neighbor', 'complimentary business', 'former colleague', 'former co-worker', 'former coworker', 'school', 'sports', 'church', 'community', 'old friend', 'friend'];
+const WHAT = /birthday|anniversar|celebrat|success|\bwins?\b|new beginning/i;
+
+// Things the plan must never contain, checked in code as well as in the prompt.
+const BANNED = [
+  [/https?:\/\/|www\./i, 'contains a URL'],
+  [/\$\s?\d|\bincome\b|\bguarantee/i, 'mentions money, income or a guarantee'],
+  [/\bdiscount\b|\bdeadline\b|\bbonus\b|\blimited time\b/i, 'mentions a discount, deadline or bonus'],
+  [/\b(?:[1-9]|1[0-2])\s?(?:am|pm)\b|\bmonday\b|\btuesday\b|\bwednesday\b|\bthursday\b|\bfriday\b|\bsaturday\b|\bsunday\b/i, 'gives timing details'],
 ];
 
 // Checks the shape the workflow and the page rely on. Returns
-// { ok, problems, soft, output, sphereSegment, words }: problems are shape failures, soft are
-// missed length limits, and output has the SPHERE SEGMENT line removed and one blank line
-// after each section header, so every output is laid out the same way.
+// { ok, problems, soft, output, primaryGap, words }: problems are shape or rule failures, soft are
+// missed length limits, and output has the PRIMARY GAP line removed, one blank line after each
+// header and the fixed lines put back, so every plan is laid out the same way.
 function parseOutput(text) {
   const problems = [];
-  // Anything the model writes before the first header (a preamble like "Here is your plan:")
-  // is dropped: the delivered text always starts at SECTION 1.
-  // Only plain text is dropped: a preamble with a header or markdown in it is left in place so
-  // the order and markdown checks below still see it.
   let clean = String(text || '').replace(/\r\n?/g, '\n').trim();
+  // A plain preamble ("Here is your plan:") is dropped; one with markdown or a header stays so
+  // the checks below still see it.
   const firstHeader = clean.indexOf(REQUIRED_HEADERS[0]);
   const preamble = firstHeader > 0 ? clean.slice(0, firstHeader) : '';
   if (preamble && !/SECTION|\*|#/.test(preamble)) clean = clean.slice(firstHeader);
 
-  for (const h of REQUIRED_HEADERS) {
-    if (!clean.includes(h)) problems.push('missing header: ' + h);
-  }
+  for (const h of REQUIRED_HEADERS) if (!clean.includes(h)) problems.push('missing header: ' + h);
   const at = REQUIRED_HEADERS.map((h) => clean.indexOf(h));
   if (at.every((i) => i >= 0) && !at.every((i, k) => k === 0 || i > at[k - 1])) problems.push('sections out of order');
-  for (let n = 1; n <= 5; n++) {
-    if (!new RegExp('^Script ' + n + '\\s*$', 'm').test(clean)) problems.push('missing Script ' + n);
-  }
-  if (/\*\*|^#{1,6}\s/m.test(clean)) problems.push('contains markdown');
+  if (/\*\*|^#{1,6}\s|^\s*[-•*]\s/m.test(clean)) problems.push('contains markdown');
 
-  const lines = clean.split('\n');
-  let sphereSegment = '';
+  let primaryGap = '';
   const kept = [];
-  for (const line of lines) {
-    const m = line.match(/^\s*SPHERE SEGMENT:\s*(.*)$/i);
-    if (m) sphereSegment = fixAcronyms(m[1].trim().replace(/[.\s]+$/, ''));
+  for (const line of clean.split('\n')) {
+    const m = line.match(/^\s*PRIMARY GAP:\s*(.*)$/i);
+    if (m) primaryGap = m[1].trim().toLowerCase().replace(/[.\s]+$/, '');
     else kept.push(line);
   }
-  if (!sphereSegment) problems.push('missing SPHERE SEGMENT line');
-
-  let output = kept.join('\n');
-  for (const h of REQUIRED_HEADERS) output = output.replace(new RegExp('^(' + h + ')[ \\t]*\\n+', 'm'), '$1\n\n');
-  const s4 = output.indexOf(REQUIRED_HEADERS[3]);
-  if (s4 >= 0) output = output.slice(0, s4) + REQUIRED_HEADERS[3] + '\n\n' + SECTION_4_TEXT;
-  output = output.replace(/\n[ \t]*(?=\n)/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-  const words = countWords(output) + countWords('SPHERE SEGMENT: ' + sphereSegment);
-  if (words > 650) problems.push('too long: ' + words + ' words');
-
-  // Length limits from the prompt. These are "soft": a miss triggers the retry, but if
-  // the retry also misses only soft limits, the better attempt is still delivered
-  // (a script a few words long is fine to send; a broken shape is not).
-  const soft = [];
-  if (words > 575) soft.push('over 575 words: ' + words);
+  if (!GAPS.includes(primaryGap)) problems.push('missing or unknown PRIMARY GAP: ' + (primaryGap || '(none)'));
+  clean = kept.join('\n').trim();
 
   const section = (n) => {
     const start = clean.indexOf(REQUIRED_HEADERS[n - 1]);
@@ -112,43 +104,68 @@ function parseOutput(text) {
     const end = n < REQUIRED_HEADERS.length ? clean.indexOf(REQUIRED_HEADERS[n], from) : -1;
     return clean.slice(from, end < 0 ? undefined : end).trim();
   };
+  const linesOf = (s) => s.split('\n').map((l) => l.trim()).filter(Boolean);
+  const soft = [];
 
-  const s1 = countWords(section(1));
-  if (s1 > 65) soft.push('Section 1 over 65 words: ' + s1);
+  // Section 1: 2-3 sentences, 70 words.
+  const s1 = section(1);
+  if (!s1) problems.push('Section 1 is empty');
+  if (countWords(s1) > 70) soft.push('Section 1 over 70 words: ' + countWords(s1));
 
-  // Each script block must be exactly four lines: "Script N", "WHO: ...", "WHY: ..." and the
-  // quoted script on one line. Anything else (a stray note, a missing line, a script split
-  // over lines) is a shape failure, because the block is shown to the prospect as written.
-  const s2 = section(2);
-  const parts = s2.split(/^(?=Script \d\s*$)/m);
-  if (parts[0] && !/^Script \d/.test(parts[0]) && parts[0].trim()) problems.push('text before Script 1');
-  const blocks = parts.filter((b) => /^Script \d/.test(b));
-  if (blocks.length !== 5) problems.push('expected 5 scripts, got ' + blocks.length);
-  else if (blocks.some((b, i) => !b.startsWith('Script ' + (i + 1)))) problems.push('scripts out of order');
-  for (const block of blocks) {
-    const n = block.match(/^Script (\d)/)[1];
-    const lines = block.trim().split('\n').map((l) => l.trim());
-    const [, whoLine = '', whyLine = '', body = ''] = lines;
-    if (lines.length !== 4 || !/^WHO:/.test(whoLine) || !/^WHY:/.test(whyLine) || !/^["“].*["”]$/.test(body) || !countWords(body)) {
-      problems.push('Script ' + n + ' is not exactly Script/WHO/WHY/quoted script');
-      continue;
-    }
-    const who = whoLine.slice(4);
-    const why = whyLine.slice(4);
-    if (countWords(who) > 10) soft.push('Script ' + n + ' WHO over 10 words: ' + countWords(who));
-    if (countWords(why) > 15) soft.push('Script ' + n + ' WHY over 15 words: ' + countWords(why));
-    if (countWords(body) > 55) soft.push('Script ' + n + ' over 55 words: ' + countWords(body));
+  // Section 2: 2 or 3 numbered lines, each a WHO category with a WHAT trigger.
+  const s2 = linesOf(section(2));
+  if (s2.length < 2 || s2.length > 3 || !s2.every((l, i) => l.startsWith(i + 1 + '. '))) {
+    problems.push('Section 2 is not 2-3 numbered lines');
   }
-
-  // Section 3: exactly five numbered lines, 1-5 in order, and nothing else.
-  const s3 = section(3).split('\n').map((l) => l.trim()).filter(Boolean);
-  if (s3.length !== 5 || !s3.every((l, i) => l.startsWith(i + 1 + '. '))) problems.push('Section 3 is not exactly 5 numbered lines');
-  s3.forEach((line, i) => {
-    const words = countWords(line.replace(/^\d+\.\s*/, ''));
-    if (words > 15) soft.push('Section 3 line ' + (i + 1) + ' over 15 words: ' + words);
+  s2.forEach((line, i) => {
+    const low = line.toLowerCase();
+    if (!WHO.some((w) => low.includes(w))) problems.push('Section 2 line ' + (i + 1) + ' has no category from the WHO list');
+    if (!WHAT.test(line)) problems.push('Section 2 line ' + (i + 1) + ' has no trigger from the WHAT list');
+    const w = countWords(line.replace(/^\d+\.\s*/, ''));
+    if (w > 30) soft.push('Section 2 line ' + (i + 1) + ' over 30 words: ' + w);
   });
 
-  return { ok: problems.length === 0, problems, soft, output, sphereSegment, words };
+  // Section 3: a lead-in sentence, then one quoted opening line, then nothing (the fixed close is ours).
+  const s3 = linesOf(section(3));
+  const quoted = s3.filter((l) => /^["“].*["”]$/.test(l));
+  if (s3.length !== 2 || quoted.length !== 1 || s3[1] !== quoted[0]) {
+    problems.push('Section 3 is not one lead-in line and one quoted opening line');
+  } else {
+    const w = countWords(quoted[0]);
+    if (w > 25) soft.push('Section 3 opening line over 25 words: ' + w);
+    if (w > 40) problems.push('Section 3 opening line reads like a full script: ' + w + ' words');
+  }
+
+  // Section 4: exactly Tomorrow / Day 3 / Day 5.
+  const s4 = linesOf(section(4));
+  const labels = ['Tomorrow:', 'Day 3:', 'Day 5:'];
+  if (s4.length !== 3 || !s4.every((l, i) => l.startsWith(labels[i]))) problems.push('Section 4 is not exactly Tomorrow / Day 3 / Day 5');
+  s4.forEach((l, i) => {
+    const w = countWords(l.replace(/^[^:]*:/, ''));
+    if (w > 15) soft.push('Section 4 line ' + (i + 1) + ' over 15 words: ' + w);
+  });
+
+  // Section 5: the soft sentences, then the fixed line (put back by us).
+  const s5body = section(5).split(SECTION_5_CLOSE).join('').trim();
+  if (!s5body) problems.push('Section 5 has no text before the closing line');
+  if (countWords(s5body) > 60) soft.push('Section 5 over 60 words: ' + countWords(s5body));
+
+  for (const [re, why] of BANNED) if (re.test(clean)) problems.push(why);
+
+  // Rebuild the output in the canonical layout.
+  const blocks = [
+    [REQUIRED_HEADERS[0], s1],
+    [REQUIRED_HEADERS[1], s2.join('\n')],
+    [REQUIRED_HEADERS[2], s3.concat(SECTION_3_CLOSE).join('\n')],
+    [REQUIRED_HEADERS[3], s4.join('\n')],
+    [REQUIRED_HEADERS[4], s5body + '\n\n' + SECTION_5_CLOSE],
+  ];
+  const output = blocks.map(([h, b]) => h + '\n\n' + String(b).replace(/\n{3,}/g, '\n\n').trim()).join('\n\n');
+  const words = countWords(output);
+  if (words > 480) problems.push('too long: ' + words + ' words');
+  if (words > 420) soft.push('over 420 words: ' + words);
+
+  return { ok: problems.length === 0, problems, soft, output, primaryGap, words };
 }
 
 // Words as a reader counts them: "[first name]" is two, a lone dash is none.
@@ -162,7 +179,7 @@ function client() {
   return new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, maxRetries: 0 });
 }
 
-async function callClaude(userMessage, { timeoutMs = 120 * 1000 } = {}) {
+async function callClaude(userMessage, { timeoutMs = 120 * 1000, system = SYSTEM_PROMPT, format } = {}) {
   const model = process.env.PB_MODEL || DEFAULT_MODEL;
   const effort = EFFORTS.has(process.env.PB_EFFORT) ? process.env.PB_EFFORT : 'medium';
   const response = await client().beta.messages.create({
@@ -170,8 +187,8 @@ async function callClaude(userMessage, { timeoutMs = 120 * 1000 } = {}) {
     max_tokens: 16000,
     betas: ['server-side-fallback-2026-07-01'],
     fallbacks: 'default',
-    output_config: { effort },
-    system: SYSTEM_PROMPT,
+    output_config: format ? { effort, format } : { effort },
+    system,
     messages: [{ role: 'user', content: userMessage }],
   }, { timeout: timeoutMs });
   if (response.stop_reason === 'refusal') {
@@ -183,50 +200,135 @@ async function callClaude(userMessage, { timeoutMs = 120 * 1000 } = {}) {
   return { text, model: response.model, usage: response.usage };
 }
 
-// Generates and validates, with one retry if the shape is wrong, a length limit is missed,
-// or the call itself fails (timeout, overload, refusal).
-// Every call is bounded by the time left before `deadline` (absolute ms; api/generate.js sets
-// it from when the request arrived, so the GHL calls before and after fit inside Vercel's
-// 300 s limit). A retry only starts if at least MIN_RETRY_MS is left.
-// Returns the first attempt that passes everything; otherwise the attempt with a good shape and
-// the fewest length misses. Throws only if no attempt had a good shape, so nothing malformed
-// ever reaches a prospect.
+// Calls Claude and validates the reply, with one retry if a check fails, a length limit is
+// missed, or the call itself fails (timeout, overload, refusal).
+// Every call is bounded by the time left before `deadline` (absolute ms; the API handlers set it
+// from when the request arrived, so the GHL calls before and after fit inside Vercel's 300 s
+// limit). A retry only starts if at least MIN_RETRY_MS is left.
+// Returns the first attempt that passes everything; otherwise the attempt that passed the checks
+// with the fewest length misses. Throws only if no attempt passed the checks, so nothing
+// malformed ever reaches a prospect.
 const BUDGET_MS = 240 * 1000;
 const PER_CALL_MS = 120 * 1000;
 const MIN_RETRY_MS = 60 * 1000;
-async function generate(answers, { call = callClaude, now = Date.now, deadline, retryDelayMs = 2000 } = {}) {
-  const userMessage = buildUserMessage(answers);
+async function withRetry(userMessage, parse, { label, system, format, version, call = callClaude, now = Date.now, deadline, retryDelayMs = 2000 }) {
   const end = deadline || now() + BUDGET_MS;
   let best;
   let lastError = 'no attempt ran';
   for (let attempt = 1; attempt <= 2; attempt++) {
     const left = end - now();
     if (left < MIN_RETRY_MS && (attempt === 2 || left <= 0)) {
-      console.error('generate: no time left for a retry');
+      console.error(label + ': no time left for ' + (attempt === 1 ? 'a call' : 'a retry'));
       break;
     }
     let reply;
     try {
-      reply = await call(userMessage, { timeoutMs: Math.min(PER_CALL_MS, left) });
+      reply = await call(userMessage, { timeoutMs: Math.min(PER_CALL_MS, left), system, format });
     } catch (err) {
       lastError = 'attempt ' + attempt + ' call failed: ' + (err && err.message);
-      console.error('generate: ' + lastError);
+      console.error(label + ': ' + lastError);
       if (attempt === 1) await new Promise((r) => setTimeout(r, retryDelayMs));
       continue;
     }
     const { text, model, usage } = reply;
-    const parsed = { ...parseOutput(text), model, usage, attempt, promptVersion: SYSTEM_PROMPT_VERSION };
+    const parsed = { ...parse(text), model, usage, attempt, promptVersion: version };
     if (parsed.ok && parsed.soft.length === 0) return parsed;
     if (parsed.ok) {
-      console.warn('generate: attempt ' + attempt + ' missed length limits: ' + parsed.soft.join('; '));
+      console.warn(label + ': attempt ' + attempt + ' missed length limits: ' + parsed.soft.join('; '));
       if (!best || parsed.soft.length < best.soft.length) best = parsed;
     } else {
       lastError = 'attempt ' + attempt + ' failed checks: ' + parsed.problems.join('; ');
-      console.error('generate: ' + lastError);
+      console.error(label + ': ' + lastError);
     }
   }
   if (best) return best;
   throw new Error(lastError);
 }
 
-module.exports = { SECTION_4_TEXT, QUESTIONS, buildUserMessage, parseOutput, generate, fixAcronyms, countWords, DEFAULT_MODEL };
+// The plan. opts: firstName, deadline, call (tests), now, retryDelayMs.
+async function generate(answers, opts = {}) {
+  const userMessage = buildUserMessage(answers, new Date(), opts.firstName);
+  return withRetry(userMessage, parseOutput, { ...opts, label: 'generate', system: SYSTEM_PROMPT, version: SYSTEM_PROMPT_VERSION });
+}
+
+// ---------- setter brief + 3 follow-up emails (second call, api/followups.js) ----------
+
+const OBJECTIONS = ['price', 'timing', 'diy', 'implementation', 'unclear'];
+const FOLLOWUP_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['setter_brief', 'objection', 'emails'],
+  properties: {
+    setter_brief: { type: 'string' },
+    objection: { type: 'string', enum: OBJECTIONS },
+    emails: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['subject', 'body'],
+        properties: { subject: { type: 'string' }, body: { type: 'string' } },
+      },
+    },
+  },
+};
+
+function buildFollowupMessage(answers, plan, now = new Date(), firstName = '') {
+  return buildUserMessage(answers, now, firstName) + '\n\nTHEIR 24-HOUR PLAN (what they were sent):\n' + cleanAnswer(plan).slice(0, 4000);
+}
+
+const BRIEF_LABELS = ['Who:', 'Volume:', 'Gap:', 'Likely objection:', 'Opening angle:'];
+function parseFollowups(text) {
+  const problems = [];
+  const soft = [];
+  let data;
+  try {
+    data = JSON.parse(String(text || ''));
+  } catch (_) {
+    return { ok: false, problems: ['reply is not JSON'], soft };
+  }
+  const brief = String((data && data.setter_brief) || '').replace(/\r\n?/g, '\n').trim();
+  const briefLines = brief.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (briefLines.length !== 5 || !briefLines.every((l, i) => l.startsWith(BRIEF_LABELS[i]))) {
+    problems.push('setter brief is not the 5 labelled lines');
+  }
+  const objection = OBJECTIONS.includes(data && data.objection) ? data.objection : '';
+  if (!objection) problems.push('unknown objection');
+  const emails = Array.isArray(data && data.emails) ? data.emails : [];
+  if (emails.length !== 3) problems.push('expected 3 emails, got ' + emails.length);
+  const out = emails.slice(0, 3).map((e, i) => {
+    const n = i + 1;
+    const subject = String(e.subject || '').replace(/\s+/g, ' ').trim();
+    const body = String(e.body || '').replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    if (!subject) problems.push('email ' + n + ' has no subject');
+    if (subject.length > 60) soft.push('email ' + n + ' subject over 60 characters: ' + subject.length);
+    const w = countWords(body);
+    if (w < 30 || w > 150) problems.push('email ' + n + ' body is ' + w + ' words');
+    else if (w > 120) soft.push('email ' + n + ' body over 120 words: ' + w);
+    if (!/^(Hi|Hey)\b/.test(body)) problems.push('email ' + n + ' does not open with a greeting');
+    if (!/\n\s*Tiffany\s*$/.test(body)) problems.push('email ' + n + ' does not end with Tiffany');
+    const all = subject + '\n' + body;
+    if (/\*\*|^#{1,6}\s/m.test(all)) problems.push('email ' + n + ' contains markdown');
+    if (/click here|apply now|congratulations/i.test(all)) problems.push('email ' + n + ' uses banned wording');
+    for (const [re, why] of BANNED) if (re.test(all)) problems.push('email ' + n + ' ' + why);
+    return { subject, body };
+  });
+  for (const [re, why] of BANNED.slice(0, 2)) if (re.test(brief)) problems.push('setter brief ' + why);
+  return { ok: problems.length === 0, problems, soft, setterBrief: brief, objection, emails: out };
+}
+
+async function generateFollowups(answers, plan, opts = {}) {
+  const userMessage = buildFollowupMessage(answers, plan, new Date(), opts.firstName);
+  return withRetry(userMessage, parseFollowups, {
+    ...opts,
+    label: 'followups',
+    system: FOLLOWUP_PROMPT,
+    version: FOLLOWUP_PROMPT_VERSION,
+    format: { type: 'json_schema', schema: FOLLOWUP_SCHEMA },
+  });
+}
+
+module.exports = {
+  SECTION_3_CLOSE, SECTION_5_CLOSE, REQUIRED_HEADERS, QUESTIONS, GAPS, OBJECTIONS,
+  buildUserMessage, parseOutput, generate, parseFollowups, generateFollowups, countWords, DEFAULT_MODEL,
+};

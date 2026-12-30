@@ -1,7 +1,7 @@
 'use strict';
 
 // GET /go/<token>  (rewritten to /api/go?token=<token> in vercel.json)
-// Verifies the token, 302s to REGISTER_URL at once, and tags the contact magnet-cta-clicked
+// Verifies the token, 302s to CHECKOUT_URL (the LEAP checkout page) at once, and tags the contact magnet-cta-clicked
 // in the background, so a slow GHL never holds up the click.
 
 const { verifyToken } = require('../lib/token');
@@ -14,9 +14,9 @@ module.exports = async function go(req, res) {
   const verified = verifyToken(tokenFrom(req), process.env.LINK_SECRET);
   if (!verified) return sendHtml(res, 404, renderNotFound());
 
-  const target = process.env.REGISTER_URL;
+  const target = process.env.CHECKOUT_URL;
   if (!target || !/^https:\/\//i.test(target)) {
-    console.error('go: REGISTER_URL is not set or not https');
+    console.error('go: CHECKOUT_URL is not set or not https');
     return sendHtml(res, 503, renderUnavailable());
   }
 

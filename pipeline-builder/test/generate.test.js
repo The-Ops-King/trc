@@ -5,96 +5,268 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { parseOutput, buildUserMessage, generate } = require('../lib/generate');
+const {
+  parseOutput, buildUserMessage, generate, parseFollowups, generateFollowups,
+  SECTION_3_CLOSE, SECTION_5_CLOSE, QUESTIONS,
+} = require('../lib/generate');
 const { formatOutput } = require('../lib/render');
 const { verifyToken } = require('../lib/token');
 
-const GOOD = `SECTION 1 — Your Pipeline Read
-You closed 6 loans. Assumption: most came from two Realtors.
+const GOOD = `SECTION 1 — Your Pipeline Diagnosis
+You closed about 2 loans last month, and when a buyer says "not right now" you said you just wait. That's your follow-up gap.
 
-SECTION 2 — Your First 5 Video-Text Scripts
+SECTION 2 — Your 3 People for the Next 24 Hours
+1. Past clients — anniversaries: you said you haven't checked in with them since closing.
+2. Neighbors — new beginnings: new move-ins on your street are a natural reason to say hi.
 
-Script 1
-WHO: past clients from 2021
-WHY: they know you
-"Hey [first name], quick one. Rates moved. Want me to run your numbers?"
+SECTION 3 — Your First Video Text
+Your first video text to a past client with a home anniversary starts like this:
+"Hey [name], I just realized it's been a year since you got the keys..."
 
-Script 2
-WHO: b
-WHY: b
-"b?"
+SECTION 4 — What Tomorrow Looks Like
+Tomorrow: a second video text, this time to a neighbor.
+Day 3: you follow up with the people who replied.
+Day 5: a few real conversations are open.
 
-Script 3
-WHO: c
-WHY: c
-"c?"
+SECTION 5 — The Gap
+You know who to talk to now. What's missing is the exact words, and someone keeping you moving.
+This is exactly what we build together inside LEAP. All the trainings are unlocked the moment you join.
 
-Script 4
-WHO: d
-WHY: d
-"d?"
+PRIMARY GAP: follow-up`;
 
-Script 5
-WHO: e
-WHY: e
-"e?"
+const FOLLOWUPS = JSON.stringify({
+  setter_brief: 'Who: Jo, solo LO\nVolume: about 2 last month; 0 reached out to in 30 days\nGap: follow-up\nLikely objection: "I can do this myself" — "I just need to be more consistent"\nOpening angle: Ask what happened with the buyers who said not right now.',
+  objection: 'diy',
+  emails: [1, 2, 3].map((n) => ({
+    subject: 'Quick question about your plan ' + n,
+    body: 'Hi Jo,\n\n' + Array(40).fill('word').join(' ') + '.\n\nTiffany',
+  })),
+});
 
-SECTION 3 — Your Who-to-Text-First List
-1. past clients from 2021 — warmest
-2. b — b
-3. c — c
-4. d — d
-5. e — e
+// ---------- the plan ----------
 
-SECTION 4 — Your Next Step
-These 5 scripts are the first move in the 11-5 Method. The full system — all 11 texts, the 5 follow-ups, and how to run it daily — gets taught live at Tiffany's next masterclass. Save your seat here: [webinar link]
-
-SPHERE SEGMENT: past clients from 2021.`;
-
-test('parseOutput accepts a well-formed output and splits off SPHERE SEGMENT', () => {
+test('parseOutput accepts a well-formed plan, splits off PRIMARY GAP and adds the fixed lines', () => {
   const p = parseOutput(GOOD);
-  assert.equal(p.ok, true, p.problems.join('; '));
-  assert.equal(p.sphereSegment, 'past clients from 2021');
-  assert.ok(!p.output.includes('SPHERE SEGMENT'));
-  assert.ok(p.output.endsWith('Save your seat with the link below.'));
+  assert.deepEqual(p.problems, []);
+  assert.deepEqual(p.soft, []);
+  assert.equal(p.ok, true);
+  assert.equal(p.primaryGap, 'follow-up');
+  assert.ok(!p.output.includes('PRIMARY GAP'));
+  assert.match(p.output, /^SECTION 1 — Your Pipeline Diagnosis\n\nYou closed/);
+  assert.ok(p.output.includes('..."\n' + SECTION_3_CLOSE + '\n\nSECTION 4'));
+  assert.ok(p.output.endsWith('\n\n' + SECTION_5_CLOSE));
 });
 
-test('parseOutput rejects markdown, missing scripts, missing segment', () => {
-  assert.ok(parseOutput(GOOD.replace('SECTION 1', '**SECTION 1')).problems.includes('contains markdown'));
-  assert.ok(parseOutput(GOOD.replace('Script 4\n', '')).problems.includes('missing Script 4'));
-  assert.ok(parseOutput(GOOD.replace(/SPHERE SEGMENT:.*$/, '')).problems.includes('missing SPHERE SEGMENT line'));
-  // A reworded or missing link in Section 4 is not a failure: Section 4 is always replaced.
-  // Whatever the model writes in Section 4 (even an invented URL), the canonical text replaces it.
-  const s4 = parseOutput(GOOD.replace('[webinar link]', 'https://x.test')).output;
-  assert.ok(s4.endsWith('Save your seat with the link below.'));
-  assert.ok(!s4.includes('https://'));
+test('parseOutput puts back the canonical Section 5 line even if reworded or missing', () => {
+  const p = parseOutput(GOOD.replace(SECTION_5_CLOSE, 'Join LEAP today.'));
+  assert.equal(p.ok, true);
+  assert.ok(p.output.includes('Join LEAP today.\n\n' + SECTION_5_CLOSE));
+  const q = parseOutput(GOOD.replace('\n' + SECTION_5_CLOSE, ''));
+  assert.ok(q.output.endsWith(SECTION_5_CLOSE));
 });
 
-test('buildUserMessage labels Q1-Q7 in order and marks blanks', () => {
-  const msg = buildUserMessage({ pb_loans_closed_last_3_months: '6', pb_market: 'Phoenix' }, new Date('2026-12-08T12:00:00Z'));
-  assert.ok(msg.startsWith("Today's date: December 8, 2026\n\nQ1 Loans closed in the last 3 months:\n6"));
-  assert.ok(msg.indexOf('Q6') > msg.indexOf('Q5'));
-  assert.match(msg, /Q2 Where most of their business comes from:\n\(no answer\)/);
+test('parseOutput rejects markdown, a missing section, a bad gap, and sections out of order', () => {
+  const has = (t, msg) => parseOutput(t).problems.some((p) => p.startsWith(msg));
+  assert.ok(has(GOOD.replace('You closed', '**You** closed'), 'contains markdown'));
+  assert.ok(has(GOOD.replace('SECTION 4 — What Tomorrow Looks Like', 'SECTION 4 — Tomorrow'), 'missing header'));
+  assert.ok(has(GOOD.replace('PRIMARY GAP: follow-up', 'PRIMARY GAP: mindset'), 'missing or unknown PRIMARY GAP'));
+  assert.ok(has(GOOD.replace('\n\nPRIMARY GAP: follow-up', ''), 'missing or unknown PRIMARY GAP'));
+  const swapped = GOOD.replace('SECTION 1 — Your Pipeline Diagnosis', 'TMP').replace('SECTION 3 — Your First Video Text', 'SECTION 1 — Your Pipeline Diagnosis').replace('TMP', 'SECTION 3 — Your First Video Text');
+  assert.ok(has(swapped, 'sections out of order'));
 });
 
-test('generate retries once on a bad shape, then throws', async () => {
-  const origErr = console.error; console.error = () => {};
+test('Section 2 must be 2-3 numbered lines from the WHO and WHAT lists', () => {
+  const has = (t, msg) => parseOutput(t).problems.some((p) => p.startsWith(msg));
+  assert.ok(has(GOOD.replace(/2\. Neighbors.*\n/, ''), 'Section 2 is not 2-3 numbered lines'));
+  assert.ok(has(GOOD.replace('2. Neighbors', '2. Neighbors\n3. Old friends — birthdays: x\n4. Church community — wins: y'), 'Section 2 is not 2-3 numbered lines'));
+  assert.ok(has(GOOD.replace('1. Past clients — anniversaries', '1. Your realtor partners — anniversaries'), 'Section 2 line 1 has no category'));
+  assert.ok(has(GOOD.replace('2. Neighbors — new beginnings', '2. Neighbors — just because'), 'Section 2 line 2 has no trigger'));
+  assert.equal(parseOutput(GOOD.replace('natural reason to say hi.', 'natural reason to say hi.\n3. Old friends — birthdays: an easy reason to reach out')).ok, true);
+  assert.ok(has(GOOD.replace('2. Neighbors — new beginnings', '2. Neighbors — window seasons'), 'Section 2 line 2 has no trigger'));
+});
+
+test('Section 3 is one lead-in and one quoted opening line, and nothing more', () => {
+  const has = (t, msg) => parseOutput(t).problems.some((p) => p.startsWith(msg));
+  assert.ok(has(GOOD.replace('keys..."', 'keys..."\nThen ask how the house is treating them.'), 'Section 3 is not'));
+  assert.ok(has(GOOD.replace('"Hey [name], I just realized', 'Hey [name], I just realized').replace('keys..."', 'keys...'), 'Section 3 is not'));
+  const longLine = '"' + Array(45).fill('w').join(' ') + '..."';
+  const p = parseOutput(GOOD.replace(/^"Hey.*$/m, longLine));
+  assert.ok(p.problems.some((x) => x.startsWith('Section 3 opening line reads like a full script')));
+  const q = parseOutput(GOOD.replace(/^"Hey.*$/m, '"' + Array(28).fill('w').join(' ') + '..."'));
+  assert.equal(q.ok, true);
+  assert.ok(q.soft.includes('Section 3 opening line over 25 words: 28'));
+});
+
+test('Section 4 is exactly Tomorrow / Day 3 / Day 5', () => {
+  const has = (t, msg) => parseOutput(t).problems.some((p) => p.startsWith(msg));
+  assert.ok(has(GOOD.replace('Day 5: a few real conversations are open.\n', ''), 'Section 4 is not'));
+  assert.ok(has(GOOD.replace('Day 3:', 'Day 2:'), 'Section 4 is not'));
+  assert.ok(has(GOOD.replace('Day 5: a few real conversations are open.', 'Day 5: a few real conversations are open.\nDay 7: more.'), 'Section 4 is not'));
+});
+
+test('parseOutput rejects URLs, money and income talk, deadlines and timing details', () => {
+  const has = (t, msg) => parseOutput(t).problems.some((p) => p.startsWith(msg));
+  assert.ok(has(GOOD.replace('That\'s your follow-up gap.', 'See https://x.test'), 'contains a URL'));
+  assert.ok(has(GOOD.replace('That\'s your follow-up gap.', 'That could be $20,000.'), 'mentions money'));
+  assert.ok(has(GOOD.replace('That\'s your follow-up gap.', 'Your income will grow.'), 'mentions money'));
+  assert.ok(has(GOOD.replace('You know who to talk to now.', 'The discount ends Friday.'), 'mentions a discount'));
+  assert.ok(has(GOOD.replace('Tomorrow: a second video text', 'Tomorrow: at 9am, a second video text'), 'gives timing details'));
+});
+
+test('parseOutput drops a plain preamble and flags length misses as soft', () => {
+  const p = parseOutput('Here is your plan:\n\n' + GOOD);
+  assert.equal(p.ok, true);
+  assert.ok(p.output.startsWith('SECTION 1'));
+  const long = parseOutput(GOOD.replace('That\'s your follow-up gap.', Array(70).fill('w').join(' ') + '.'));
+  assert.equal(long.ok, true);
+  assert.ok(long.soft.some((s) => s.startsWith('Section 1 over 70 words')));
+});
+
+test('buildUserMessage labels Q1-Q10 in order, includes the first name and marks blanks', () => {
+  const answers = Object.fromEntries(QUESTIONS.map(([, k], i) => [k, i === 4 ? '' : 'answer ' + (i + 1)]));
+  const msg = buildUserMessage(answers, new Date('2026-12-30T18:00:00Z'), 'Jo');
+  assert.ok(msg.startsWith("Today's date: December 30, 2026\n\nFirst name: Jo\n\nQ1 Loans closed last month:\nanswer 1"));
+  const at = QUESTIONS.map(([label]) => msg.indexOf(label + ':'));
+  assert.ok(at.every((i, k) => i > 0 && (k === 0 || i > at[k - 1])));
+  assert.ok(msg.includes('Q5 Past clients or sphere contacts reached out to in the last 30 days:\n(no answer)'));
+  assert.ok(buildUserMessage({}, new Date()).includes('First name: (not given)'));
+  assert.equal(QUESTIONS[8][1], 'pb_what_they_tried');
+});
+
+test('buildUserMessage uses US Eastern for today (no UTC rollover in the evening)', () => {
+  const msg = buildUserMessage({}, new Date('2026-12-01T03:00:00Z'));
+  assert.ok(msg.startsWith("Today's date: November 30, 2026"), msg.slice(0, 40));
+});
+
+test('countWords counts bracket placeholders as words and skips a lone dash', () => {
+  const { countWords } = require('../lib/generate');
+  assert.equal(countWords('Hey [first name], quick one — ok?'), 6);
+});
+
+// ---------- retries and time budget ----------
+
+test('generate retries once on a failed check, then throws', async (t) => {
+  t.mock.method(console, 'error', () => {});
   let calls = 0;
-  const ok = await generate({}, { call: async () => { calls++; return { text: calls === 1 ? 'junk' : GOOD, model: 'm' }; } });
-  assert.equal(ok.attempt, 2);
-  calls = 0;
-  await assert.rejects(generate({}, { call: async () => { calls++; return { text: 'junk', model: 'm' }; } }));
+  await assert.rejects(generate({}, { call: async () => { calls++; return { text: 'junk', model: 'm' }; }, retryDelayMs: 0 }), /attempt 2 failed checks/);
   assert.equal(calls, 2);
-  console.error = origErr;
+  calls = 0;
+  const r = await generate({}, { call: async () => { calls++; return { text: calls === 1 ? 'junk' : GOOD, model: 'm' }; } });
+  assert.equal(r.attempt, 2);
+  assert.equal(r.promptVersion, require('../lib/prompt').SYSTEM_PROMPT_VERSION);
 });
 
-test('formatOutput links the absolute /go/ URL stored for the email', () => {
+test('generate passes the plan prompt and the first name to the call', async () => {
+  let seen;
+  await generate({}, { firstName: 'Jo', call: async (m, opts) => { seen = { m, opts }; return { text: GOOD, model: 'm' }; } });
+  assert.ok(seen.m.includes('First name: Jo'));
+  assert.equal(seen.opts.system, require('../lib/prompt').SYSTEM_PROMPT);
+  assert.equal(seen.opts.format, undefined);
+});
+
+test('generate retries a length miss and delivers the better attempt if both miss', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const one = GOOD.replace('Day 5: a few real conversations are open.', 'Day 5: ' + Array(16).fill('w').join(' '));
+  const two = one.replace('Day 3: you follow up with the people who replied.', 'Day 3: ' + Array(16).fill('w').join(' '));
+  let calls = 0;
+  const r = await generate({}, { call: async () => { calls++; return { text: calls === 1 ? two : one, model: 'm' }; } });
+  assert.equal(calls, 2);
+  assert.equal(r.attempt, 2);
+  assert.equal(r.soft.length, 1);
+});
+
+test('generate skips the retry when the first attempt used up the time budget', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  const long = GOOD.replace('Day 5: a few real conversations are open.', 'Day 5: ' + Array(16).fill('w').join(' '));
+  let clock = 0;
+  let calls = 0;
+  const r = await generate({}, { now: () => clock, call: async () => { calls++; clock += 200000; return { text: long, model: 'm' }; } });
+  assert.equal(calls, 1);
+  assert.equal(r.soft.length, 1);
+  clock = 0; calls = 0;
+  await assert.rejects(generate({}, { now: () => clock, call: async () => { calls++; clock += 200000; return { text: 'junk', model: 'm' }; } }));
+  assert.equal(calls, 1);
+});
+
+test('generate keeps a good first attempt when the retry call fails, and bounds each call by the time left', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  const long = GOOD.replace('Day 5: a few real conversations are open.', 'Day 5: ' + Array(16).fill('w').join(' '));
+  let clock = 0;
+  const timeouts = [];
+  let calls = 0;
+  const r = await generate({}, { now: () => clock, call: async (_m, { timeoutMs }) => {
+    calls++; timeouts.push(timeoutMs);
+    if (calls === 1) { clock += 150000; return { text: long, model: 'm' }; }
+    throw new Error('overloaded');
+  } });
+  assert.equal(r.attempt, 1);
+  assert.deepEqual(timeouts, [120000, 90000]);
+  calls = 0; clock = 0;
+  const r2 = await generate({}, { now: () => clock, call: async () => { calls++; if (calls === 1) throw new Error('timeout'); return { text: GOOD, model: 'm' }; }, retryDelayMs: 0 });
+  assert.equal(r2.attempt, 2);
+});
+
+test('generate keeps every call inside an absolute deadline', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  let clock = 1000;
+  const timeouts = [];
+  await assert.rejects(generate({}, { now: () => clock, deadline: 1000 + 100000, call: async (_m, { timeoutMs }) => { timeouts.push(timeoutMs); clock += timeoutMs; throw new Error('timeout'); } }));
+  assert.deepEqual(timeouts, [100000]);
+});
+
+// ---------- setter brief + follow-up emails ----------
+
+test('parseFollowups accepts a good reply', () => {
+  const r = parseFollowups(FOLLOWUPS);
+  assert.deepEqual(r.problems, []);
+  assert.equal(r.ok, true);
+  assert.equal(r.objection, 'diy');
+  assert.equal(r.emails.length, 3);
+  assert.ok(r.setterBrief.startsWith('Who: Jo'));
+});
+
+test('parseFollowups rejects bad JSON, a bad brief, the wrong number of emails and banned wording', () => {
+  const has = (t, msg) => parseFollowups(t).problems.some((p) => p.startsWith(msg));
+  const d = () => JSON.parse(FOLLOWUPS);
+  assert.ok(has('not json', 'reply is not JSON'));
+  let x = d(); x.setter_brief = 'Who: Jo';
+  assert.ok(has(JSON.stringify(x), 'setter brief is not'));
+  x = d(); x.emails.pop();
+  assert.ok(has(JSON.stringify(x), 'expected 3 emails'));
+  x = d(); x.emails[1].body = x.emails[1].body.replace('word.', 'word. Click here.');
+  assert.ok(has(JSON.stringify(x), 'email 2 uses banned wording'));
+  x = d(); x.emails[2].body = x.emails[2].body.replace('word.', 'https://x.test');
+  assert.ok(has(JSON.stringify(x), 'email 3 contains a URL'));
+  x = d(); x.emails[0].body = x.emails[0].body.replace('\n\nTiffany', '');
+  assert.ok(has(JSON.stringify(x), 'email 1 does not end with Tiffany'));
+  x = d(); x.emails[0].body = 'Hi Jo,\n\nToo short.\n\nTiffany';
+  assert.ok(has(JSON.stringify(x), 'email 1 body is'));
+  x = d(); x.objection = 'money';
+  assert.ok(has(JSON.stringify(x), 'unknown objection'));
+  x = d(); x.emails[0].subject = 'x'.repeat(70);
+  assert.ok(parseFollowups(JSON.stringify(x)).soft.some((s) => s.startsWith('email 1 subject over 60')));
+});
+
+test('generateFollowups sends the follow-up prompt, a JSON schema and the plan', async () => {
+  let seen;
+  const r = await generateFollowups({}, 'THE PLAN TEXT', { firstName: 'Jo', call: async (m, opts) => { seen = { m, opts }; return { text: FOLLOWUPS, model: 'm' }; } });
+  assert.equal(r.ok, true);
+  assert.equal(seen.opts.system, require('../lib/prompt').FOLLOWUP_PROMPT);
+  assert.equal(seen.opts.format.type, 'json_schema');
+  assert.equal(seen.opts.format.schema.additionalProperties, false);
+  assert.ok(seen.m.includes('THEIR 24-HOUR PLAN (what they were sent):\nTHE PLAN TEXT'));
+  assert.ok(seen.m.includes('First name: Jo'));
+});
+
+test('formatOutput (older outputs) links the absolute /go/ URL stored for the email', () => {
   const html = formatOutput('Save your seat here: https://example.test/go/abc.DEF-_', '/go/abc.DEF-_');
-  assert.ok(html.includes('<a class="inline-cta" href="/go/abc.DEF-_">Save my seat</a>'));
+  assert.ok(html.includes('<a class="inline-cta" href="/go/abc.DEF-_">Join LEAP</a>'));
   assert.ok(!html.includes('https://example.test/go/'));
 });
 
-// ---------- handler ----------
+// ---------- handlers ----------
 
 function fakeRes() {
   return {
@@ -115,16 +287,19 @@ function setEnv() {
   });
 }
 
-function mockGhl(contact) {
+// GHL is mocked; a POST to the app's own /api/followups answers followupsStatus.
+function mockGhl(contact, { followupsStatus = 202 } = {}) {
   const calls = [];
   global.fetch = async (url, opts) => {
-    calls.push({ url, method: opts.method, body: opts.body ? JSON.parse(opts.body) : undefined });
-    const ok = (obj) => ({ ok: true, status: 200, text: async () => JSON.stringify(obj) });
+    calls.push({ url, method: opts.method, headers: opts.headers, body: opts.body ? JSON.parse(opts.body) : undefined });
+    const ok = (obj, status = 200) => ({ ok: status < 400, status, text: async () => JSON.stringify(obj) });
+    if (url.endsWith('/api/followups')) return ok({}, followupsStatus);
     if (opts.method === 'GET' && /\/contacts\/[^/]+$/.test(url)) return ok({ contact });
     if (opts.method === 'GET' && /\/customFields/.test(url)) {
       return ok({ customFields: [
-        { id: 'F_Q1', fieldKey: 'contact.pb_loans_closed_last_3_months' },
-        { id: 'F_Q6', fieldKey: 'contact.pb_market' },
+        { id: 'F_Q1', fieldKey: 'contact.pb_loans_last_month' },
+        { id: 'F_Q9', fieldKey: 'contact.pb_what_they_tried' },
+        { id: 'F_OUT', fieldKey: 'contact.pb_ai_output' },
       ] });
     }
     return ok({});
@@ -136,7 +311,7 @@ const req = (body, secret = 'test-webhook-secret') => ({
   method: 'POST', headers: { 'x-webhook-secret': secret }, body,
 });
 
-test('generate handler: auth, location check, clears then writes all fields in one PUT', async () => {
+test('generate handler: auth, location check, clears every output, writes the plan in one PUT, starts followups', async () => {
   setEnv();
   require('../lib/ghl')._resetCache();
   const { handler } = require('../api/generate');
@@ -150,38 +325,42 @@ test('generate handler: auth, location check, clears then writes all fields in o
   await handler(req({ contactId: 'abc' }), res);
   assert.equal(res.statusCode, 404);
 
-  const contact = { id: 'abc', locationId: 'LOC1', customFields: [{ id: 'F_Q1', value: '6' }, { id: 'F_Q6', value: 'Phoenix' }] };
+  const contact = { id: 'abc', locationId: 'LOC1', firstName: 'Jo', customFields: [{ id: 'F_Q1', value: '2' }, { id: 'F_Q9', value: 'Facebook ads' }] };
   const calls = mockGhl(contact);
-  let seen; let job;
+  let seen; let seenOpts; let job;
   res = fakeRes();
   await handler(req({ contactId: 'abc' }), res, {
-    generate: async (answers) => { seen = answers; return { ...parseOutput(GOOD), model: 'm', attempt: 1 }; },
+    generate: async (answers, opts) => { seen = answers; seenOpts = opts; return { ...parseOutput(GOOD), model: 'm', attempt: 1 }; },
     waitUntil: (p) => { job = p; },
   });
   assert.equal(res.statusCode, 202);
   await job;
 
-  assert.equal(seen.pb_loans_closed_last_3_months, '6');
-  assert.equal(seen.pb_market, 'Phoenix');
+  assert.equal(seen.pb_loans_last_month, '2');
+  assert.equal(seen.pb_what_they_tried, 'Facebook ads');
+  assert.equal(seenOpts.firstName, 'Jo');
   const puts = calls.filter((c) => c.method === 'PUT');
   assert.equal(puts.length, 2);
-  assert.deepEqual(puts[0].body.customFields.map((f) => [f.key, f.field_value]),
-    [['pb_ai_output', ''], ['pb_sphere_segment', ''], ['pb_view_link', ''], ['pb_seat_link', '']]);
+  const cleared = puts[0].body.customFields;
+  assert.ok(cleared.every((f) => f.field_value === ''));
+  for (const k of ['pb_ai_output', 'pb_primary_gap', 'pb_view_link', 'pb_seat_link', 'pb_setter_brief', 'pb_objection', 'pb_email_1_subject', 'pb_email_3_body']) {
+    assert.ok(cleared.some((f) => f.key === k), 'clears ' + k);
+  }
   const written = Object.fromEntries(puts[1].body.customFields.map((f) => [f.key, f.field_value]));
-  assert.equal(written.pb_sphere_segment, 'past clients from 2021');
-  assert.match(written.pb_view_link, /^https:\/\/example\.test\/r\//);
-  assert.equal(verifyToken(written.pb_view_link.split('/r/')[1], process.env.LINK_SECRET).contactId, 'abc');
-  // Short link: /r/<contactId>.<16-char signature>
+  assert.deepEqual(Object.keys(written), ['pb_ai_output', 'pb_primary_gap', 'pb_seat_link', 'pb_view_link']);
+  assert.equal(written.pb_primary_gap, 'follow-up');
   assert.match(written.pb_view_link, /^https:\/\/example\.test\/r\/abc\.[A-Za-z0-9_-]{16}$/);
+  assert.equal(verifyToken(written.pb_view_link.split('/r/')[1], process.env.LINK_SECRET).contactId, 'abc');
   assert.equal(written.pb_seat_link, written.pb_view_link.replace('/r/', '/go/'));
-  // No URL or placeholder inside the scripts text: the email and page link it as words or a button.
-  assert.ok(!written.pb_ai_output.includes('[webinar link]'));
   assert.ok(!/https?:\/\//.test(written.pb_ai_output));
-  // pb_view_link is what the workflow waits on, so it is written in the same call as everything else.
-  assert.deepEqual(puts[1].body.customFields.map((f) => f.key), ['pb_ai_output', 'pb_sphere_segment', 'pb_seat_link', 'pb_view_link']);
+  // Then the follow-ups start as their own request, after the plan is saved.
+  const start = calls.findIndex((c) => c.url === 'https://example.test/api/followups');
+  assert.ok(start > calls.indexOf(puts[1]));
+  assert.deepEqual(calls[start].body, { contactId: 'abc' });
+  assert.equal(calls[start].headers['x-webhook-secret'], 'test-webhook-secret');
 });
 
-test('generate handler: failed generation writes nothing after the clear', async () => {
+test('generate handler: failed generation writes nothing after the clear and starts no followups', async () => {
   setEnv();
   require('../lib/ghl')._resetCache();
   const { handler } = require('../api/generate');
@@ -197,6 +376,74 @@ test('generate handler: failed generation writes nothing after the clear', async
   console.error = origErr;
   assert.equal(res.statusCode, 202);
   assert.equal(calls.filter((c) => c.method === 'PUT').length, 1);
+  assert.equal(calls.filter((c) => c.url.endsWith('/api/followups')).length, 0);
+});
+
+test('generate handler: if followups cannot be started, the contact is tagged pb-followups-failed', async () => {
+  setEnv();
+  require('../lib/ghl')._resetCache();
+  const { handler } = require('../api/generate');
+  const calls = mockGhl({ id: 'abc', locationId: 'LOC1', customFields: [] }, { followupsStatus: 500 });
+  const origErr = console.error; console.error = () => {};
+  let job;
+  await handler(req({ contactId: 'abc' }), fakeRes(), {
+    generate: async () => ({ ...parseOutput(GOOD), model: 'm', attempt: 1 }),
+    waitUntil: (p) => { job = p; },
+  });
+  await job;
+  console.error = origErr;
+  const tag = calls.find((c) => c.url.endsWith('/contacts/abc/tags'));
+  assert.deepEqual(tag.body, { tags: ['pb-followups-failed'] });
+});
+
+test('followups handler: auth, writes brief + objection + 3 emails in one PUT, clears an old failed tag', async () => {
+  setEnv();
+  require('../lib/ghl')._resetCache();
+  const { handler } = require('../api/followups');
+  let res = fakeRes();
+  await handler(req({ contactId: 'abc' }, 'wrong'), res);
+  assert.equal(res.statusCode, 401);
+
+  const contact = { id: 'abc', locationId: 'LOC1', firstName: 'Jo', tags: ['pb-followups-failed'], customFields: [{ id: 'F_OUT', value: 'THE PLAN' }, { id: 'F_Q1', value: '2' }] };
+  const calls = mockGhl(contact);
+  let seen; let job;
+  res = fakeRes();
+  await handler(req({ contactId: 'abc' }), res, {
+    generateFollowups: async (answers, plan, opts) => { seen = { answers, plan, opts }; return { ...parseFollowups(FOLLOWUPS), model: 'm', attempt: 1 }; },
+    waitUntil: (p) => { job = p; },
+  });
+  assert.equal(res.statusCode, 202);
+  await job;
+  assert.equal(seen.plan, 'THE PLAN');
+  assert.equal(seen.answers.pb_loans_last_month, '2');
+  assert.equal(seen.opts.firstName, 'Jo');
+  const puts = calls.filter((c) => c.method === 'PUT');
+  assert.equal(puts.length, 1);
+  assert.deepEqual(puts[0].body.customFields.map((f) => f.key), [
+    'pb_setter_brief', 'pb_objection', 'pb_email_1_subject', 'pb_email_1_body', 'pb_email_2_subject', 'pb_email_2_body', 'pb_email_3_subject', 'pb_email_3_body',
+  ]);
+  const del = calls.find((c) => c.method === 'DELETE');
+  assert.deepEqual(del.body, { tags: ['pb-followups-failed'] });
+});
+
+test('followups handler: no plan saved or a failed call writes nothing and tags pb-followups-failed', async () => {
+  setEnv();
+  require('../lib/ghl')._resetCache();
+  const { handler } = require('../api/followups');
+  const origErr = console.error; console.error = () => {};
+  for (const [customFields, gen] of [
+    [[], async () => { throw new Error('should not be called'); }],
+    [[{ id: 'F_OUT', value: 'THE PLAN' }], async () => { throw new Error('boom'); }],
+  ]) {
+    require('../lib/ghl')._resetCache();
+    const calls = mockGhl({ id: 'abc', locationId: 'LOC1', tags: [], customFields });
+    let job;
+    await handler(req({ contactId: 'abc' }), fakeRes(), { generateFollowups: gen, waitUntil: (p) => { job = p; } });
+    await job;
+    assert.equal(calls.filter((c) => c.method === 'PUT').length, 0);
+    assert.deepEqual(calls.find((c) => c.url.endsWith('/tags')).body, { tags: ['pb-followups-failed'] });
+  }
+  console.error = origErr;
 });
 
 test('webhook secret: stray whitespace on either side still matches; a wrong secret does not and logs no values', async () => {
@@ -220,111 +467,6 @@ test('webhook secret: stray whitespace on either side still matches; a wrong sec
     assert.ok(!l.includes('test-webhook-secret') && !l.includes('other-value'));
     assert.match(l, /env length: \d+/);
   }
-});
-
-test('sphere segment keeps mortgage acronyms capitalized and leaves ordinary words alone', () => {
-  const { fixAcronyms } = require('../lib/generate');
-  assert.equal(fixAcronyms('recent usda buyers'), 'recent USDA buyers');
-  assert.equal(fixAcronyms('va clients and cpas'), 'VA clients and CPAs');
-  assert.equal(fixAcronyms('vacation home owners, available'), 'vacation home owners, available');
-  assert.equal(parseOutput(GOOD.replace(/SPHERE SEGMENT:.*$/m, 'SPHERE SEGMENT: past fha and dscr clients.')).sphereSegment, 'past FHA and DSCR clients');
-});
-
-test('buildUserMessage uses US Eastern for today (no UTC rollover in the evening)', () => {
-  // 2026-12-01 03:00 UTC is Nov 30, 10pm Eastern.
-  const msg = buildUserMessage({}, new Date('2026-12-01T03:00:00Z'));
-  assert.ok(msg.startsWith("Today's date: November 30, 2026"), msg.slice(0, 40));
-});
-
-test('parseOutput flags length misses as soft, not as shape problems', () => {
-  const longScript = '"' + Array(60).fill('word').join(' ') + '?"';
-  const p = parseOutput(GOOD.replace('"b?"', longScript).replace('WHO: c', 'WHO: one two three four five six seven eight nine ten eleven'));
-  assert.equal(p.ok, true);
-  assert.ok(p.soft.some((s) => s.startsWith('Script 2 over 55 words')), p.soft.join('; '));
-  assert.ok(p.soft.some((s) => s.startsWith('Script 3 WHO over 10 words')), p.soft.join('; '));
-  assert.deepEqual(parseOutput(GOOD).soft, []);
-});
-
-test('generate retries a length miss and delivers the better attempt if both miss', async (t) => {
-  t.mock.method(console, 'warn', () => {});
-  const long1 = GOOD.replace('"b?"', '"' + Array(60).fill('w').join(' ') + '?"').replace('"c?"', '"' + Array(60).fill('w').join(' ') + '?"');
-  const long2 = GOOD.replace('"b?"', '"' + Array(60).fill('w').join(' ') + '?"');
-  let calls = 0;
-  const r = await generate({}, { call: async () => { calls++; return { text: calls === 1 ? long1 : long2, model: 'm' }; } });
-  assert.equal(calls, 2);
-  assert.equal(r.attempt, 2);
-  assert.equal(r.soft.length, 1);
-  calls = 0;
-  const clean = await generate({}, { call: async () => { calls++; return { text: calls === 1 ? long1 : GOOD, model: 'm' }; } });
-  assert.equal(clean.attempt, 2);
-  assert.deepEqual(clean.soft, []);
-  assert.match(clean.promptVersion, /^v\d/);
-});
-
-test('generate skips the retry when the first attempt used up the time budget', async (t) => {
-  t.mock.method(console, 'warn', () => {});
-  t.mock.method(console, 'error', () => {});
-  const long = GOOD.replace('"b?"', '"' + Array(60).fill('w').join(' ') + '?"');
-  let clock = 0;
-  let calls = 0;
-  const r = await generate({}, { now: () => clock, call: async () => { calls++; clock += 200000; return { text: long, model: 'm' }; } });
-  assert.equal(calls, 1);
-  assert.equal(r.soft.length, 1);
-  clock = 0; calls = 0;
-  await assert.rejects(generate({}, { now: () => clock, call: async () => { calls++; clock += 200000; return { text: 'junk', model: 'm' }; } }));
-  assert.equal(calls, 1);
-});
-
-test('parseOutput rejects script blocks that are not exactly four lines, checks Section 1 and Section 3, evens header spacing', () => {
-  const split = GOOD.replace('"b?"', '"' + Array(30).fill('w').join(' ') + '\n' + Array(30).fill('w').join(' ') + '?"');
-  assert.ok(parseOutput(split).problems.includes('Script 2 is not exactly Script/WHO/WHY/quoted script'));
-  const stray = GOOD.replace('WHO: b\n', 'WHO: b\nWHO note removed\n');
-  assert.ok(parseOutput(stray).problems.includes('Script 2 is not exactly Script/WHO/WHY/quoted script'));
-  const noWhy = GOOD.replace('WHY: c\n', '');
-  assert.equal(parseOutput(noWhy).ok, false);
-  const s1 = GOOD.replace('You closed 6 loans.', Array(70).fill('w').join(' '));
-  assert.ok(parseOutput(s1).soft.some((x) => x.startsWith('Section 1 over 65 words')));
-  const s3 = GOOD.replace('1. past clients from 2021 — warmest', '1. ' + Array(16).fill('w').join(' '));
-  assert.ok(parseOutput(s3).soft.includes('Section 3 line 1 over 15 words: 16'));
-  const p = parseOutput(GOOD);
-  assert.match(p.output, /^SECTION 1 — Your Pipeline Read\n\nYou closed/);
-  assert.match(p.output, /SECTION 3 — Your Who-to-Text-First List\n\n1\./);
-});
-
-test('countWords counts bracket placeholders as words and skips a lone dash', () => {
-  const { countWords } = require('../lib/generate');
-  assert.equal(countWords('Hey [first name], quick one — ok?'), 6);
-});
-
-test('parseOutput puts back the canonical Section 4 text and flags sections out of order', () => {
-  const { SECTION_4_TEXT } = require('../lib/generate');
-  const reworded = GOOD.replace("gets taught live at Tiffany's next masterclass", 'is taught at the next class');
-  const p = parseOutput(reworded);
-  assert.equal(p.ok, true);
-  assert.ok(p.output.endsWith('SECTION 4 — Your Next Step\n\n' + SECTION_4_TEXT), p.output.slice(-300));
-  const swapped = GOOD.replace('SECTION 1 — Your Pipeline Read', 'TMP').replace('SECTION 3 — Your Who-to-Text-First List', 'SECTION 1 — Your Pipeline Read').replace('TMP', 'SECTION 3 — Your Who-to-Text-First List');
-  assert.ok(parseOutput(swapped).problems.includes('sections out of order'));
-});
-
-test('generate keeps a good first attempt when the retry call fails, and bounds each call by the time left', async (t) => {
-  t.mock.method(console, 'warn', () => {});
-  t.mock.method(console, 'error', () => {});
-  const long = GOOD.replace('"b?"', '"' + Array(60).fill('w').join(' ') + '?"');
-  let clock = 0;
-  const timeouts = [];
-  let calls = 0;
-  const r = await generate({}, { now: () => clock, call: async (_m, { timeoutMs }) => {
-    calls++; timeouts.push(timeoutMs);
-    if (calls === 1) { clock += 150000; return { text: long, model: 'm' }; }
-    throw new Error('overloaded');
-  } });
-  assert.equal(r.attempt, 1);
-  assert.equal(r.soft.length, 1);
-  assert.deepEqual(timeouts, [120000, 90000]);
-  // A failed first call still gets the retry.
-  calls = 0; clock = 0;
-  const r2 = await generate({}, { now: () => clock, call: async () => { calls++; if (calls === 1) throw new Error('timeout'); return { text: GOOD, model: 'm' }; }, retryDelayMs: 0 });
-  assert.equal(r2.attempt, 2);
 });
 
 test('GHL requests retry a timeout or 5xx, but not a 4xx', async (t) => {
@@ -351,28 +493,3 @@ test('GHL requests retry a timeout or 5xx, but not a 4xx', async (t) => {
   }
 });
 
-test('parseOutput rejects stray text in Section 2 and 3, a sixth script, an empty script, and a short Section 3', () => {
-  const has = (t, msg) => parseOutput(t).problems.some((p) => p.startsWith(msg));
-  assert.ok(has(GOOD.replace('SECTION 2 — Your First 5 Video-Text Scripts\n', 'SECTION 2 — Your First 5 Video-Text Scripts\nHere you go:\n'), 'text before Script 1'));
-  assert.ok(has(GOOD.replace('5. e — e', '5. e — e\nNote: text them soon.'), 'Section 3 is not exactly 5 numbered lines'));
-  assert.ok(has(GOOD.replace('4. d — d\n', ''), 'Section 3 is not exactly 5 numbered lines'));
-  assert.ok(has(GOOD.replace('"e?"', '"e?"\n\nScript 6\nWHO: f\nWHY: f\n"f?"'), 'expected 5 scripts'));
-  assert.ok(has(GOOD.replace('"c?"', '""'), 'Script 3 is not exactly'));
-  assert.ok(has(GOOD.replace('WHO: d\n', 'WHO: d\n\n'), 'Script 4 is not exactly'));
-});
-
-test('generate keeps every call inside an absolute deadline', async (t) => {
-  t.mock.method(console, 'error', () => {});
-  let clock = 1000;
-  const timeouts = [];
-  await assert.rejects(generate({}, { now: () => clock, deadline: 1000 + 100000, call: async (_m, { timeoutMs }) => { timeouts.push(timeoutMs); clock += timeoutMs; throw new Error('timeout'); } }));
-  assert.deepEqual(timeouts, [100000]);
-});
-
-test('parseOutput drops a preamble before SECTION 1 and rejects scripts out of order', () => {
-  const p = parseOutput('Here is your plan:\n\n' + GOOD);
-  assert.equal(p.ok, true);
-  assert.ok(p.output.startsWith('SECTION 1'));
-  const swapped = GOOD.replace('Script 4\n', 'Script X\n').replace('Script 5\n', 'Script 4\n').replace('Script X\n', 'Script 5\n');
-  assert.ok(parseOutput(swapped).problems.includes('scripts out of order'));
-});

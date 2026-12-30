@@ -11,7 +11,7 @@ function escapeHtml(s) {
     .replace(/'/g, '&#39;');
 }
 
-// Prepare the AI output for display: drop "SPHERE SEGMENT:" lines, escape,
+// Older (no-show version) outputs only: drop "SPHERE SEGMENT:" lines, escape,
 // turn "[webinar link]" into a link to /go/<token>. Line breaks are kept
 // (rendered with white-space: pre-wrap).
 function formatOutput(text, goHref) {
@@ -19,7 +19,7 @@ function formatOutput(text, goHref) {
   const kept = lines.filter((line) => !/^\s*SPHERE SEGMENT:/i.test(line));
   let body = kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
   body = escapeHtml(body);
-  const link = '<a class="inline-cta" href="' + escapeHtml(goHref) + '">Save my seat</a>';
+  const link = '<a class="inline-cta" href="' + escapeHtml(goHref) + '">Join LEAP</a>';
   // Older outputs keep the literal placeholder; newer ones carry the absolute /go/<token> URL
   // (so the email has a tracked link). Both become the same on-page link.
   return body
@@ -35,11 +35,14 @@ main{max-width:680px;margin:0 auto;padding:28px 18px 56px}
 .eyebrow{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#8a6f64;margin:0 0 6px}
 h1{font-size:26px;line-height:1.25;margin:0 0 18px}
 h2{font-size:22px;line-height:1.3;margin:0 0 10px}
-.card{background:#fff;border:1px solid #ece4df;border-radius:14px;padding:20px 18px;box-shadow:0 1px 2px rgba(0,0,0,.03)}
+.card{background:#fff;border:1px solid #ece4df;border-radius:14px;padding:20px 18px;box-shadow:0 1px 2px rgba(0,0,0,.03);margin:0 0 16px}
+.card p{margin:0 0 12px}.card p:last-child{margin-bottom:0}
+ol,ul{margin:0;padding-left:22px}li{margin:0 0 10px}li:last-child{margin-bottom:0}
+.days{list-style:none;padding-left:0}
+blockquote{margin:0 0 12px;padding:12px 16px;border-left:4px solid #9b3d5a;background:#faf3f5;border-radius:6px;font-style:italic}
+.gap .cta{text-align:center;margin-top:20px}
 .output{white-space:pre-wrap;word-wrap:break-word;overflow-wrap:anywhere}
 .inline-cta{color:#9b3d5a;font-weight:600}
-.done{margin-top:28px;text-align:center;background:#fff;border:1px solid #ece4df;border-radius:14px;padding:26px 18px}
-.done p{margin:0 0 20px}
 .btn{display:inline-block;background:#9b3d5a;color:#fff;text-decoration:none;font-weight:700;padding:15px 22px;border-radius:999px;font-size:17px;line-height:1.3;max-width:100%}
 .btn:focus,.btn:hover{background:#7f2f49}
 .muted{color:#6b625e}
@@ -52,7 +55,7 @@ function clarityTag() {
   return `<script>(function(c,l,a,r,i,t,y){c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};t=l.createElement(r);t.async=1;t.src="https://www.clarity.ms/tag/"+i;y=l.getElementsByTagName(r)[0];y.parentNode.insertBefore(t,y);})(window,document,"clarity","script",${JSON.stringify(id)});</script>`;
 }
 
-function layout(title, inner, { withClarity = false } = {}) {
+function layout(title, inner, { withClarity = false, refreshSeconds = 0 } = {}) {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -60,6 +63,7 @@ function layout(title, inner, { withClarity = false } = {}) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow, noarchive">
 <meta name="referrer" content="no-referrer">
+${refreshSeconds ? `<meta http-equiv="refresh" content="${Number(refreshSeconds)}">` : ''}
 <title>${escapeHtml(title)}</title>
 <style>${STYLES}</style>
 ${withClarity ? clarityTag() : ''}
@@ -72,24 +76,68 @@ ${inner}
 </html>`;
 }
 
+// Splits a plan into its sections, by the headers lib/generate.js writes. Returns null if the text
+// isn't a 24-Hour Plan (an older no-show output), so the page can fall back to plain text.
+const SECTION_RE = /^SECTION (\d) — (.+)$/;
+function splitPlan(text) {
+  const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+  const sections = [];
+  for (const line of lines) {
+    const m = line.trim().match(SECTION_RE);
+    if (m) sections.push({ n: Number(m[1]), title: m[2].trim(), lines: [] });
+    else if (sections.length && line.trim()) sections[sections.length - 1].lines.push(line.trim());
+  }
+  if (sections.length !== 5 || !sections.every((s, i) => s.n === i + 1)) return null;
+  return sections;
+}
+
+function renderSection(s, goHref) {
+  const esc = escapeHtml;
+  const title = `<h2>${esc(s.title)}</h2>`;
+  if (s.n === 2) {
+    const items = s.lines.map((l) => `<li>${esc(l.replace(/^\d+\.\s*/, ''))}</li>`).join('');
+    return `<section class="card">${title}<ol>${items}</ol></section>`;
+  }
+  if (s.n === 3) {
+    const parts = s.lines.map((l) => (/^["“].*["”]$/.test(l) ? `<blockquote>${esc(l)}</blockquote>` : `<p>${esc(l)}</p>`)).join('');
+    return `<section class="card">${title}${parts}</section>`;
+  }
+  if (s.n === 4) {
+    const items = s.lines.map((l) => {
+      const m = l.match(/^([^:]{1,12}):\s*(.*)$/);
+      return m ? `<li><strong>${esc(m[1])}:</strong> ${esc(m[2])}</li>` : `<li>${esc(l)}</li>`;
+    }).join('');
+    return `<section class="card">${title}<ul class="days">${items}</ul></section>`;
+  }
+  if (s.n === 5) {
+    const paras = s.lines.map((l) => `<p>${esc(l)}</p>`).join('');
+    return `<section class="card gap">${title}${paras}<p class="cta"><a class="btn" href="${esc(goHref)}">Join LEAP →</a></p></section>`;
+  }
+  return `<section class="card">${title}${s.lines.map((l) => `<p>${esc(l)}</p>`).join('')}</section>`;
+}
+
 function renderOutputPage({ firstName, output, token }) {
   const goHref = '/go/' + token;
   const name = String(firstName || '').trim();
-  const heading = name ? `${escapeHtml(name)}, here are your scripts` : 'Here are your scripts';
-  const body = String(output || '').trim()
-    ? `<div class="card output">${formatOutput(output, goHref)}</div>`
-    : `<div class="card"><p class="muted">Your scripts are still being written. Refresh this page in a minute or two.</p></div>`;
-
+  const heading = name ? `${escapeHtml(name)}, here's your plan` : "Here's your plan";
+  const text = String(output || '').trim();
+  const sections = text ? splitPlan(text) : null;
+  let body;
+  let refresh = false;
+  if (!text) {
+    refresh = true;
+    body = `<section class="card"><p class="muted">Your plan is still being built. This page will refresh by itself in a few seconds.</p></section>`;
+  } else if (sections) {
+    body = sections.map((s) => renderSection(s, goHref)).join('\n');
+  } else {
+    body = `<section class="card output">${formatOutput(text, goHref)}</section>
+<section class="card gap"><p class="cta"><a class="btn" href="${escapeHtml(goHref)}">Join LEAP →</a></p></section>`;
+  }
   const inner = `
-<p class="eyebrow">The 11-5 Pipeline Builder</p>
+<p class="eyebrow">Your 24-Hour Borrower Conversation Plan</p>
 <h1>${heading}</h1>
-${body}
-<section class="done">
-  <h2>These 5 scripts are step one.</h2>
-  <p>The full 11-5 Method — all 11 texts, the 5 follow-ups, and the daily system — gets taught live at my next masterclass.</p>
-  <a class="btn" href="${escapeHtml(goHref)}">Save My Seat for the Next Live Training →</a>
-</section>`;
-  return layout('Your 11-5 Pipeline Builder scripts', inner, { withClarity: true });
+${body}`;
+  return layout('Your 24-Hour Borrower Conversation Plan', inner, { withClarity: true, refreshSeconds: refresh ? 15 : 0 });
 }
 
 function renderNotFound() {
@@ -100,8 +148,8 @@ function renderNotFound() {
 
 function renderUnavailable() {
   return layout('Temporarily unavailable', `
-<h1>We couldn't load your scripts</h1>
+<h1>We couldn't load your plan</h1>
 <p class="muted">Something went wrong on our side. Please try this link again in a few minutes.</p>`);
 }
 
-module.exports = { escapeHtml, formatOutput, renderOutputPage, renderNotFound, renderUnavailable };
+module.exports = { escapeHtml, formatOutput, splitPlan, renderOutputPage, renderNotFound, renderUnavailable };
