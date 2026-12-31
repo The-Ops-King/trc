@@ -2,11 +2,13 @@
      Shows a video spot (Jay swaps the placeholder for the real video), a loading state while the
      plan is built, then an "Open my plan" button. If the plan is slow or fails, or the page can't
      tell who submitted, it says the plan is on its way by email and text instead of spinning.
+     GHL keeps the submitter (`_ud`) in localStorage ENCRYPTED and only its own page script, which
+     loads after this element, can read it, so the script waits for that before deciding who this is.
      Settings are at the top of the script. It first asks after 10s (a plan takes about 25s), then every 5s,
      and stops at 2.5 minutes even if a request hangs. -->
 <div id="pbw">
   <style>
-    #pbw{max-width:640px;margin:0 auto;padding:8px 16px 32px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:#1f1d1c;text-align:center}
+    #pbw{display:block;box-sizing:border-box;width:100%;max-width:640px;margin:0 auto;padding:8px 16px 32px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:#1f1d1c;text-align:center}
     #pbw h1{font-size:28px;line-height:1.25;margin:8px 0 16px}
     #pbw .video{position:relative;width:100%;padding-top:56.25%;background:#efe7e2;border:2px dashed #b9a39a;border-radius:12px;margin:0 0 20px}
     #pbw .video span{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:16px;color:#6b625e;font-size:16px}
@@ -24,36 +26,49 @@
     <p class="small">This usually takes under a minute. Keep this page open and your button will appear here.</p>
   </div>
   <div id="pbw-ready" hidden>
-    <p class="status">Your plan is ready.</p>
     <a id="pbw-open" class="btn" href="#">Open my plan</a>
     <p class="small">We also sent the link to your email and phone.</p>
   </div>
   <div id="pbw-later" hidden>
-    <p class="status">Your plan is on its way.</p>
-    <p class="small">It's taking a little longer than usual. We'll send the link by email and text as soon as it's ready, so you can close this page. If you don't see the email, check your promotions or spam folder.</p>
+    <p class="status">It's taking a little longer than usual. We'll send the link by email and text as soon as it's ready, so you can close this page. If you don't see the email, check your promotions or spam folder.</p>
   </div>
 </div>
 <script>
 (function () {
   var PB_READY_URL = 'https://my.tiffanyrosecoaching.com/api/ready';
   var FIRST_MS = 10000, EVERY_MS = 5000, GIVE_UP_MS = 150000, ASK_TIMEOUT_MS = 8000;
+  var READ_WAIT_MS = 15000;
   var since = Date.now(), done = false;
   function show(id) {
     if (done) return;
     if (id !== 'pbw-wait') done = true;
     if (id === 'pbw-ready') document.getElementById('pbw-h').textContent = 'Your plan is ready';
+    if (id === 'pbw-later') document.getElementById('pbw-h').textContent = 'Your plan is on its way';
     ['pbw-wait', 'pbw-ready', 'pbw-later'].forEach(function (x) {
       var el = document.getElementById(x);
       if (el) el.hidden = x !== id;
     });
   }
   var who = null;
-  try {
-    var ud = JSON.parse(localStorage.getItem('_ud') || 'null');
-    var id = ud && (ud.customer_id || ud.contact_id || ud.id);
-    if (id && ud.email) who = { c: String(id), e: String(ud.email) };
-  } catch (e) {}
-  if (!who) return show('pbw-later');
+  // null = can't read it yet (still encrypted, GHL's script not loaded); false = nobody submitted.
+  function readWho() {
+    var raw = null;
+    try { raw = localStorage.getItem('_ud'); } catch (e) { return false; }
+    if (!raw) return false;
+    if (raw.indexOf('"__sec"') !== -1) return null;
+    try {
+      var ud = JSON.parse(raw);
+      var id = ud && (ud.customer_id || ud.contact_id || ud.id);
+      return id && ud.email ? { c: String(id), e: String(ud.email) } : false;
+    } catch (e) { return false; }
+  }
+  function start() {
+    var r = readWho();
+    if (r === null && Date.now() - since < READ_WAIT_MS) return setTimeout(start, 300);
+    if (!r) return show('pbw-later');
+    who = r;
+    setTimeout(ask, FIRST_MS);
+  }
   setTimeout(function () { show('pbw-later'); }, GIVE_UP_MS);
   function ask() {
     if (done) return;
@@ -75,6 +90,6 @@
       })
       .catch(function () { setTimeout(ask, EVERY_MS); });
   }
-  setTimeout(ask, FIRST_MS);
+  start();
 })();
 </script>
