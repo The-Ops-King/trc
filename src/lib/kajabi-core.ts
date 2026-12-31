@@ -6,12 +6,15 @@
 //
 // Pure, for the tests: no "server-only" import.
 
+const slackEscape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
 /** What one Kajabi purchase webhook says, whichever of Kajabi's two payload shapes it came in. */
 export type KajabiPurchase = {
   purchaseId: string | null;
   offerId: string | null;
   offerTitle: string | null;
-  email: string;
+  /** Null when Kajabi sent none: the buyer is still posted, but GHL has nothing to find them by. */
+  email: string | null;
   firstName: string | null;
   lastName: string | null;
   name: string | null;
@@ -30,18 +33,21 @@ const date = (v: unknown): Date | null => {
 };
 
 /**
- * One purchase from a webhook body, or null when it is not a purchase with a buyer email.
+ * One purchase from a webhook body, or null when it is not a purchase. A purchase with no buyer email still comes back (email null).
  *
- * Kajabi sends two shapes:
+ * Kajabi's live webhook wraps the purchase: `{ id, event, payload }`, where id is the delivery's own (never the purchase's). The
+ * first 13 live purchases (12/30) were all lost because only the bare shapes below were read. An event that isn't a purchase (e.g.
+ * payment_succeeded, which also fires on renewals) is not read as one. The purchase itself comes in two shapes:
  * - an offer's (or the site's checkout) Purchase webhook: `{ id, offer: { id, title }, member: { email, name, first_name, last_name } }`
  * - a webhook made through the Public API (`purchase` event): JSON:API resources, `[{ type: "purchases", relationships: { offer,
  *   customer } }, { type: "offers", attributes: { title } }, { type: "customers", attributes: { email, name } }]`, bare or under `data`.
  */
 export function parseKajabiPurchase(body: unknown): KajabiPurchase | null {
+  const w = kajabiEnvelope(body);
+  if (w) return /purchase/i.test(w.event) ? parseKajabiPurchase(w.payload) : null;
   if (isObj(body) && isObj(body.member)) {
     const m = body.member, o = isObj(body.offer) ? body.offer : {};
-    const email = str(m.email)?.toLowerCase();
-    if (!email) return null;
+    const email = str(m.email)?.toLowerCase() ?? null;
     const tx = isObj(body.payment_transaction) ? body.payment_transaction : {};
     return {
       purchaseId: str(body.id), offerId: str(o.id), offerTitle: str(o.title) ?? str(o.internal_title),
@@ -55,21 +61,65 @@ export function parseKajabiPurchase(body: unknown): KajabiPurchase | null {
   const purchase = resources.find((r) => r.type === "purchases");
   if (!purchase) return null;
   const rel = isObj(purchase.relationships) ? purchase.relationships : {};
-  const relId = (k: string) => { const r = rel[k]; return isObj(r) && isObj(r.data) ? str(r.data.id) : null; };
+  // Kajabi's sample has `offer: {data: {}}`, its schema `offers: {data: [{}]}`: either is read.
+  const relId = (k: string) => {
+    const r = rel[k] ?? rel[`${k}s`], d = isObj(r) ? (Array.isArray(r.data) ? r.data[0] : r.data) : null;
+    return isObj(d) ? str(d.id) : null;
+  };
   const find = (type: string, id: string | null) => resources.find((r) => r.type === type && (id === null || str(r.id) === id));
   const offer = find("offers", relId("offer")), customer = find("customers", relId("customer"));
   const oa = offer && isObj(offer.attributes) ? offer.attributes : {};
   const ca = customer && isObj(customer.attributes) ? customer.attributes : {};
   const pa = isObj(purchase.attributes) ? purchase.attributes : {};
-  const email = str(ca.email)?.toLowerCase();
-  if (!email) return null;
+  const email = str(ca.email)?.toLowerCase() ?? null;
   const name = str(ca.name);
   const [first, ...rest] = (name ?? "").split(/\s+/).filter(Boolean);
   return {
-    purchaseId: str(purchase.id), offerId: relId("offer"), offerTitle: str(oa.title) ?? str(oa.internal_title),
+    purchaseId: str(purchase.id), offerId: relId("offer") ?? (offer ? str(offer.id) : null), offerTitle: str(oa.title) ?? str(oa.internal_title),
     email, firstName: first ?? null, lastName: rest.length ? rest.join(" ") : null, name,
     purchasedAt: date(pa.created_at),
   };
+}
+
+/** The wrapper Kajabi's live webhooks put around what they send, or null when the body isn't wrapped. */
+function kajabiEnvelope(body: unknown): { event: string; payload: unknown } | null {
+  if (!isObj(body) || !("payload" in body)) return null;
+  return { event: str(body.event) ?? "", payload: body.payload };
+}
+
+/**
+ * What an unreadable body looked like, for the log: event, resource types and field names only, never values (a body can carry a
+ * buyer's name, address and phone).
+ */
+export function kajabiShape(body: unknown): string {
+  const one = (v: unknown): string => {
+    if (Array.isArray(v)) return `[${v.map(one).join("; ")}]`;
+    if (!isObj(v)) return typeof v;
+    const attrs = isObj(v.attributes) ? ` attributes(${Object.keys(v.attributes).join(",")})` : "";
+    return `${typeof v.type === "string" ? `${v.type} ` : ""}{${Object.keys(v).join(",")}}${attrs}`;
+  };
+  const w = kajabiEnvelope(body);
+  return w ? `event "${w.event}" payload ${one(w.payload)}` : one(body);
+}
+
+/**
+ * The post for a body from Kajabi that could not be read as a purchase, so a buyer is never lost to a log line again. It names whoever
+ * the body names, wherever they are in it, so someone can look them up in Kajabi.
+ */
+export function unreadableAlertText(body: unknown): string {
+  const found: { name: string | null; email: string | null } = { name: null, email: null };
+  const walk = (v: unknown, depth: number) => {
+    if (depth > 6 || found.email) return;
+    if (Array.isArray(v)) { v.forEach((x) => walk(x, depth + 1)); return; }
+    if (!isObj(v)) return;
+    const e = str(v.email);
+    if (e) { found.email = e.toLowerCase(); found.name = str(v.name) ?? ([str(v.first_name), str(v.last_name)].filter(Boolean).join(" ") || null); return; }
+    Object.values(v).forEach((x) => walk(x, depth + 1));
+  };
+  walk(body, 0);
+  const who = [found.name, found.email].filter((s): s is string => !!s).map(slackEscape).join(", ") || "no name or email in it";
+  const event = kajabiEnvelope(body)?.event || "no event name";
+  return `:warning: Kajabi sent something we couldn't read as a purchase (${slackEscape(event)}): ${who}. Check Kajabi to see if it's a Leap buyer.`;
 }
 
 /**
@@ -121,15 +171,15 @@ export function planLeapWrite(contact: { id: string; tags: string[]; date: strin
 
 /**
  * The #trc-sales-leap-purchase post for a LEAP buyer (Tyler 2026-12-14: ":MONEY: New leap buyer: F_name L_name, email", no
- * mentions, every buyer). Slack's control characters in the name are escaped so a buyer's name can never ping or format.
+ * mentions, every buyer). A purchase with no email says so instead of going unposted. Slack's control characters in the name are escaped so a buyer's name can never ping or format.
  */
 export function leapAlertText(p: Pick<KajabiPurchase, "firstName" | "lastName" | "name" | "email">): string {
   const full = [p.firstName, p.lastName].map((s) => (s ?? "").trim()).filter(Boolean).join(" ") || (p.name ?? "").trim() || "(no name)";
-  const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  return `:moneybag: New leap buyer: ${esc(full)}, ${esc(p.email)}`;
+  return `:moneybag: New leap buyer: ${slackEscape(full)}, ${p.email ? slackEscape(p.email) : "(no email from Kajabi)"}`;
 }
 
-/** The key one purchase is posted under, so Kajabi sending the same purchase again does not post twice. */
-export function leapAlertKey(p: Pick<KajabiPurchase, "purchaseId" | "email" | "offerId">): string {
-  return p.purchaseId ? `purchase:${p.purchaseId}` : `buyer:${p.email}:${p.offerId ?? "?"}`;
+/** The key one purchase is posted under, so Kajabi sending the same purchase again does not post twice. Null when
+ *  nothing tells it apart (no purchase id, no email): it is then always posted, since two such buyers would share a key. */
+export function leapAlertKey(p: Pick<KajabiPurchase, "purchaseId" | "email" | "offerId">): string | null {
+  return p.purchaseId ? `purchase:${p.purchaseId}` : p.email === null ? null : `buyer:${p.email}:${p.offerId ?? "?"}`;
 }

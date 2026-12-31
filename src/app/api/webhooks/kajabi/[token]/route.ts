@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { env } from "@/lib/env";
-import { isLeapOffer, parseKajabiPurchase, tokenOk } from "@/lib/kajabi-core";
-import { alertLeapFailure, alertLeapPostFailure, postLeapBuyerAlert, recordLeapPurchase } from "@/lib/leap-buyers";
+import { isLeapOffer, kajabiShape, parseKajabiPurchase, tokenOk } from "@/lib/kajabi-core";
+import { alertLeapFailure, alertLeapPostFailure, postLeapBuyerAlert, postUnreadableKajabi, recordLeapPurchase } from "@/lib/leap-buyers";
 
 export const maxDuration = 30;
 
@@ -19,13 +19,19 @@ export async function POST(request: Request, { params }: { params: Promise<{ tok
   try { body = await request.json(); } catch { return NextResponse.json({ error: "bad json" }, { status: 400 }); }
   const p = parseKajabiPurchase(body);
   if (!p) {
-    // Only the payload's shape is logged, never its values: it can carry a buyer's name, address and phone.
-    const shape = Array.isArray(body) ? `array of ${body.length}` : body && typeof body === "object" ? `keys ${Object.keys(body).join(",")}` : typeof body;
-    console.warn(`[kajabi] not a purchase with a buyer email (${shape})`);
-    return NextResponse.json({ ok: true, ignored: "not a purchase with a buyer email" });
+    // Only the shape is logged, never values: a body can carry a buyer's name, address and phone. The post names the buyer, so none is
+    // lost the way the first 13 live ones were.
+    console.error(`[kajabi] could not read as a purchase: ${kajabiShape(body)}`);
+    try {
+      const a = await postUnreadableKajabi(body, { live: env.leapAlertLive(), webhookUrl: env.slackLeapWebhookUrl() });
+      console.log(`[kajabi] unreadable body alert ${a.mode}`);
+    } catch (err) {
+      console.error(`[kajabi] unreadable body alert failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    return NextResponse.json({ ok: true, ignored: "not a purchase" });
   }
   if (!isLeapOffer(p, env.kajabiLeapOfferIds())) {
-    console.log(`[kajabi] not LEAP: offer ${p.offerId ?? "?"} "${p.offerTitle ?? ""}" (${p.email})`);
+    console.log(`[kajabi] not LEAP: offer ${p.offerId ?? "?"} "${p.offerTitle ?? ""}" (${p.email ?? "no email"})`);
     return NextResponse.json({ ok: true, ignored: "not a LEAP offer", offer: p.offerTitle });
   }
 
@@ -39,8 +45,15 @@ export async function POST(request: Request, { params }: { params: Promise<{ tok
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.error(`[kajabi] LEAP alert failed for ${p.email}: ${msg}`);
+    console.error(`[kajabi] LEAP alert failed for ${p.email ?? "a buyer with no email"}: ${msg}`);
     await alertLeapPostFailure(p, msg);
+  }
+
+  // GHL contacts are found by email, so without one there is no contact to tag. The post above already says the email is missing.
+  const email = p.email;
+  if (email === null) {
+    console.warn(`[kajabi] LEAP purchase ${p.purchaseId ?? "?"} came with no email: posted, not written to GHL`);
+    return NextResponse.json({ ok: true, ghl: "skipped: no buyer email" });
   }
 
   const g = env.ghl();
@@ -49,7 +62,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ tok
     return NextResponse.json({ error: "GHL is not configured" }, { status: 503 });
   }
   try {
-    const r = await recordLeapPurchase(g, p, { live: env.leapBuyersLive() });
+    const r = await recordLeapPurchase(g, { ...p, email }, { live: env.leapBuyersLive() });
     console.log(`[kajabi] LEAP ${r.mode} ${p.email} offer "${p.offerTitle ?? p.offerId}": ${JSON.stringify(r.write)}${r.duplicates ? ` (${r.duplicates} duplicate contact(s) left alone)` : ""}`);
     return NextResponse.json({ ok: true, ...r });
   } catch (err) {
