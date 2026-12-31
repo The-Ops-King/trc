@@ -583,3 +583,7 @@ Changes from v2.5:
 Result: all 6 delivered (41-127 s), every shape check passed, Section 4 exact, every WHO a group matching its rank, every zero/low-down mention hedged, and all v2.5 fact slips gone (A's 80% now "from Realtors, mostly two agents"; no client's loan mentioned to others; nothing contradicts an answer). D and F each sent an attempt slightly over a soft limit after the retry (D Section 1 68 words; F Section 1 66 and one Section 3 line 16), as designed. Remaining nits a reviewer flagged: "about"/"maybe" dropped from a couple of numbers, a few mild inferences in F about investors, and two escrow tips that assume an escrow account. Not changed further: none is a false statement about the loan officer.
 
 After this run, code only: a preamble before SECTION 1 is dropped, scripts must be numbered 1-5 in order, and a failed Claude call waits 2 s before the retry.
+
+### v3.3 (2026-12-31): no em or en dashes in the plan
+
+Headers are now "SECTION 1: Your Pipeline Diagnosis" and Section 2 lines are "1. Past clients (anniversaries): why". The prompt asks for no em or en dashes, and parseOutput removes any the model still writes (a number range keeps a hyphen, any other dash becomes a comma; the old Section 2 shape is rewritten). The page still reads plans saved with the old "SECTION 1 — Title" headers.

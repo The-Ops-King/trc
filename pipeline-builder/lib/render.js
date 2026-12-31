@@ -78,7 +78,8 @@ ${inner}
 
 // Splits a plan into its sections, by the headers lib/generate.js writes. Returns null if the text
 // isn't a 24-Hour Plan (an older no-show output), so the page can fall back to plain text.
-const SECTION_RE = /^SECTION (\d) — (.+)$/;
+// "SECTION 1: Title" since prompt v3.3; plans saved before that use "SECTION 1 — Title".
+const SECTION_RE = /^SECTION (\d)\s*(?::|\u2014)\s*(.+)$/;
 function splitPlan(text) {
   const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
   const sections = [];

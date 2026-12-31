@@ -52,7 +52,9 @@ test('parseOutput accepts a well-formed plan, splits off PRIMARY GAP and adds th
   assert.equal(p.ok, true);
   assert.equal(p.primaryGap, 'follow-up');
   assert.ok(!p.output.includes('PRIMARY GAP'));
-  assert.match(p.output, /^SECTION 1 — Your Pipeline Diagnosis\n\nYou closed/);
+  assert.match(p.output, /^SECTION 1: Your Pipeline Diagnosis\n\nYou closed/);
+  assert.ok(!/[\u2013\u2014]/.test(p.output), 'no em or en dash in the output');
+  assert.ok(p.output.includes('1. Past clients (anniversaries): you said'));
   assert.ok(p.output.includes('..."\n' + SECTION_3_CLOSE + '\n\nSECTION 4'));
   assert.ok(p.output.endsWith('\n\n' + SECTION_5_CLOSE));
 });
@@ -83,10 +85,23 @@ test('parseOutput accepts header variants and logs header lines (only) when head
   const v = GOOD.replace('SECTION 1 — Your Pipeline Diagnosis', '**Section 1 - Your pipeline diagnosis**').replace('SECTION 4 — What Tomorrow Looks Like', 'SECTION 4: What Tomorrow Looks Like').replace('SECTION 2 — Your 3 People for the Next 24 Hours', 'YOUR 3 PEOPLE FOR THE NEXT 24 HOURS').replace('SECTION 3 — Your First Video Text', '3. Your First Video Text');
   const p = parseOutput(v);
   assert.equal(p.ok, true, p.problems.join('; '));
-  assert.ok(p.output.startsWith('SECTION 1 — Your Pipeline Diagnosis\n\n'));
+  assert.ok(p.output.startsWith('SECTION 1: Your Pipeline Diagnosis\n\n'));
   const bad = parseOutput(GOOD.replace('SECTION 2 — Your 3 People for the Next 24 Hours', 'SECTION 2 — Three people'));
-  assert.ok(bad.problems.includes('header lines seen: ' + JSON.stringify(['SECTION 1 — Your Pipeline Diagnosis', 'SECTION 2 — Three people', 'SECTION 3 — Your First Video Text', 'SECTION 4 — What Tomorrow Looks Like', 'SECTION 5 — The Gap'])));
+  assert.ok(bad.problems.includes('header lines seen: ' + JSON.stringify(['SECTION 1: Your Pipeline Diagnosis', 'SECTION 2 — Three people', 'SECTION 3: Your First Video Text', 'SECTION 4: What Tomorrow Looks Like', 'SECTION 5: The Gap'])));
   assert.ok(!bad.problems.join(' ').includes('You closed'));
+});
+
+test('no em or en dash survives: Section 2 old shape, prose dashes, number ranges', () => {
+  const v = GOOD
+    .replace('1. Past clients — anniversaries:', '1. Past clients – anniversaries:')
+    .replace('2. Neighbors — new beginnings:', '2. Neighbors (new beginnings):')
+    .replace('Day 3:', 'Day 3: a follow-up — with the 2–3 people who replied;')
+  const p = parseOutput(v);
+  assert.equal(p.ok, true, p.problems.join('; '));
+  assert.ok(!/[\u2013\u2014]/.test(p.output), p.output);
+  assert.ok(p.output.includes('1. Past clients (anniversaries): you said'));
+  assert.ok(p.output.includes('2. Neighbors (new beginnings): new move-ins'));
+  assert.ok(p.output.includes('Day 3: a follow-up, with the 2-3 people who replied;'));
 });
 
 test('Section 2 must be 2-3 numbered lines from the WHO and WHAT lists', () => {

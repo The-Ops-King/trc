@@ -49,13 +49,31 @@ const SECTION_5_CLOSE = 'This is exactly what we build together inside LEAP. All
 // Section 3 stops after the opening line; this fixed line (build guide wording) is what follows it.
 const SECTION_3_CLOSE = "What you say in the next 15 seconds decides whether they reply. That's the part we hand you word-for-word inside LEAP.";
 
+// Headers use a colon, never a dash: no em or en dash reaches a lead (Tyler's rule for anything public).
 const REQUIRED_HEADERS = [
-  'SECTION 1 — Your Pipeline Diagnosis',
-  'SECTION 2 — Your 3 People for the Next 24 Hours',
-  'SECTION 3 — Your First Video Text',
-  'SECTION 4 — What Tomorrow Looks Like',
-  'SECTION 5 — The Gap',
+  'SECTION 1: Your Pipeline Diagnosis',
+  'SECTION 2: Your 3 People for the Next 24 Hours',
+  'SECTION 3: Your First Video Text',
+  'SECTION 4: What Tomorrow Looks Like',
+  'SECTION 5: The Gap',
 ];
+
+// Takes every em and en dash out of a line of plan text. A number range keeps a hyphen ("2-3");
+// any other dash becomes a comma.
+function noDashes(line) {
+  return String(line)
+    .replace(/(\d)\s*[\u2013\u2014]\s*(\d)/g, '$1-$2')
+    .replace(/\s*[\u2013\u2014]+\s*/g, ', ')
+    .replace(/,\s*([,.:;!?])/g, '$1')
+    .replace(/^,\s*/, '');
+}
+
+// A Section 2 line reads "1. Past clients (anniversaries): why". A model that writes the old
+// "Past clients - anniversaries:" shape is put into this one before any other dash is removed.
+function section2Line(line) {
+  const m = String(line).match(/^(\d+\.\s*)([^:\u2013\u2014]+?)\s+[-\u2013\u2014]+\s+([^:]+?):\s*(.*)$/);
+  return noDashes(m ? `${m[1]}${m[2]} (${m[3]}): ${m[4]}` : line);
+}
 
 const GAPS = ['follow-up', 'visibility', 'realtor-dependency', 'lead-gen'];
 const WHO = ['past client', 'neighbor', 'complimentary business', 'former colleague', 'former co-worker', 'former coworker', 'school', 'sports', 'church', 'community', 'old friend', 'friend'];
@@ -84,7 +102,7 @@ function parseOutput(text) {
 
   // Header lines are put in their canonical form whatever dash, colon, case or markdown the model
   // used ("Section 1 - Your pipeline diagnosis", "1. Your Pipeline Diagnosis" or the bare title all count).
-  const titles = REQUIRED_HEADERS.map((h) => h.replace(/^SECTION \d — /, '').toLowerCase());
+  const titles = REQUIRED_HEADERS.map((h) => h.replace(/^SECTION \d: /, '').toLowerCase());
   clean = clean.split('\n').map((line) => {
     const bare = line.replace(/[*#_]/g, '').trim();
     const m = bare.match(/^(?:SECTION\s*)?(\d)?\s*[—–\-:.)]*\s*(.+?)\s*:?$/i);
@@ -124,12 +142,12 @@ function parseOutput(text) {
   const soft = [];
 
   // Section 1: 2-3 sentences, 70 words.
-  const s1 = section(1);
+  const s1 = section(1).split('\n').map((l) => (l.trim() ? noDashes(l.trim()) : '')).join('\n').trim();
   if (!s1) problems.push('Section 1 is empty');
   if (countWords(s1) > 70) soft.push('Section 1 over 70 words: ' + countWords(s1));
 
   // Section 2: 2 or 3 numbered lines, each a WHO category with a WHAT trigger.
-  const s2 = linesOf(section(2));
+  const s2 = linesOf(section(2)).map(section2Line);
   if (s2.length < 2 || s2.length > 3 || !s2.every((l, i) => l.startsWith(i + 1 + '. '))) {
     problems.push('Section 2 is not 2-3 numbered lines');
   }
@@ -142,7 +160,7 @@ function parseOutput(text) {
   });
 
   // Section 3: a lead-in sentence, then one quoted opening line, then nothing (the fixed close is ours).
-  const s3 = linesOf(section(3));
+  const s3 = linesOf(section(3)).map(noDashes);
   const quoted = s3.filter((l) => /^["“].*["”]$/.test(l));
   if (s3.length !== 2 || quoted.length !== 1 || s3[1] !== quoted[0]) {
     problems.push('Section 3 is not one lead-in line and one quoted opening line');
@@ -153,7 +171,7 @@ function parseOutput(text) {
   }
 
   // Section 4: exactly Tomorrow / Day 3 / Day 5.
-  const s4 = linesOf(section(4));
+  const s4 = linesOf(section(4)).map(noDashes);
   const labels = ['Tomorrow:', 'Day 3:', 'Day 5:'];
   if (s4.length !== 3 || !s4.every((l, i) => l.startsWith(labels[i]))) problems.push('Section 4 is not exactly Tomorrow / Day 3 / Day 5');
   s4.forEach((l, i) => {
@@ -163,7 +181,7 @@ function parseOutput(text) {
 
   // Section 5: the soft sentences, then the fixed line (put back by us).
   // Any closing-style line the model wrote (exact, reworded or split) is dropped; ours goes back on.
-  const s5body = linesOf(section(5)).filter((l) => !/inside LEAP|trainings are unlocked|moment you join|join LEAP/i.test(l)).join('\n').trim();
+  const s5body = linesOf(section(5)).map(noDashes).filter((l) => !/inside LEAP|trainings are unlocked|moment you join|join LEAP/i.test(l)).join('\n').trim();
   if (!/Say It/.test(s5body) || !/Show It/.test(s5body) || !/Send It/.test(s5body)) soft.push('Section 5 does not name Say It, Show It and Send It');
   if (!s5body) problems.push('Section 5 has no text before the closing line');
   if (countWords(s5body) > 60) soft.push('Section 5 over 60 words: ' + countWords(s5body));

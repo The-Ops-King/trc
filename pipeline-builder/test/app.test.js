@@ -112,12 +112,15 @@ PRIMARY GAP: follow-up`).output;
   assert.ok(html.includes("Jo, here's your plan"));
   assert.ok(html.includes('<h2>Your Pipeline Diagnosis</h2>'));
   assert.ok(html.includes('You closed &lt;2&gt; loans.'));
-  assert.ok(html.includes('<ol><li>Past clients — anniversaries'));
+  assert.ok(html.includes('<ol><li>Past clients (anniversaries): you haven&#39;t checked in.</li>'));
+  assert.ok(!/[\u2013\u2014]/.test(plan), 'no em or en dash in the saved plan');
   assert.ok(html.includes('<blockquote>&quot;Hey [name], it&#39;s been a year...&quot;</blockquote>'));
   assert.ok(html.includes('<li><strong>Day 3:</strong> follow up with who replied.</li>'));
   assert.ok(html.includes('All the trainings are unlocked the moment you join.'));
   assert.ok(html.includes('<a class="btn" href="/go/T.k">Join LEAP →</a>'));
   assert.ok(!html.includes('http-equiv="refresh"'));
+  // A plan saved before v3.3 ("SECTION 1 — Title") still renders as five sections.
+  assert.equal(splitPlan(plan.replace(/^SECTION (\d): /gm, 'SECTION $1 \u2014 ')).length, 5);
   assert.equal(splitPlan('just text'), null);
   const empty = renderOutputPage({ firstName: '', output: '', token: 'T.k' });
   assert.ok(empty.includes('http-equiv="refresh" content="15;url=?n=1"'));
