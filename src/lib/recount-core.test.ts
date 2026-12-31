@@ -99,3 +99,26 @@ test("a form entry deleted in GHL, a high but possible attendance, and money rel
     ghl: [{ id: "g1", transaction_id: "w1", processor: "whop", type: null, status: "succeeded", amount: 9000, occurred_at: day, contact_id: "k", excluded: false }, { id: "g2", transaction_id: "z", processor: "commas", type: null, status: "succeeded", amount: 9000, occurred_at: day, contact_id: "k", excluded: false }] });
   assert.equal(c.status, "match");
 });
+
+test("a payment counted on another day than its GHL Payment record is named, and a financed sale still clearing is not an error", () => {
+  const took = D("2026-12-11T00:04:00Z"), cleared = D("2026-12-11T09:34:00Z");
+  const run = (page: Date, w: { status: string; substatus?: string; paid_at: Date | null; method: string }, record = "succeeded") => cashCheck({
+    from, to, now: to, fixed: [], closes: [], paidContacts: new Set(), page: { total: 9997, payments: [{ id: "w1", net_usd: 9997, paid_at: page }] },
+    whop: [{ id: "w1", email: "r@x.com", product_title: "Ignite", created_at: took, net: 9997, excluded: false, ...w }],
+    ghl: [{ id: "g1", transaction_id: "w1", processor: "whop", type: "paid_in_full", status: record, amount: 9997, occurred_at: took, contact_id: "k", excluded: false }] }).items;
+  assert.deepEqual(run(took, { status: "paid", paid_at: cleared, method: "claritypay" }), []);
+  assert.deepEqual(run(cleared, { status: "paid", paid_at: cleared, method: "claritypay" }), ["r@x.com: the page counts $9,997.00 on 2026-12-11, GHL's Payment record says 2026-12-10"]);
+  assert.deepEqual(run(took, { status: "open", substatus: "pending", paid_at: null, method: "claritypay" }), []);
+  assert.equal(run(took, { status: "open", substatus: "pending", paid_at: null, method: "claritypay" }, "failed").length, 1);
+  // not financed: Whop's own day stands, whatever day the record has
+  assert.deepEqual(run(cleared, { status: "paid", paid_at: cleared, method: "us_bank_account" }), []);
+  // still clearing, with the same money relayed under another name and a second, later record
+  const g = (id: string, more: object) => ({ id, transaction_id: "w1", processor: "whop", type: "paid_in_full", status: "succeeded", amount: 9997, occurred_at: took, contact_id: "k", excluded: false, ...more });
+  assert.deepEqual(cashCheck({ from, to, now: to, fixed: [], closes: [], paidContacts: new Set(), page: { total: 9997, payments: [{ id: "w1", net_usd: 9997, paid_at: took }] },
+    whop: [{ id: "w1", status: "open", substatus: "pending", method: "claritypay", email: "r@x.com", product_title: "Ignite", paid_at: null, created_at: took, net: 9997, excluded: false }],
+    ghl: [g("g1", {}), g("g2", { transaction_id: "z", processor: "commas" }), g("g3", { occurred_at: D("2026-12-13T20:00:00Z") })] }).items, []);
+  // a record dated after it was paid, and paid before these dates: not missing from the page
+  assert.deepEqual(cashCheck({ from, to, now: to, fixed: [], closes: [], paidContacts: new Set(), page: { total: 0, payments: [] },
+    whop: [{ id: "w1", status: "paid", method: "splitit", email: "r@x.com", product_title: "Ignite", paid_at: D("2026-11-20T20:00:00Z"), created_at: D("2026-11-20T19:00:00Z"), net: 9997, excluded: false }],
+    ghl: [g("g1", {})] }).items, []);
+});

@@ -115,3 +115,36 @@ test("migration 026: Tiffany's Stripe sales count as their own source; a Stripe 
     assert.deepEqual(types.map((t) => [t.email_key, t.payment_type]), [["abby@x.com", "pif"], ["oj@x.com", "payment_plan"]]);   // a Stripe deposit leaves a balance due
   } finally { await store.close?.(); }
 });
+
+test("a financed Whop sale counts on the day it was accepted, while it clears too, and comes off if it fails (Tyler 2026-12-31)", async () => {
+  const store = await openStore(null);
+  const { sql } = store;
+  try {
+    const row = (id: string, method: string, status: string, substatus: string, created: string, paid: string | null) => ({
+      id, status, substatus, email: `${id}@x.com`, product_id: "prod_4m", product_title: "4M-MASTERMIND", method, created_at: at(created), paid_at: paid ? at(paid) : null, total_usd: 9997 });
+    await sql`insert into trc.whop_payments ${sql([
+      row("royal", "claritypay", "paid", "succeeded", "2026-12-31T00:04:25Z", "2026-12-31T09:34:00Z"),    // accepted Dec 30, 4 PM Pacific; cleared Dec 31
+      row("clearing", "claritypay", "open", "pending", "2027-01-01T01:00:00Z", null),                     // accepted Dec 31, not cleared
+      row("unsaid", "claritypay", "open", "pending", "2027-01-01T01:00:00Z", null),                       // no Payment record: not counted yet
+      row("refused", "claritypay", "open", "pending", "2027-01-01T01:00:00Z", null),                      // its record turned failed
+      row("whopno", "claritypay", "open", "failed", "2027-01-01T01:00:00Z", null),                        // Whop says failed before GHL does
+      row("card", "card", "paid", "succeeded", "2026-12-31T00:04:25Z", "2026-12-31T09:34:00Z"),           // not financed: Whop's own date stands
+      row("early", "splitit", "paid", "succeeded", "2026-12-20T20:00:00Z", "2026-12-21T09:00:00Z"),       // a record dated before its checkout
+      row("late", "splitit", "paid", "succeeded", "2026-12-20T20:00:00Z", "2026-12-21T09:00:00Z"),        // a record dated after it was paid
+    ])}`;
+    const gp = (tx: string, status: string, on: string) => ({ ...ghlPaymentRow({ id: `g-${tx}`, properties: { processor: "whop", type: "paid_in_full", status, amount: status === "failed" ? 0 : 9997, occurred_at: on, contact_id: `C_${tx}`, transaction_id: tx } }) });
+    await sql`insert into trc.ghl_payments ${sql([
+      gp("royal", "succeeded", "2026-12-31T00:04:25Z"), gp("clearing", "succeeded", "2027-01-01T01:00:00Z"), gp("refused", "failed", "2027-01-01T01:00:00Z"),
+      gp("whopno", "succeeded", "2027-01-01T01:00:00Z"), gp("card", "succeeded", "2026-12-31T00:04:25Z"), gp("early", "succeeded", "2026-11-01T00:00:00Z"), gp("late", "succeeded", "2027-01-05T00:00:00Z"),
+    ])}`;
+    const got = Object.fromEntries((await sql<{ id: string; paid_at: Date }[]>`select id, paid_at from trc.paid_payments`).map((p) => [p.id, p.paid_at.toISOString()]));
+    assert.deepEqual(got, {
+      royal: "2026-12-31T00:04:25.000Z", clearing: "2027-01-01T01:00:00.000Z", card: "2026-12-31T09:34:00.000Z",
+      early: "2026-12-20T20:00:00.000Z", late: "2026-12-21T09:00:00.000Z",
+    });
+    const first = await sql<{ first_paid_at: Date }[]>`select first_paid_at from trc.purchases where email_key = 'royal@x.com'`;
+    assert.equal(first[0]!.first_paid_at.toISOString(), "2026-12-31T00:04:25.000Z");
+  } finally {
+    await store.close();
+  }
+});

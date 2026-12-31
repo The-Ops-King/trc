@@ -223,6 +223,7 @@ export async function periodTotals(from: Date, to: Date): Promise<PeriodTotals> 
     with f as (
       select lower(email) as email_key, total_usd, created_at from trc.whop_payments
       where status <> 'paid' and created_at >= ${from} and created_at < ${to}
+        and id not in (select id from trc.paid_payments)   -- a financed sale still clearing is a sale, not a failed checkout
     ),
     per_person as (select email_key, max(total_usd) as amount from f group by email_key)
     select count(*)::int as attempts,
