@@ -191,15 +191,21 @@ export function cashCheck(o: {
   // every payment on the page, against the processor's own record
   const whop = new Map(o.whop.map((w) => [w.id, w])), ghl = new Map(o.ghl.map((g) => [g.id, g]));
   // a financed sale counts on the day it was accepted (its GHL Payment record), while it is still clearing too (Tyler 12/31)
-  const recorded = new Map(o.ghl.filter((g) => g.processor === "whop" && g.status === "succeeded" && !g.excluded && !back(g) && g.transaction_id && g.occurred_at).map((g) => [g.transaction_id!, g.occurred_at!]));
+  const recorded = new Map<string, Date>();
+  for (const g of o.ghl) {
+    if (g.processor !== "whop" || g.status !== "succeeded" || g.excluded || back(g) || !(g.amount ?? 0) || !g.transaction_id || !g.occurred_at) continue;
+    const had = recorded.get(g.transaction_id);
+    if (!had || +g.occurred_at < +had) recorded.set(g.transaction_id, g.occurred_at);
+  }
   const financed = (w: Whop) => LENDERS.has(w.method ?? "") && recorded.has(w.id);
   const good = (w: Whop) => w.status === "paid" || (financed(w) && (w.status === "pending" || w.substatus === "pending"));
-  const day = (w: Whop) => (financed(w) ? recorded.get(w.id)! : w.paid_at);
+  // never before the checkout began, never after Whop says it was paid
+  const day = (w: Whop) => (financed(w) ? new Date(Math.min(Math.max(+recorded.get(w.id)!, +w.created_at), w.paid_at ? +w.paid_at : Infinity)) : w.paid_at);
   for (const p of o.page.payments) {
     const w = whop.get(p.id), g = p.id.startsWith("ghl_payment:") ? ghl.get(p.id.slice(12)) : undefined;
     if (!w && !g) { items.push(`${usd(p.net_usd)} on ${laDate(p.paid_at)} is on the page, but no processor has it (${p.id})`); continue; }
     if (w && (!good(w) || cents(w.net) !== cents(p.net_usd))) items.push(`${w.email ?? p.id}: the page has ${usd(p.net_usd)}, Whop has ${usd(w.net)} (${w.status})`);
-    const said = w && recorded.get(w.id);
+    const said = w && financed(w) ? recorded.get(w.id) : null;
     if (w && said && laDate(said) !== laDate(p.paid_at)) items.push(`${w.email ?? p.id}: the page counts ${usd(p.net_usd)} on ${laDate(p.paid_at)}, GHL's Payment record says ${laDate(said)}`);
     if (g && (g.status !== "succeeded" || cents(g.amount ?? 0) < cents(p.net_usd))) items.push(`${p.id}: the page has ${usd(p.net_usd)}, GHL has ${usd(g.amount ?? 0)} (${g.status})`);
   }
@@ -216,7 +222,7 @@ export function cashCheck(o: {
       const w = g.transaction_id ? whop.get(g.transaction_id) : undefined;
       if (!w) items.push(`${say} says Whop, but Whop doesn't have it`);
       else if (w.status === "paid" && w.net !== g.amount && !refunds.some((r) => r.contact_id === g.contact_id)) items.push(`${w.email ?? g.id}: Whop took ${usd(w.net)}, GHL's Payment record says ${usd(g.amount!)}`);
-    } else if (o.whop.some((w) => page.has(w.id) && cents(w.net) === cents(g.amount!) && w.paid_at && Math.abs(+w.paid_at - +g.occurred_at!) < 3 * 86_400_000)) {
+    } else if (o.whop.some((w) => page.has(w.id) && cents(w.net) === cents(g.amount!) && day(w) && Math.abs(+day(w)! - +g.occurred_at!) < 3 * 86_400_000)) {
       continue;   // the same money relayed into GHL under another processor's name: Whop's own record of it is on the page
     } else if (!page.has(`ghl_payment:${g.id}`) && !refunds.some((r) => r.contact_id === g.contact_id && r.processor === g.processor)) items.push(`${say} isn't on the page`);
   }
