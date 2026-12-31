@@ -101,7 +101,7 @@ export async function runRecount(sql: postgres.Sql, o: { before: Stamps; steps: 
   });
 
   await run("cash", "High-ticket cash against Whop, Shop Pay and Stripe", ["whop_payments", "ghl_payments", "ghl_sales_calls"], async () => {
-    const whop = await sql<Whop[]>`select id, status, email, product_title, paid_at, created_at, (total_usd - refunded_usd)::float8 as net, excluded from trc.whop_payments`;
+    const whop = await sql<Whop[]>`select id, status, substatus, method, email, product_title, paid_at, created_at, (total_usd - refunded_usd)::float8 as net, excluded from trc.whop_payments`;
     const ghl = await sql<GhlPayment[]>`select id, transaction_id, processor, type, status, amount::float8 as amount, occurred_at, contact_id, excluded from trc.ghl_payments`;
     const closes = await sql<Close[]>`
       select s.contact_id, g.full_name as name, s.slot_at, s.disposition from trc.sales_calls s left join trc.ghl_contacts g on g.contact_id = s.contact_id where s.disposition = 'closed_won'`;
