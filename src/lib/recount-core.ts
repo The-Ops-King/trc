@@ -170,10 +170,11 @@ export function spendCheck(o: { meta: ReadonlyMap<string, number>; stored: Reado
 
 // ── High-ticket cash ──
 
-export type Whop = { id: string; status: string; email: string | null; product_title: string | null; paid_at: Date | null; created_at: Date; net: number; excluded: boolean };
+export type Whop = { id: string; status: string; email: string | null; product_title: string | null; paid_at: Date | null; created_at: Date; net: number; excluded: boolean; substatus?: string | null; method?: string | null };
 export type GhlPayment = { id: string; transaction_id: string | null; processor: string | null; type: string | null; status: string | null; amount: number | null; occurred_at: Date | null; contact_id: string | null; excluded: boolean };
 export type Close = { contact_id: string | null; name: string | null; slot_at: Date | null; disposition: string | null };
 const HIGH_TICKET = 1000;
+const LENDERS = new Set(["sezzle", "klarna", "afterpay_clearpay", "splitit", "claritypay", "affirm"]);
 const back = (p: GhlPayment) => /refund|chargeback/.test(p.type ?? "") || (p.amount ?? 0) < 0;
 
 export function cashCheck(o: {
@@ -189,15 +190,22 @@ export function cashCheck(o: {
 
   // every payment on the page, against the processor's own record
   const whop = new Map(o.whop.map((w) => [w.id, w])), ghl = new Map(o.ghl.map((g) => [g.id, g]));
+  // a financed sale counts on the day it was accepted (its GHL Payment record), while it is still clearing too (Tyler 12/31)
+  const recorded = new Map(o.ghl.filter((g) => g.processor === "whop" && g.status === "succeeded" && !g.excluded && !back(g) && g.transaction_id && g.occurred_at).map((g) => [g.transaction_id!, g.occurred_at!]));
+  const financed = (w: Whop) => LENDERS.has(w.method ?? "") && recorded.has(w.id);
+  const good = (w: Whop) => w.status === "paid" || (financed(w) && (w.status === "pending" || w.substatus === "pending"));
+  const day = (w: Whop) => (financed(w) ? recorded.get(w.id)! : w.paid_at);
   for (const p of o.page.payments) {
     const w = whop.get(p.id), g = p.id.startsWith("ghl_payment:") ? ghl.get(p.id.slice(12)) : undefined;
     if (!w && !g) { items.push(`${usd(p.net_usd)} on ${laDate(p.paid_at)} is on the page, but no processor has it (${p.id})`); continue; }
-    if (w && (w.status !== "paid" || cents(w.net) !== cents(p.net_usd))) items.push(`${w.email ?? p.id}: the page has ${usd(p.net_usd)}, Whop has ${usd(w.net)} (${w.status})`);
+    if (w && (!good(w) || cents(w.net) !== cents(p.net_usd))) items.push(`${w.email ?? p.id}: the page has ${usd(p.net_usd)}, Whop has ${usd(w.net)} (${w.status})`);
+    const said = w && recorded.get(w.id);
+    if (w && said && laDate(said) !== laDate(p.paid_at)) items.push(`${w.email ?? p.id}: the page counts ${usd(p.net_usd)} on ${laDate(p.paid_at)}, GHL's Payment record says ${laDate(said)}`);
     if (g && (g.status !== "succeeded" || cents(g.amount ?? 0) < cents(p.net_usd))) items.push(`${p.id}: the page has ${usd(p.net_usd)}, GHL has ${usd(g.amount ?? 0)} (${g.status})`);
   }
   // every large payment that landed, on the page
   for (const w of o.whop) {
-    if (w.status === "paid" && !w.excluded && w.net >= HIGH_TICKET && inDates(w.paid_at) && !page.has(w.id)) items.push(`${w.email ?? w.id} paid ${usd(w.net)} on Whop on ${laDate(w.paid_at!)} and isn't on the page`);
+    if (good(w) && !w.excluded && w.net >= HIGH_TICKET && inDates(day(w)) && !page.has(w.id)) items.push(`${w.email ?? w.id} paid ${usd(w.net)} on Whop on ${laDate(day(w)!)} and isn't on the page`);
   }
   const landed = o.ghl.filter((g) => g.status === "succeeded" && !g.excluded && !back(g) && (g.amount ?? 0) > 0 && g.occurred_at);
   const refunds = o.ghl.filter((g) => back(g) && !g.excluded && g.status !== "failed" && g.status !== "pending");
