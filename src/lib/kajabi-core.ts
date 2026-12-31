@@ -178,6 +178,13 @@ export function leapAlertText(p: Pick<KajabiPurchase, "firstName" | "lastName" |
   return `:moneybag: New leap buyer: ${slackEscape(full)}, ${p.email ? slackEscape(p.email) : "(no email from Kajabi)"}`;
 }
 
+/** The post for a LEAP buyer GHL would not take: who, and what to add by hand. */
+export function leapWriteFailureText(p: Pick<KajabiPurchase, "firstName" | "lastName" | "name" | "email">, tag: string, error: string): string {
+  const full = [p.firstName, p.lastName].map((s) => (s ?? "").trim()).filter(Boolean).join(" ") || (p.name ?? "").trim() || "(no name)";
+  return `:warning: Leap buyer not tagged in GHL: ${slackEscape(full)}, ${p.email ? slackEscape(p.email) : "(no email from Kajabi)"}. `
+    + `Add the ${tag} tag and LEAP Buyer Date by hand. Error: ${slackEscape(error.slice(0, 300))}`;
+}
+
 /** The key one purchase is posted under, so Kajabi sending the same purchase again does not post twice. Null when
  *  nothing tells it apart (no purchase id, no email): it is then always posted, since two such buyers would share a key. */
 export function leapAlertKey(p: Pick<KajabiPurchase, "purchaseId" | "email" | "offerId">): string | null {
