@@ -59,10 +59,13 @@ const REQUIRED_HEADERS = [
 ];
 
 // Takes every em and en dash out of a line of plan text. A number range keeps a hyphen ("2-3");
-// any other dash becomes a comma.
+// a dash right after a colon or an opening quote, or right before a closing quote, a bracket or
+// the end of the line, is dropped; any other dash becomes a comma.
 function noDashes(line) {
   return String(line)
     .replace(/(\d)\s*[\u2013\u2014]\s*(\d)/g, '$1-$2')
+    .replace(/(:|["\u201c(\[])\s*[\u2013\u2014]+\s*/g, (m, p) => (p === ':' ? ': ' : p))
+    .replace(/\s*[\u2013\u2014]+\s*(?=["\u201d)\]]|$)/g, '')
     .replace(/\s*[\u2013\u2014]+\s*/g, ', ')
     .replace(/,\s*([,.:;!?])/g, '$1')
     .replace(/^,\s*/, '');
@@ -70,9 +73,15 @@ function noDashes(line) {
 
 // A Section 2 line reads "1. Past clients (anniversaries): why". A model that writes the old
 // "Past clients - anniversaries:" shape is put into this one before any other dash is removed.
+// A line already in the new shape (a bracket before its colon) is left alone.
 function section2Line(line) {
-  const m = String(line).match(/^(\d+\.\s*)([^:\u2013\u2014]+?)\s+[-\u2013\u2014]+\s+([^:]+?):\s*(.*)$/);
+  const m = String(line).match(/^(\d+\.\s*)([^:(\u2013\u2014]+?)\s+[-\u2013\u2014]+\s+([^:(]+?):\s*(.*)$/);
   return noDashes(m ? `${m[1]}${m[2]} (${m[3]}): ${m[4]}` : line);
+}
+
+// A Section 4 line written "Tomorrow - a text" gets its colon back ("Tomorrow: a text").
+function section4Line(line) {
+  return noDashes(String(line).replace(/^(Tomorrow|Day \d+)\s*[-\u2013\u2014]+\s*/i, '$1: '));
 }
 
 const GAPS = ['follow-up', 'visibility', 'realtor-dependency', 'lead-gen'];
@@ -171,7 +180,7 @@ function parseOutput(text) {
   }
 
   // Section 4: exactly Tomorrow / Day 3 / Day 5.
-  const s4 = linesOf(section(4)).map(noDashes);
+  const s4 = linesOf(section(4)).map(section4Line);
   const labels = ['Tomorrow:', 'Day 3:', 'Day 5:'];
   if (s4.length !== 3 || !s4.every((l, i) => l.startsWith(labels[i]))) problems.push('Section 4 is not exactly Tomorrow / Day 3 / Day 5');
   s4.forEach((l, i) => {
@@ -367,6 +376,9 @@ async function generateFollowups(answers, plan, opts = {}) {
 }
 
 module.exports = {
+  noDashes,
+  section2Line,
+  section4Line,
   SECTION_3_CLOSE, SECTION_5_CLOSE, REQUIRED_HEADERS, QUESTIONS, GAPS, OBJECTIONS,
   buildUserMessage, parseOutput, generate, parseFollowups, generateFollowups, countWords, DEFAULT_MODEL,
 };

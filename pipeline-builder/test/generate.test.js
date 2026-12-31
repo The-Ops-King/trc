@@ -560,3 +560,18 @@ test('a missing GHL field or an unmapped form fails the run before Claude is cal
     console.error = origErr;
   }
 });
+
+test('noDashes leaves no stray commas by quotes, colons or line ends; Section 2 and 4 shapes are kept', () => {
+  const { noDashes, section2Line, section4Line } = require('../lib/generate');
+  assert.equal(noDashes('"Hey [name], it\'s been a year since you got the keys —"'), '"Hey [name], it\'s been a year since you got the keys"');
+  assert.equal(noDashes('"Hey [name], it\'s been a year since... —"'), '"Hey [name], it\'s been a year since..."');
+  assert.equal(noDashes('"— Hey [name], it\'s been a year..."'), '"Hey [name], it\'s been a year..."');
+  assert.equal(noDashes('You said "I just wait —" and that\'s the gap.'), 'You said "I just wait" and that\'s the gap.');
+  assert.equal(noDashes('Tomorrow: — a second video text.'), 'Tomorrow: a second video text.');
+  assert.equal(noDashes('You wait — and wait.'), 'You wait, and wait.');
+  assert.equal(noDashes('From 2–3 loans, a follow-up, low-pressure 11-5 plan'), 'From 2-3 loans, a follow-up, low-pressure 11-5 plan');
+  assert.equal(section2Line('1. Past clients (anniversaries) - you said: nothing.'), '1. Past clients (anniversaries) - you said: nothing.');
+  assert.equal(section2Line('1. Neighbors (new move-ins - fresh starts): x'), '1. Neighbors (new move-ins - fresh starts): x');
+  assert.equal(section2Line('1. Former co-workers - celebrations: why'), '1. Former co-workers (celebrations): why');
+  assert.equal(section4Line('Tomorrow — a text to a neighbor.'), 'Tomorrow: a text to a neighbor.');
+});
