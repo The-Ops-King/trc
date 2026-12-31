@@ -44,6 +44,35 @@ test("a purchase with no email is still a purchase, in both shapes", () => {
   assert.equal(b.offerId, "9");
 });
 
+test("Kajabi's live wrapper {id, event, payload}: both purchase shapes are read, the delivery id is not the purchase id", () => {
+  const resources = [
+    { id: "7", type: "purchases", attributes: { created_at: "2026-12-30T17:43:08.000Z" }, relationships: { customer: { data: { id: "3" } }, offer: { data: { id: "2149562833" } } } },
+    { id: "2149562833", type: "offers", attributes: { title: "L.E.A.P - Lender Empowerment and Progress" } },
+    { id: "3", type: "customers", attributes: { name: "Jo Van Dyke", email: "JO@x.com" } },
+  ];
+  const flat = { id: 7, offer: { id: 2149562833, title: "L.E.A.P" }, member: { email: "jo@x.com", first_name: "Jo", last_name: "Van Dyke" } };
+  for (const payload of [resources, flat]) {
+    const p = parseKajabiPurchase({ id: "6f1c2a4e-delivery", event: "purchase", payload })!;
+    assert.equal(p.purchaseId, "7");
+    assert.equal(p.email, "jo@x.com");
+    assert.equal(p.offerId, "2149562833");
+    assert.equal(p.lastName, "Van Dyke");
+    assert.equal(isLeapOffer(p, ["2149562833"]), true);
+  }
+  assert.equal(parseKajabiPurchase({ id: "d", event: "payment_succeeded", payload: flat }), null);   // fires on renewals too
+  assert.equal(parseKajabiPurchase({ id: "d", event: "purchase", payload: null }), null);
+});
+
+test("an unreadable body: the post names the buyer, the log has no values", async () => {
+  const { unreadableAlertText, kajabiShape } = await import("./kajabi-core.ts");
+  const body = { id: "d", event: "order_created", payload: [{ id: "1", type: "orders", attributes: { order_number: "88" } }, { id: "3", type: "customers", attributes: { name: "Jo <b>", email: "Jo@x.com" } }] };
+  assert.equal(unreadableAlertText(body), ":warning: Kajabi sent something we couldn't read as a purchase (order_created): Jo &lt;b&gt;, jo@x.com. Check Kajabi to see if it's a Leap buyer.");
+  assert.match(unreadableAlertText({ a: 1 }), /no event name\): no name or email in it/);
+  const shape = kajabiShape(body);
+  assert.match(shape, /event "order_created" payload \[orders \{id,type,attributes\} attributes\(order_number\)/);
+  assert.doesNotMatch(shape, /jo@x|88/i);
+});
+
 test("not a purchase: null", () => {
   assert.equal(parseKajabiPurchase([{ type: "contacts", attributes: { email: "a@b.c" } }]), null);
   assert.equal(parseKajabiPurchase("nope"), null);

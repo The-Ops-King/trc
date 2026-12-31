@@ -6,7 +6,7 @@ import "server-only";
 import * as ghl from "./ghl";
 import { env } from "./env";
 import { LEAP_BUYERS } from "./config";
-import { leapAlertKey, leapAlertText, planLeapWrite, type KajabiPurchase, type LeapWrite } from "./kajabi-core";
+import { leapAlertKey, leapAlertText, planLeapWrite, unreadableAlertText, type KajabiPurchase, type LeapWrite } from "./kajabi-core";
 
 export type LeapResult = { mode: "live" | "dry-run"; email: string; write: LeapWrite; duplicates: number };
 
@@ -57,14 +57,26 @@ export async function postLeapBuyerAlert(p: KajabiPurchase, opts: { live: boolea
   const text = leapAlertText(p);
   const key = leapAlertKey(p);
   if (key !== null && posted.has(key)) return { mode: "repeat", text };
-  if (!opts.live) return { mode: "dry-run", text };
-  if (!opts.webhookUrl) return { mode: "no-webhook", text };
-  // Bounded, so a hung Slack can't eat the route's 30 s and cost the GHL write after it.
-  const res = await fetch(opts.webhookUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }), signal: AbortSignal.timeout(5000) });
-  if (!res.ok) throw new Error(`Slack webhook returned ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  const mode = await postToLeapChannel(text, opts);
+  if (mode !== "live") return { mode, text };
   if (key !== null) posted.add(key);
   if (posted.size > 5000) posted.delete(posted.values().next().value as string);
   return { mode: "live", text };
+}
+
+/** Posts what Kajabi sent but we couldn't read to the same channel, where the people watching for buyers will see it. A failed post throws. */
+export async function postUnreadableKajabi(body: unknown, opts: { live: boolean; webhookUrl: string | null }): Promise<LeapAlertResult> {
+  const text = unreadableAlertText(body);
+  return { mode: await postToLeapChannel(text, opts), text };
+}
+
+async function postToLeapChannel(text: string, opts: { live: boolean; webhookUrl: string | null }): Promise<"live" | "dry-run" | "no-webhook"> {
+  if (!opts.live) return "dry-run";
+  if (!opts.webhookUrl) return "no-webhook";
+  // Bounded, so a hung Slack can't eat the route's 30 s and cost the GHL write after it.
+  const res = await fetch(opts.webhookUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }), signal: AbortSignal.timeout(5000) });
+  if (!res.ok) throw new Error(`Slack webhook returned ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  return "live";
 }
 
 /** Posts a buyer the #trc-sales-leap-purchase post missed to the alert channel, so it is never lost to a log line. Never throws. */

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { env } from "@/lib/env";
-import { isLeapOffer, parseKajabiPurchase, tokenOk } from "@/lib/kajabi-core";
-import { alertLeapFailure, alertLeapPostFailure, postLeapBuyerAlert, recordLeapPurchase } from "@/lib/leap-buyers";
+import { isLeapOffer, kajabiShape, parseKajabiPurchase, tokenOk } from "@/lib/kajabi-core";
+import { alertLeapFailure, alertLeapPostFailure, postLeapBuyerAlert, postUnreadableKajabi, recordLeapPurchase } from "@/lib/leap-buyers";
 
 export const maxDuration = 30;
 
@@ -19,9 +19,15 @@ export async function POST(request: Request, { params }: { params: Promise<{ tok
   try { body = await request.json(); } catch { return NextResponse.json({ error: "bad json" }, { status: 400 }); }
   const p = parseKajabiPurchase(body);
   if (!p) {
-    // Only the payload's shape is logged, never its values: it can carry a buyer's name, address and phone.
-    const shape = Array.isArray(body) ? `array of ${body.length}` : body && typeof body === "object" ? `keys ${Object.keys(body).join(",")}` : typeof body;
-    console.warn(`[kajabi] not a purchase (${shape})`);
+    // Only the shape is logged, never values: a body can carry a buyer's name, address and phone. The post names the buyer, so none is
+    // lost the way the first 13 live ones were.
+    console.error(`[kajabi] could not read as a purchase: ${kajabiShape(body)}`);
+    try {
+      const a = await postUnreadableKajabi(body, { live: env.leapAlertLive(), webhookUrl: env.slackLeapWebhookUrl() });
+      console.log(`[kajabi] unreadable body alert ${a.mode}`);
+    } catch (err) {
+      console.error(`[kajabi] unreadable body alert failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
     return NextResponse.json({ ok: true, ignored: "not a purchase" });
   }
   if (!isLeapOffer(p, env.kajabiLeapOfferIds())) {
