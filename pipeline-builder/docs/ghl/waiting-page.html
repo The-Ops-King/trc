@@ -1,0 +1,70 @@
+<!-- "Building your plan" page (funnel step 2). Paste into one Custom Code element in GHL.
+     Shows a video spot (Jay swaps the placeholder for the real video), a loading state while the
+     plan is built, then an "Open my plan" button. If the plan is slow or fails, or the page can't
+     tell who submitted, it says the plan is on its way by email and text instead of spinning.
+     The only setting is PB_READY_URL below. -->
+<div id="pbw">
+  <style>
+    #pbw{max-width:640px;margin:0 auto;padding:8px 16px 32px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:#1f1d1c;text-align:center}
+    #pbw h1{font-size:28px;line-height:1.25;margin:8px 0 16px}
+    #pbw .video{position:relative;width:100%;padding-top:56.25%;background:#efe7e2;border:2px dashed #b9a39a;border-radius:12px;margin:0 0 20px}
+    #pbw .video span{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:16px;color:#6b625e;font-size:16px}
+    #pbw .status{font-size:18px;line-height:1.5;margin:0 0 8px}
+    #pbw .small{font-size:15px;color:#6b625e;margin:0}
+    #pbw .spin{display:inline-block;width:22px;height:22px;border:3px solid #e3d6d0;border-top-color:#9b3d5a;border-radius:50%;vertical-align:-5px;margin-right:10px;animation:pbwspin .9s linear infinite}
+    @keyframes pbwspin{to{transform:rotate(360deg)}}
+    #pbw .btn{display:inline-block;background:#9b3d5a;color:#fff;text-decoration:none;font-weight:700;padding:16px 26px;border-radius:999px;font-size:18px;margin:6px 0 10px}
+    #pbw [hidden]{display:none}
+  </style>
+  <h1>We're building your plan now</h1>
+  <div class="video"><span>VIDEO PLACEHOLDER: Jay adds the video here</span></div>
+  <div id="pbw-wait">
+    <p class="status"><span class="spin" aria-hidden="true"></span>Building your plan...</p>
+    <p class="small">This usually takes under a minute. Keep this page open and your button will appear here.</p>
+  </div>
+  <div id="pbw-ready" hidden>
+    <p class="status">Your plan is ready.</p>
+    <a id="pbw-open" class="btn" href="#">Open my plan</a>
+    <p class="small">We also sent the link to your email and phone.</p>
+  </div>
+  <div id="pbw-later" hidden>
+    <p class="status">Your plan is on its way.</p>
+    <p class="small">It's taking a little longer than usual. We'll send the link by email and text as soon as it's ready, so you can close this page. If you don't see the email, check your promotions or spam folder.</p>
+  </div>
+</div>
+<script>
+(function () {
+  var PB_READY_URL = 'https://my.tiffanyrosecoaching.com/api/ready';
+  var EVERY_MS = 3000, GIVE_UP_MS = 150000;
+  var since = Date.now();
+  function show(id) {
+    ['pbw-wait', 'pbw-ready', 'pbw-later'].forEach(function (x) {
+      var el = document.getElementById(x);
+      if (el) el.hidden = x !== id;
+    });
+  }
+  var who = null;
+  try {
+    var ud = JSON.parse(localStorage.getItem('_ud') || 'null');
+    var id = ud && (ud.customer_id || ud.contact_id || ud.id);
+    if (id && ud.email) who = { c: String(id), e: String(ud.email) };
+  } catch (e) {}
+  if (!who) return show('pbw-later');
+  function ask() {
+    if (Date.now() - since > GIVE_UP_MS) return show('pbw-later');
+    var q = '?c=' + encodeURIComponent(who.c) + '&e=' + encodeURIComponent(who.e) + '&since=' + since;
+    fetch(PB_READY_URL + q, { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d && d.status === 'ready' && d.url) {
+          document.getElementById('pbw-open').href = d.url;
+          return show('pbw-ready');
+        }
+        if (d && d.status === 'failed') return show('pbw-later');
+        setTimeout(ask, EVERY_MS);
+      })
+      .catch(function () { setTimeout(ask, EVERY_MS); });
+  }
+  setTimeout(ask, EVERY_MS);
+})();
+</script>

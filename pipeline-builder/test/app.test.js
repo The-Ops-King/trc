@@ -337,3 +337,100 @@ test('seen beacon: POST only, valid token, ignores bots, tags magnet-consumed', 
   assert.deepEqual(calls[0].body, { tags: ['magnet-consumed'] });
   assert.match(calls[0].url, /\/contacts\/abc\/tags$/);
 });
+
+// ---------- ready (the "Building your plan" page asks this) ----------
+
+function readyContact(over = {}) {
+  return {
+    id: 'abc', locationId: 'LOC1', email: 'Jo@Example.test', tags: [],
+    customFields: [
+      { id: 'F_VIEW', value: 'https://example.test/r/old' },
+      { id: 'F_DEL', value: '2026-12-31T18:14:29.654Z' },
+    ],
+    ...over,
+  };
+}
+function mockReadyFetch(contact) {
+  const calls = [];
+  global.fetch = async (url, opts) => {
+    calls.push({ url, method: opts.method });
+    const ok = (obj) => ({ ok: true, status: 200, text: async () => JSON.stringify(obj) });
+    if (/\/contacts\/[^/]+$/.test(url)) return ok({ contact });
+    if (/\/customFields/.test(url)) {
+      return ok({ customFields: [
+        { id: 'F_VIEW', fieldKey: 'contact.pb_view_link' },
+        { id: 'F_DEL', fieldKey: 'contact.pb_delivered_at' },
+      ] });
+    }
+    return ok({});
+  };
+  return calls;
+}
+async function askReady(query, headers = {}) {
+  const ready = require('../api/ready');
+  const res = fakeRes();
+  await ready(fakeReq({ query, headers }), res);
+  return { res, json: res.body ? JSON.parse(res.body) : null };
+}
+const DELIVERED = Date.parse('2026-12-31T18:14:29.654Z');
+
+test('ready: plan delivered after the page opened -> ready with the signed link, email any case', async () => {
+  setEnv();
+  require('../lib/ghl')._resetCache();
+  mockReadyFetch(readyContact());
+  const { json } = await askReady({ c: 'abc', e: ' jo@example.TEST ', since: String(DELIVERED - 30000) });
+  assert.equal(json.status, 'ready');
+  assert.equal(json.url, 'https://example.test/r/' + signToken('abc', SECRET));
+});
+
+test('ready: an older plan from an earlier submit is not offered', async () => {
+  setEnv();
+  require('../lib/ghl')._resetCache();
+  mockReadyFetch(readyContact());
+  const { json } = await askReady({ c: 'abc', e: 'jo@example.test', since: String(DELIVERED + 10 * 60 * 1000) });
+  assert.deepEqual(json, { status: 'waiting' });
+});
+
+test('ready: not built yet, wrong email, wrong location or bad input all say waiting', async () => {
+  setEnv();
+  require('../lib/ghl')._resetCache();
+  mockReadyFetch(readyContact({ customFields: [{ id: 'F_DEL', value: '' }] }));
+  assert.deepEqual((await askReady({ c: 'abc', e: 'jo@example.test', since: String(DELIVERED) })).json, { status: 'waiting' });
+
+  require('../lib/ghl')._resetCache();
+  mockReadyFetch(readyContact());
+  assert.deepEqual((await askReady({ c: 'abc', e: 'someone@else.test', since: String(DELIVERED) })).json, { status: 'waiting' });
+
+  require('../lib/ghl')._resetCache();
+  mockReadyFetch(readyContact({ locationId: 'OTHER' }));
+  assert.deepEqual((await askReady({ c: 'abc', e: 'jo@example.test', since: String(DELIVERED) })).json, { status: 'waiting' });
+
+  const calls = mockReadyFetch(readyContact());
+  assert.deepEqual((await askReady({ c: 'bad id!', e: 'jo@example.test', since: '1' })).json, { status: 'waiting' });
+  assert.deepEqual((await askReady({ c: 'abc', e: '', since: '1' })).json, { status: 'waiting' });
+  assert.deepEqual((await askReady({ c: 'abc', e: 'jo@example.test', since: 'x' })).json, { status: 'waiting' });
+  assert.equal(calls.length, 0, 'bad input never reaches GHL');
+});
+
+test('ready: a failed build says failed so the page stops waiting', async () => {
+  setEnv();
+  require('../lib/ghl')._resetCache();
+  mockReadyFetch(readyContact({ tags: ['PB-Generation-Failed'] }));
+  assert.deepEqual((await askReady({ c: 'abc', e: 'jo@example.test', since: String(DELIVERED) })).json, { status: 'failed' });
+});
+
+test('ready: only listed origins may read it; GHL down says waiting', async () => {
+  setEnv();
+  process.env.PB_WAIT_ORIGINS = 'https://tiffanyrosecoaching.com, https://www.tiffanyrosecoaching.com/';
+  require('../lib/ghl')._resetCache();
+  mockReadyFetch(readyContact());
+  let r = await askReady({ c: 'abc', e: 'jo@example.test', since: String(DELIVERED) }, { origin: 'https://www.tiffanyrosecoaching.com' });
+  assert.equal(r.res.headers['access-control-allow-origin'], 'https://www.tiffanyrosecoaching.com');
+  r = await askReady({ c: 'abc', e: 'jo@example.test', since: String(DELIVERED) }, { origin: 'https://evil.test' });
+  assert.equal(r.res.headers['access-control-allow-origin'], undefined);
+
+  global.fetch = async () => ({ ok: false, status: 503, text: async () => '' });
+  r = await askReady({ c: 'abc', e: 'jo@example.test', since: String(DELIVERED) });
+  assert.deepEqual(r.json, { status: 'waiting' });
+  delete process.env.PB_WAIT_ORIGINS;
+});
