@@ -52,8 +52,11 @@
   if (!who) return show('pbw-later');
   function ask() {
     if (Date.now() - since > GIVE_UP_MS) return show('pbw-later');
-    var q = '?c=' + encodeURIComponent(who.c) + '&e=' + encodeURIComponent(who.e) + '&since=' + since;
-    fetch(PB_READY_URL + q, { cache: 'no-store' })
+    fetch(PB_READY_URL, {
+      method: 'POST', cache: 'no-store',
+      headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify({ c: who.c, e: who.e, since: since })
+    })
       .then(function (r) { return r.json(); })
       .then(function (d) {
         if (d && d.status === 'ready' && d.url) {

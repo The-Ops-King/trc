@@ -366,10 +366,10 @@ function mockReadyFetch(contact) {
   };
   return calls;
 }
-async function askReady(query, headers = {}) {
+async function askReady(fields, headers = {}) {
   const ready = require('../api/ready');
   const res = fakeRes();
-  await ready(fakeReq({ query, headers }), res);
+  await ready(fakeReq({ method: 'POST', body: JSON.stringify(fields), headers: { 'content-type': 'text/plain', ...headers } }), res);
   return { res, json: res.body ? JSON.parse(res.body) : null };
 }
 const DELIVERED = Date.parse('2026-12-31T18:14:29.654Z');
@@ -409,6 +409,11 @@ test('ready: not built yet, wrong email, wrong location or bad input all say wai
   assert.deepEqual((await askReady({ c: 'bad id!', e: 'jo@example.test', since: '1' })).json, { status: 'waiting' });
   assert.deepEqual((await askReady({ c: 'abc', e: '', since: '1' })).json, { status: 'waiting' });
   assert.deepEqual((await askReady({ c: 'abc', e: 'jo@example.test', since: 'x' })).json, { status: 'waiting' });
+  assert.deepEqual((await askReady('not an object')).json, { status: 'waiting' });
+  const ready = require('../api/ready');
+  const res = fakeRes();
+  await ready(fakeReq({ method: 'GET', query: { c: 'abc', e: 'jo@example.test', since: '1' } }), res);
+  assert.equal(res.statusCode, 405, 'GET is refused so an email never rides in a URL');
   assert.equal(calls.length, 0, 'bad input never reaches GHL');
 });
 

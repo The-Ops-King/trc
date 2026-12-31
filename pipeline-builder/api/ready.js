@@ -1,6 +1,9 @@
 'use strict';
 
-// GET /api/ready?c=<contactId>&e=<email>&since=<ms since epoch>
+// POST /api/ready   body {"c": contactId, "e": email, "since": ms since epoch}
+//
+// The page sends the body as text/plain so the browser makes a simple request (no preflight),
+// and the email never appears in a URL or a request log.
 //
 // Asked every few seconds by the "Building your plan" page that people land on after the form.
 // That page reads who just submitted from GHL's own browser storage (contact id + email), so it
@@ -21,6 +24,7 @@
 
 const { signToken, isValidContactId } = require('../lib/token');
 const { sendJson } = require('../lib/http');
+const { readBody } = require('../lib/body');
 const ghl = require('../lib/ghl');
 
 const STALE_MARGIN_MS = 2 * 60 * 1000;
@@ -33,15 +37,6 @@ function allowedOrigins() {
     .filter(Boolean);
 }
 
-function param(req, name) {
-  if (req.query && typeof req.query[name] === 'string') return req.query[name];
-  try {
-    return new URL(req.url || '/', 'http://x').searchParams.get(name) || '';
-  } catch (_) {
-    return '';
-  }
-}
-
 module.exports = async function ready(req, res) {
   const origin = (req.headers && req.headers.origin) || '';
   if (origin && allowedOrigins().includes(origin.replace(/\/+$/, ''))) {
@@ -49,19 +44,26 @@ module.exports = async function ready(req, res) {
     res.setHeader('Vary', 'Origin');
   }
   if (req.method === 'OPTIONS') {
-    res.setHeader('Access-Control-Allow-Methods', 'GET');
+    res.setHeader('Access-Control-Allow-Methods', 'POST');
     res.statusCode = 204;
     return res.end();
   }
-  if (req.method !== 'GET') {
-    res.setHeader('Allow', 'GET');
+  if (req.method !== 'POST') {
+    res.setHeader('Allow', 'POST');
     return sendJson(res, 405, { error: 'method_not_allowed' });
   }
 
-  const contactId = param(req, 'c');
-  const email = param(req, 'e').trim().toLowerCase();
-  const since = Number(param(req, 'since'));
   const waiting = () => sendJson(res, 200, { status: 'waiting' });
+  let body;
+  try {
+    body = await readBody(req);
+  } catch (_) {
+    return waiting();
+  }
+  if (!body || typeof body !== 'object') return waiting();
+  const contactId = typeof body.c === 'string' ? body.c : '';
+  const email = (typeof body.e === 'string' ? body.e : '').trim().toLowerCase();
+  const since = Number(body.since);
   if (!isValidContactId(contactId) || !email || email.length > 320 || !Number.isFinite(since)) return waiting();
 
   const locationId = process.env.GHL_LOCATION_ID;
