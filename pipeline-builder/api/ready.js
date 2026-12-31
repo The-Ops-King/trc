@@ -63,7 +63,9 @@ module.exports = async function ready(req, res) {
   if (!body || typeof body !== 'object') return waiting();
   const contactId = typeof body.c === 'string' ? body.c : '';
   const email = (typeof body.e === 'string' ? body.e : '').trim().toLowerCase();
-  const since = Number(body.since);
+  // A phone clock that runs fast would put `since` in the future and the plan would never look
+  // new enough, so never trust a since later than our own clock.
+  const since = Math.min(Number(body.since), Date.now());
   if (!isValidContactId(contactId) || !email || email.length > 320 || !Number.isFinite(since)) return waiting();
 
   const locationId = process.env.GHL_LOCATION_ID;
@@ -95,7 +97,9 @@ module.exports = async function ready(req, res) {
     console.error('ready: reading fields failed:', err.message);
     return waiting();
   }
-  const deliveredMs = Date.parse(String(deliveredAt || '').trim());
+  // PB 1 writes pb_delivered_at as ISO 8601 ("Right now"); accept epoch milliseconds too.
+  const deliveredRaw = String(deliveredAt || '').trim();
+  const deliveredMs = /^\d{12,14}$/.test(deliveredRaw) ? Number(deliveredRaw) : Date.parse(deliveredRaw);
   if (!String(viewLink || '').trim() || !Number.isFinite(deliveredMs) || deliveredMs < since - STALE_MARGIN_MS) {
     return waiting();
   }

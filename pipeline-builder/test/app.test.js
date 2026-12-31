@@ -417,6 +417,14 @@ test('ready: not built yet, wrong email, wrong location or bad input all say wai
   assert.equal(calls.length, 0, 'bad input never reaches GHL');
 });
 
+test('ready: a phone clock running fast still sees the new plan; epoch delivered times work', async () => {
+  setEnv();
+  require('../lib/ghl')._resetCache();
+  mockReadyFetch(readyContact({ customFields: [{ id: 'F_VIEW', value: 'x' }, { id: 'F_DEL', value: String(Date.now() - 1000) }] }));
+  const { json } = await askReady({ c: 'abc', e: 'jo@example.test', since: Date.now() + 60 * 60 * 1000 });
+  assert.equal(json.status, 'ready');
+});
+
 test('ready: a failed build says failed so the page stops waiting', async () => {
   setEnv();
   require('../lib/ghl')._resetCache();

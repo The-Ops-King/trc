@@ -2,7 +2,8 @@
      Shows a video spot (Jay swaps the placeholder for the real video), a loading state while the
      plan is built, then an "Open my plan" button. If the plan is slow or fails, or the page can't
      tell who submitted, it says the plan is on its way by email and text instead of spinning.
-     The only setting is PB_READY_URL below. -->
+     Settings are at the top of the script. It first asks after 10s (a plan takes about 25s), then every 5s,
+     and stops at 2.5 minutes even if a request hangs. -->
 <div id="pbw">
   <style>
     #pbw{max-width:640px;margin:0 auto;padding:8px 16px 32px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:#1f1d1c;text-align:center}
@@ -16,7 +17,7 @@
     #pbw .btn{display:inline-block;background:#9b3d5a;color:#fff;text-decoration:none;font-weight:700;padding:16px 26px;border-radius:999px;font-size:18px;margin:6px 0 10px}
     #pbw [hidden]{display:none}
   </style>
-  <h1>We're building your plan now</h1>
+  <h1 id="pbw-h">We're building your plan now</h1>
   <div class="video"><span>VIDEO PLACEHOLDER: Jay adds the video here</span></div>
   <div id="pbw-wait">
     <p class="status"><span class="spin" aria-hidden="true"></span>Building your plan...</p>
@@ -35,9 +36,12 @@
 <script>
 (function () {
   var PB_READY_URL = 'https://my.tiffanyrosecoaching.com/api/ready';
-  var EVERY_MS = 3000, GIVE_UP_MS = 150000;
-  var since = Date.now();
+  var FIRST_MS = 10000, EVERY_MS = 5000, GIVE_UP_MS = 150000, ASK_TIMEOUT_MS = 8000;
+  var since = Date.now(), done = false;
   function show(id) {
+    if (done) return;
+    if (id !== 'pbw-wait') done = true;
+    if (id === 'pbw-ready') document.getElementById('pbw-h').textContent = 'Your plan is ready';
     ['pbw-wait', 'pbw-ready', 'pbw-later'].forEach(function (x) {
       var el = document.getElementById(x);
       if (el) el.hidden = x !== id;
@@ -50,16 +54,19 @@
     if (id && ud.email) who = { c: String(id), e: String(ud.email) };
   } catch (e) {}
   if (!who) return show('pbw-later');
+  setTimeout(function () { show('pbw-later'); }, GIVE_UP_MS);
   function ask() {
-    if (Date.now() - since > GIVE_UP_MS) return show('pbw-later');
+    if (done) return;
+    var ctrl = window.AbortController ? new AbortController() : null;
+    if (ctrl) setTimeout(function () { ctrl.abort(); }, ASK_TIMEOUT_MS);
     fetch(PB_READY_URL, {
-      method: 'POST', cache: 'no-store',
+      method: 'POST', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined,
       headers: { 'Content-Type': 'text/plain' },
       body: JSON.stringify({ c: who.c, e: who.e, since: since })
     })
       .then(function (r) { return r.json(); })
       .then(function (d) {
-        if (d && d.status === 'ready' && d.url) {
+        if (d && d.status === 'ready' && /^https:\/\/my\.tiffanyrosecoaching\.com\/r\//.test(d.url || '')) {
           document.getElementById('pbw-open').href = d.url;
           return show('pbw-ready');
         }
@@ -68,6 +75,6 @@
       })
       .catch(function () { setTimeout(ask, EVERY_MS); });
   }
-  setTimeout(ask, EVERY_MS);
+  setTimeout(ask, FIRST_MS);
 })();
 </script>
