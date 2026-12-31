@@ -587,3 +587,7 @@ After this run, code only: a preamble before SECTION 1 is dropped, scripts must 
 ### v3.3 (2026-12-31): no em or en dashes in the plan
 
 Headers are now "SECTION 1: Your Pipeline Diagnosis" and Section 2 lines are "1. Past clients (anniversaries): why". The prompt asks for no em or en dashes, and parseOutput removes any the model still writes (a number range keeps a hyphen, any other dash becomes a comma; the old Section 2 shape is rewritten). The page still reads plans saved with the old "SECTION 1 — Title" headers.
+
+### v3.4 (2026-12-31): no invented Tiffany backstory in the plan
+
+A v3.3 test plan ended "I was you, and I couldn't do it alone either", a claim about Tiffany's past she never made. The plan prompt now carries the same rule as the follow-up emails (f1.1): "I was you" and nothing more about her past.
