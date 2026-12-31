@@ -126,3 +126,9 @@ test("buyer alert text: Tyler's format, names escaped, fallbacks", async () => {
   assert.equal(leapAlertKey({ purchaseId: "991", email: "a@x.com", offerId: "9" }), "purchase:991");
   assert.equal(leapAlertKey({ purchaseId: null, email: "a@x.com", offerId: "9" }), "buyer:a@x.com:9");
 });
+
+test("a buyer GHL would not take is named, with what to add by hand", async () => {
+  const { leapWriteFailureText } = await import("./kajabi-core.ts");
+  const t = leapWriteFailureText({ firstName: "Ann", lastName: "<!channel>", name: null, email: "ann@x.com" }, "leap-buyer", "GHL 500 <b>");
+  assert.equal(t, ":warning: Leap buyer not tagged in GHL: Ann &lt;!channel&gt;, ann@x.com. Add the leap-buyer tag and LEAP Buyer Date by hand. Error: GHL 500 &lt;b&gt;");
+});

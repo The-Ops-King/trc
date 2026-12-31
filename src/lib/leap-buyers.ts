@@ -6,7 +6,7 @@ import "server-only";
 import * as ghl from "./ghl";
 import { env } from "./env";
 import { LEAP_BUYERS } from "./config";
-import { leapAlertKey, leapAlertText, planLeapWrite, unreadableAlertText, type KajabiPurchase, type LeapWrite } from "./kajabi-core";
+import { leapAlertKey, leapAlertText, leapWriteFailureText, planLeapWrite, unreadableAlertText, type KajabiPurchase, type LeapWrite } from "./kajabi-core";
 
 export type LeapResult = { mode: "live" | "dry-run"; email: string; write: LeapWrite; duplicates: number };
 
@@ -33,13 +33,20 @@ export async function recordLeapPurchase(g: ghl.GhlCreds, p: KajabiPurchase & { 
   return result;
 }
 
-/** Posts a failed LEAP write to the alert channel. Never throws. */
+/**
+ * Posts a failed LEAP write to the alert channel, or to the LEAP channel when no alert channel is set: the buyer's own post is there,
+ * so whoever sees the buyer also sees that the tag is missing. A failure that could not be posted is logged. Never throws.
+ */
 export async function alertLeapFailure(p: KajabiPurchase, error: string) {
-  const url = env.slackAlertWebhookUrl();
-  if (!url) return;
-  const text = `:warning: TRC dashboard: a Kajabi LEAP purchase could not be written to GHL (${p.email ?? "no email"}, offer "${p.offerTitle ?? p.offerId ?? "?"}"). `
-    + `They need the ${LEAP_BUYERS.tag} tag and LEAP Buyer Date by hand. Error: ${error.slice(0, 300)}`;
-  await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) }).catch(() => {});
+  const text = leapWriteFailureText(p, LEAP_BUYERS.tag, error);
+  const url = env.slackAlertWebhookUrl() ?? env.slackLeapWebhookUrl();
+  if (!url) return console.error(`[kajabi] no Slack webhook for this alert: ${text}`);
+  try {
+    const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }), signal: AbortSignal.timeout(5000) });
+    if (!res.ok) throw new Error(`Slack webhook returned ${res.status}`);
+  } catch (err) {
+    console.error(`[kajabi] alert not posted (${err instanceof Error ? err.message : String(err)}): ${text}`);
+  }
 }
 
 // Purchases already posted by this server instance. Kajabi can send a purchase again (a 503 from a failed GHL write invites it), and
