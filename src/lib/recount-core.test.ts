@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { attendanceCheck, callsCheck, cashCheck, drift, driftLines, mayRemove, peopleOf, registrantsCheck, spendCheck, type Reg, type ZoomEvent } from "./recount-core.ts";
+import { attendanceCheck, callsCheck, cashCheck, drift, driftLines, mayRemove, peopleOf, registrantsCheck, spendCheck, stripeCheck, type Reg, type ZoomEvent } from "./recount-core.ts";
 import { buildPeople, countPartials, registrantsBySession } from "./partials.ts";
 
 const D = (s: string) => new Date(s);
@@ -67,6 +67,23 @@ test("cash: every way a sale has gone missing before is named", () => {
   assert.match(items({ ghl: [base.ghl[1]!] }).join(), /has no Payment record in GHL$/);
   assert.match(items({ closes: [{ contact_id: "k4", name: "Dee Moss", slot_at: day, disposition: "closed_won" }] }).join(), /^Dee Moss was closed on 2026-12-10 and no payment/);
   assert.match(items({ page: { ...base.page, total: 17000 } }).join(), /add up to \$16,777\.00, the card says \$17,000\.00/);
+});
+
+test("stripe: a charge nobody linked to a buyer is named (two of $2,000 on Dec 31 were missing and every check matched)", () => {
+  const at = D("2026-12-10T20:00:00Z"), s = +at / 1000;
+  const ch = (id: string, usd: number, more = {}) => ({ id, amount: usd * 100, status: "succeeded", livemode: true, created: s, invoice: null, description: "Ignite 4M", billing_details: { name: null, email: null }, payment_method_details: { card: { brand: "visa", last4: "0136" } }, ...more });
+  const run = (charges: ReturnType<typeof ch>[], now = to) => stripeCheck({ charges, ghl: [{ transaction_id: "ch_1", status: "succeeded" }, { transaction_id: "ch_f", status: "failed" }], from, to, now });
+  const good = run([ch("ch_1", 9997)]);
+  assert.deepEqual([good.status, good.detail], ["match", "1 one-time charges of $1,000 or more, $9,997.00."]);
+  const off = run([ch("ch_1", 9997), ch("ch_2", 2000)]);
+  assert.equal(off.status, "off");
+  assert.deepEqual(off.items, ["$2,000.00 on Stripe on Dec 10, 12 PM (no name on it, Ignite 4M, visa 0136, ch_2) has no Payment record in GHL, so it isn't on the page. Link it to its buyer from its Unlinked payment post in Slack"]);
+  assert.equal(run([ch("ch_f", 2000)]).status, "off");   // a failed record is not the sale
+  // small, failed, test, refunded, outside the dates: nothing to say
+  assert.equal(run([ch("a", 999.75), ch("b", 9997, { status: "failed" }), ch("c", 9997, { livemode: false }), ch("d", 9997, { amount_refunded: 999700 }), ch("e", 9997, { created: +from / 1000 - 60 })]).status, "match");
+  const renewal = run([ch("ch_9", 1500, { invoice: "in_1" })]);
+  assert.deepEqual([renewal.status, renewal.notes.length], ["match", 1]);
+  assert.equal(run([ch("ch_2", 2000)], new Date(+at + 3600_000)).status, "match");   // an hour old: the record may not be written yet
 });
 
 test("calls: a result that contradicts the Sales Call, and a booking the page lost", () => {
