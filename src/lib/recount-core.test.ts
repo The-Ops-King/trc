@@ -77,10 +77,12 @@ test("stripe: a charge nobody linked to a buyer is named (two of $2,000 on Dec 3
   assert.deepEqual([good.status, good.detail], ["match", "1 one-time charges of $1,000 or more, $9,997.00."]);
   const off = run([ch("ch_1", 9997), ch("ch_2", 2000)]);
   assert.equal(off.status, "off");
-  assert.deepEqual(off.items, ["$2,000.00 on Stripe on Dec 10, 12 PM (no name on it, Ignite 4M, visa 0136, ch_2) has no Payment record in GHL, so it isn't on the page. Link it to its buyer from its Unlinked payment post in Slack"]);
+  assert.deepEqual(off.items, ["$2,000.00 on Stripe on Dec 10, 12 PM (no name on it, Ignite 4M, visa 0136, ch_2) has no Payment record in GHL, so it isn't on the page. If it has an Unlinked payment post in Slack, link it to its buyer there. If it doesn't, the engine never recorded it"]);
   assert.equal(run([ch("ch_f", 2000)]).status, "off");   // a failed record is not the sale
   // small, failed, test, refunded, outside the dates: nothing to say
-  assert.equal(run([ch("a", 999.75), ch("b", 9997, { status: "failed" }), ch("c", 9997, { livemode: false }), ch("d", 9997, { amount_refunded: 999700 }), ch("e", 9997, { created: +from / 1000 - 60 })]).status, "match");
+  assert.equal(run([ch("a", 999.75), ch("b", 9997, { status: "failed" }), ch("c", 9997, { livemode: false }), ch("d", 9997, { amount_refunded: 999700 }), ch("e", 9997, { created: +from / 1000 - 60 }), ch("f", 9997, { captured: false })]).status, "match");
+  const yen = run([ch("g", 1500, { currency: "jpy" })]);
+  assert.deepEqual([yen.status, yen.notes.length], ["match", 1]);
   const renewal = run([ch("ch_9", 1500, { invoice: "in_1" })]);
   assert.deepEqual([renewal.status, renewal.notes.length], ["match", 1]);
   assert.equal(run([ch("ch_2", 2000)], new Date(+at + 3600_000)).status, "match");   // an hour old: the record may not be written yet

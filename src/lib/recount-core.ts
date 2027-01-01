@@ -240,7 +240,7 @@ export function cashCheck(o: {
 // ── Stripe ──
 
 export type StripeCharge = {
-  id: string; amount: number; amount_refunded?: number; currency?: string; status?: string; livemode?: boolean; created: number; invoice?: string | null; description?: string | null;
+  id: string; amount: number; amount_refunded?: number; currency?: string; status?: string; captured?: boolean; livemode?: boolean; created: number; invoice?: string | null; description?: string | null;
   billing_details?: { email?: string | null; name?: string | null } | null; payment_method_details?: { card?: { brand?: string | null; last4?: string | null } | null } | null;
 };
 
@@ -255,14 +255,15 @@ export function stripeCheck(o: { charges: StripeCharge[]; ghl: Array<Pick<GhlPay
   let sales = 0, total = 0;
   for (const c of [...o.charges].sort((a, b) => a.created - b.created)) {
     const at = new Date(c.created * 1000), net = (c.amount - (c.amount_refunded ?? 0)) / 100;
-    if (c.status !== "succeeded" || c.livemode === false || net < HIGH_TICKET || at < o.from || at >= o.to) continue;
+    if (c.status !== "succeeded" || c.livemode === false || c.captured === false || net < HIGH_TICKET || at < o.from || at >= o.to) continue;
     const card = c.payment_method_details?.card;
     const say = [c.billing_details?.name || c.billing_details?.email || "no name on it", c.description, card?.last4 && `${card.brand ?? "card"} ${card.last4}`].filter(Boolean).join(", ");
+    if (c.currency && c.currency.toLowerCase() !== "usd") { notes.push(`A charge in ${c.currency.toUpperCase()} on Stripe on ${when(at)} (${say}, ${c.id}) isn't compared`); continue; }
     const line = `${usd(net)} on Stripe on ${when(at)} (${say}, ${c.id})`;
     if (c.invoice) { if (!recorded.has(c.id)) notes.push(`${line} was billed by an invoice or a subscription, so it isn't counted as a sale`); continue; }
     sales++; total += net;
     // the engine writes the record within minutes; a charge younger than this may simply not be there yet
-    if (!recorded.has(c.id) && +at < +o.now - 2 * 3600_000) items.push(`${line} has no Payment record in GHL, so it isn't on the page. Link it to its buyer from its Unlinked payment post in Slack`);
+    if (!recorded.has(c.id) && +at < +o.now - 2 * 3600_000) items.push(`${line} has no Payment record in GHL, so it isn't on the page. If it has an Unlinked payment post in Slack, link it to its buyer there. If it doesn't, the engine never recorded it`);
   }
   return check("stripe", "Stripe's charges against the payments in GHL", `${sales} one-time charges of $1,000 or more, ${usd(total)}.`, { items, notes });
 }

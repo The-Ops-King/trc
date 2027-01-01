@@ -308,7 +308,7 @@ export default async function Dashboard({ searchParams }: { searchParams: Promis
             <div className="meta">
               <span>{lastOk ? `Updated ${dateTime(lastOk)}` : "Not synced yet"}</span>
               {paymentsAt && (!lastOk || paymentsAt > lastOk) ? <span title="Whop and GHL's Payment records are read every 5 minutes">Payments {dateTime(paymentsAt)}</span> : null}
-              <a href="/accuracy" title="The main numbers, counted a second way against GHL, Whop, Meta and Zoom's joins every night">
+              <a href="/accuracy" title="The main numbers, counted a second way against GHL, Whop, Stripe, Meta and Zoom's joins every night">
                 Accuracy check{checked ? <> <span className={`pill${checked.off || checked.cant ? " warn" : ""}`}>{checked.text}</span></> : null}
               </a>
               <a href="/sheet-check" title="Days where Jay's KPI sheet and this dashboard disagree">
