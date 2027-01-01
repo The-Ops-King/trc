@@ -661,7 +661,7 @@ export async function runSync(trigger: SyncTrigger, budgetMs = 270_000): Promise
     await step("purge_test_and_team", g, () => purgeTestAndTeam(c));
     await step("zoom_webhook_rebuild", true, async () => { const r = await rebuildDirty(sql, 1000); return { ok: true, detail: { ...r, complete: r.left === 0 } }; });
     await step("webinar_matches", true, async () => ({ ok: true, detail: await refreshWebinarMatches(sql, g ?? null, c.deadline) }));
-    await step("accuracy", true, async () => ({ ok: true, detail: await runRecount(sql, { before, steps: { ...results }, meta: m ?? null, startedAt: runStart }) }));
+    await step("accuracy", true, async () => ({ ok: true, detail: await runRecount(sql, { before, steps: { ...results }, meta: m ?? null, stripe: env.stripe(), startedAt: runStart }) }));
     const ok = Object.values(results).every((r) => r.ok);
     await sql`update trc.sync_runs set finished_at = now(), ok = ${ok}, detail = ${sql.json(results as postgres.JSONValue)} where id = ${run!.id}`;
     for (const [name, r] of Object.entries(results)) if (!r.ok) console.error(`[sync] recount run ${run!.id}: ${name} failed: ${r.error ?? "no error message"}`);

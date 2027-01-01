@@ -237,6 +237,37 @@ export function cashCheck(o: {
   return check("cash", "High-ticket cash against Whop, Shop Pay and Stripe", `${o.page.payments.length} payments, ${usd(o.page.total)}.`, { items: [...new Set(items)], fixed: o.fixed, notes });
 }
 
+// ── Stripe ──
+
+export type StripeCharge = {
+  id: string; amount: number; amount_refunded?: number; currency?: string; status?: string; captured?: boolean; livemode?: boolean; created: number; invoice?: string | null; description?: string | null;
+  billing_details?: { email?: string | null; name?: string | null } | null; payment_method_details?: { card?: { brand?: string | null; last4?: string | null } | null } | null;
+};
+
+/**
+ * Stripe's own charges against GHL's Payment records, the only place the page reads Stripe sales from. The engine writes that record once it
+ * knows who paid, so a charge with no name or email on it stayed off the page while every check still matched (two of $2,000 on Dec 31, 2026).
+ * One-time charges of $1,000 or more only, as the engine counts them (Tyler 12/19): a renewal is an older plan, and is only mentioned.
+ */
+export function stripeCheck(o: { charges: StripeCharge[]; ghl: Array<Pick<GhlPayment, "transaction_id" | "status">>; from: Date; to: Date; now: Date }): Check {
+  const recorded = new Set(o.ghl.filter((g) => g.status === "succeeded").map((g) => g.transaction_id));
+  const items: string[] = [], notes: string[] = [];
+  let sales = 0, total = 0;
+  for (const c of [...o.charges].sort((a, b) => a.created - b.created)) {
+    const at = new Date(c.created * 1000), net = (c.amount - (c.amount_refunded ?? 0)) / 100;
+    if (c.status !== "succeeded" || c.livemode === false || c.captured === false || net < HIGH_TICKET || at < o.from || at >= o.to) continue;
+    const card = c.payment_method_details?.card;
+    const say = [c.billing_details?.name || c.billing_details?.email || "no name on it", c.description, card?.last4 && `${card.brand ?? "card"} ${card.last4}`].filter(Boolean).join(", ");
+    if (c.currency && c.currency.toLowerCase() !== "usd") { notes.push(`A charge in ${c.currency.toUpperCase()} on Stripe on ${when(at)} (${say}, ${c.id}) isn't compared`); continue; }
+    const line = `${usd(net)} on Stripe on ${when(at)} (${say}, ${c.id})`;
+    if (c.invoice) { if (!recorded.has(c.id)) notes.push(`${line} was billed by an invoice or a subscription, so it isn't counted as a sale`); continue; }
+    sales++; total += net;
+    // the engine writes the record within minutes; a charge younger than this may simply not be there yet
+    if (!recorded.has(c.id) && +at < +o.now - 2 * 3600_000) items.push(`${line} has no Payment record in GHL, so it isn't on the page. If it has an Unlinked payment post in Slack, link it to its buyer there. If it doesn't, the engine never recorded it`);
+  }
+  return check("stripe", "Stripe's charges against the payments in GHL", `${sales} one-time charges of $1,000 or more, ${usd(total)}.`, { items, notes });
+}
+
 // ── Welcome calls ──
 
 export type Call = { appointment_id: string; name: string | null; start_at: Date; attended: boolean | null; attended_by: string | null; cancelled: boolean };

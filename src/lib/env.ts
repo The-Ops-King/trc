@@ -19,6 +19,11 @@ export const env = {
     const key = read("WHOP_API_KEY");
     return key ? { key } : null;
   },
+  /** Tiffany's own Stripe, read only by the nightly check (recount.ts): the page's Stripe sales come from GHL's Payment records. */
+  stripe: () => {
+    const key = read("TRC_STRIPE_KEY");
+    return key ? { key } : null;
+  },
   meta: () => {
     const token = read("META_ACCESS_TOKEN");
     const account = read("META_AD_ACCOUNT_ID");

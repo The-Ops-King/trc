@@ -9,9 +9,10 @@ import { campaignSpend, type MetaCreds } from "./meta";
 import { laDay, loadDashboard } from "./metrics";
 import { countPartials } from "./partials.ts";
 import { laWallTimeToUtc } from "./session";
+import { listCharges } from "./stripe";
 import { teamNames } from "./zoom-webhook";
 import {
-  attendanceCheck, callsCheck, cant, cashCheck, drift, driftLines, registrantsCheck, spendCheck,
+  attendanceCheck, callsCheck, cant, cashCheck, drift, driftLines, registrantsCheck, spendCheck, stripeCheck,
   type Call, type Check, type Close, type Filed, type GhlPayment, type Reg, type Stamp, type Whop, type ZoomEvent,
 } from "./recount-core";
 
@@ -45,7 +46,7 @@ const unread = (steps: Record<string, Step>, names: string[]): string | null => 
   return null;
 };
 
-export async function runRecount(sql: postgres.Sql, o: { before: Stamps; steps: Record<string, Step>; meta: MetaCreds | null; startedAt: number }): Promise<Record<string, unknown>> {
+export async function runRecount(sql: postgres.Sql, o: { before: Stamps; steps: Record<string, Step>; meta: MetaCreds | null; stripe: { key: string } | null; startedAt: number }): Promise<Record<string, unknown>> {
   const now = new Date(), today = laDay(now);
   const start = (ymd: string) => { const [y, m, d] = ymd.split("-").map(Number) as [number, number, number]; return laWallTimeToUtc(y, m - 1, d, 0, 0); };
   const shift = (ymd: string, n: number) => new Date(Date.parse(`${ymd}T00:00:00Z`) + n * DAY).toISOString().slice(0, 10);
@@ -110,6 +111,12 @@ export async function runRecount(sql: postgres.Sql, o: { before: Stamps; steps: 
       whop, ghl, closes, from, to, now, fixed: fixed("whop", "Whop payments", 60), paidContacts: new Set(paid.map((p) => p.contact_id)),
       page: { total: page.funnel.ht_cash, payments: page.funnel.rows.payments.map((p) => ({ id: p.id, net_usd: Number(p.net_usd), paid_at: p.paid_at })) },
     });
+  });
+
+  await run("stripe", "Stripe's charges against the payments in GHL", ["ghl_payments"], async () => {
+    if (!o.stripe) throw new Error("the Stripe key (TRC_STRIPE_KEY) isn't set here");
+    const ghl = await sql<GhlPayment[]>`select transaction_id, status from trc.ghl_payments where processor = 'stripe'`;
+    return stripeCheck({ charges: await listCharges(o.stripe.key, from), ghl, from, to, now });
   });
 
   await run("calls", "Welcome calls against the Sales Calls", ["ghl_appointments", "ghl_sales_calls", "zoom_ghl"], async () => {

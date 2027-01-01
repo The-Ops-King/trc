@@ -27,7 +27,7 @@ export default async function AccuracyPage() {
       <h1>Accuracy check</h1>
       <p className="muted small">
         Every night the dashboard reads GHL, Whop and Meta again from the start, corrects what it had stored, and counts its last-30-day
-        numbers a second way. Attendance comes from the joins Zoom sends as people enter, which are kept in GHL: Zoom itself can&apos;t be
+        numbers a second way. Stripe&apos;s own charges are read too, to find sales nobody linked to a buyer. Attendance comes from the joins Zoom sends as people enter, which are kept in GHL: Zoom itself can&apos;t be
         asked again, so a webinar it reported nothing for is listed below. This page says where the two counts agree and names the
         records where they don&apos;t.
       </p>
